@@ -161,7 +161,7 @@ events that only the app gets, writes a report, and closes.
   JPEG hardware. The next photos are prepared ahead of time.
 - Many cameras only store a small one. When a photo is shown at 100 % and there
   are not enough pixels, the engine makes a full picture from the raw data, which
-  takes a second or two; until then the small one stays, with the words "Loading
+  takes up to a second for 24 megapixels; until then the small one stays, with the words "Loading
   full detail…". The engine's picture can have other colors and contrast than
   the camera's, so it can visibly change at that moment.
 - Pictures stay in graphics memory as they are; zooming only moves them.
