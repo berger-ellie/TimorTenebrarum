@@ -23,12 +23,13 @@ final class Library: ObservableObject {
         case grid = "Grid", single = "Single", compare = "Compare", survey = "Survey"
     }
 
-    let engine = Engine()
+    let engine: Engine, editor: Editor
+    private(set) lazy var strip = Filmstrip(library: self)
     let thumbnails = Thumbnails(), pictures = Pictures(), zoom = Zoom()
 
     @Published private(set) var isReady = false
     @Published private(set) var problem: String?
-    @Published var tab = Tab.culling
+    @Published var tab = Tab.culling { didSet { if tab != oldValue { tabChanged() } } }
     @Published private(set) var mode = Mode.grid
     /// How many photos there are, are shown, and are selected.
     @Published private(set) var counts = (all: 0, shown: 0, selected: 0, rejected: 0)
@@ -89,13 +90,18 @@ final class Library: ObservableObject {
     private var matches: (Photo) -> Bool = { _ in true }
     /// What Cmd+Z takes back, the last one at the end. Marks have their own list
     /// in the engine, in the same order.
-    private enum Step { case marks, rename(Int) }
+    private enum Step { case marks, rename(Int), edit(photo: Int32, before: Adjust, after: Adjust) }
     private var steps: (undo: [Step], redo: [Step]) = ([], [])
     private var data: URL?
     /// Survey shows no more than this: more would be too small to judge.
     static let mostInSurvey = 24
 
     // MARK: start and end
+
+    init() {
+        engine = Engine()
+        editor = Editor(engine: engine)
+    }
 
     func start(_ folders: Engine.Folders) {
         let data = URL(fileURLWithPath: folders.data)
@@ -104,7 +110,22 @@ final class Library: ObservableObject {
             movesOn = settings.movesOn
             recentTags = settings.recentTags
             filter = settings.filter
+            if let panels = settings.panels { editor.openPanels = Set(panels.compactMap(Editor.Panel.init)) }
+            if let scopes = settings.scopes { editor.scopes.restore(scopes.compactMap(Scopes.Kind.init)) }
+            editor.showsStrip = settings.showsStrip ?? true
         }
+        editor.onSettings = { [weak self] in self?.save() }
+        editor.scopes.onSettings = { [weak self] in self?.save() }
+        editor.onTouched = { [weak self] in self?.takeKeys() }
+        editor.onOpened = { [weak self] in self?.goOn() }
+        editor.onStep = { [weak self] id, before, after in
+            guard let self else { return }
+            steps = (steps.undo + [.edit(photo: id, before: before, after: after)], [])
+        }
+        editor.standIn = { [weak self] photo in
+            if case .image(let image)? = self?.thumbnails[photo.id] { image } else { nil }
+        }
+        engine.onAdjusted = { [weak self] in self?.adjusted($0, $1, $2) }
         albums = SmartAlbums(data.appendingPathComponent("smart-albums.json"))
         self.data = data
         patterns = NamePatterns(data.appendingPathComponent("name-patterns.json"))
@@ -127,13 +148,15 @@ final class Library: ObservableObject {
             for view in self?.zoom.all ?? [] where view.photo?.id == id { view.refresh() }
         }
         for path in [\Library.thumbnails.isUpToDate, \Library.pictures.isUpToDate] { self[keyPath: path] = { [weak self] in self?.isUpToDate($0) ?? true } }
+        thumbnails.onStale = { [weak self] in self?.askForThumbnails() }
         thumbnails.render = { [weak self] in self?.engine.renderThumbnail($0, atLeast: $1) }
         thumbnails.onLoaded = { [weak self] ids in
             guard let self else { return }
             grid?.refresh(ids)
+            if tab == .adjust { strip.refresh(ids) }
             for view in zoom.all where ids.contains(view.photo?.id ?? 0) { view.refresh() }
             // until the large picture is there, or if there is none
-            if large == nil, let current, ids.contains(current.id), case .image(let small)? = thumbnails[current.id] { large = small }
+            if large == nil || current?.edited ?? false, let current, ids.contains(current.id), case .image(let small)? = thumbnails[current.id] { large = small }
         }
         if !engine.start(folders) { problem = "The photo library can’t be opened: a folder is missing." }
     }
@@ -160,11 +183,15 @@ final class Library: ObservableObject {
 
     private struct Settings: Codable {
         var movesOn: Bool, recentTags: [String], filter: Filter
+        // these came later, so that older files do not have them
+        var panels: [String]?, scopes: [String]?, showsStrip: Bool?
     }
 
     private func save() {
         guard let data else { return }
-        try? JSONEncoder().encode(Settings(movesOn: movesOn, recentTags: recentTags, filter: filter))
+        try? JSONEncoder().encode(Settings(movesOn: movesOn, recentTags: recentTags, filter: filter,
+                                           panels: Editor.Panel.allCases.filter(editor.openPanels.contains).map(\.rawValue),
+                                           scopes: editor.scopes.shown.map(\.rawValue), showsStrip: editor.showsStrip))
             .write(to: data.appendingPathComponent("app.json"), options: .atomic)
     }
 
@@ -222,7 +249,7 @@ final class Library: ObservableObject {
     /// Apply the filter, and go on with a neighbor if the current photo is gone.
     private func arrange() {
         let before = lane
-        shown = photos.indices.filter { matches(photos[$0]) }
+        shown = photos.indices.filter { matches(photos[$0]) || staying.contains(photos[$0].id) && !photos[$0].marks.removed }
         shownPlaces = Dictionary(uniqueKeysWithValues: shown.indices.map { (photos[shown[$0]].id, $0) })
         func near(_ id: Int32, except other: Int32? = nil) -> Int32? {
             let at = before.firstIndex(of: id) ?? 0
@@ -252,6 +279,7 @@ final class Library: ObservableObject {
         }
         count()
         showPictures()
+        if tab == .adjust { reloadStrip() }
     }
 
     private func count() {
@@ -323,6 +351,13 @@ final class Library: ObservableObject {
     func leaveScope() {
         scope = nil
         showPictures()
+        if tab == .adjust { // out of the selected ones
+            selection = current.map { [$0.id] } ?? []
+            anchor = current?.id
+            grid?.selectionChanged(reveal: nil)
+            count()
+            reloadStrip()
+        }
     }
 
     func removeFromSurvey(_ id: Int32) {
@@ -348,6 +383,7 @@ final class Library: ObservableObject {
     /// Which large pictures are on screen, and which come next.
     private func showPictures() {
         revision += 1
+        if tab != .culling { return pictures.forgetAll() } // nobody sees them, and Adjust needs the graphics processor
         switch mode {
         case .grid: pictures.forgetAll()
         case .single:
@@ -433,11 +469,107 @@ final class Library: ObservableObject {
 
     private func setCurrent(_ id: Int32?) {
         let photo = id.flatMap { places[$0] }.map { photos[$0] }
-        if photo?.id != current?.id {
+        let isOther = photo?.id != current?.id
+        if isOther {
             loadLarge(photo)
             isCutOff = photo.map { $0.isRaw && Engine.isCutOff($0.path) } ?? false
         }
         current = photo
+        if isOther, tab == .adjust {
+            editor.show(photo)
+            strip.currentChanged()
+        }
+    }
+
+    // MARK: Adjust
+
+    /// Photos that would be filtered out by what happened to them in Adjust stay
+    /// until one leaves it, so that nothing jumps.
+    private var staying: Set<Int32> = []
+    private(set) var stripPhotos: [Int32] = []
+    /// If the row has only the photos that were selected.
+    @Published private(set) var stripIsPart = false
+
+    private func tabChanged() {
+        if tab == .adjust {
+            reloadStrip()
+        } else if !staying.isEmpty {
+            staying = []
+            arrange()
+        }
+        editor.setVisible(tab == .adjust, current)
+        showPictures()
+        askForThumbnails()
+        takeKeys()
+    }
+
+    /// Several selected photos stay together here as they do in Single.
+    private func reloadStrip() {
+        let part = scope ?? (selection.count > 1 ? shown.map { photos[$0].id }.filter(selection.contains) : nil)
+        stripPhotos = part?.filter { shownPlaces[$0] != nil } ?? shown.map { photos[$0].id }
+        if stripIsPart != (part != nil) { stripIsPart = part != nil }
+        strip.reload(stripPhotos)
+    }
+
+    var stripPosition: (place: Int, count: Int)? {
+        current.flatMap { stripPhotos.firstIndex(of: $0.id) }.map { ($0 + 1, stripPhotos.count) }
+    }
+
+    /// Another photo in Adjust. If several are selected they stay selected.
+    func goTo(_ id: Int32) {
+        guard id != current?.id else { return }
+        if selection.count > 1, selection.contains(id) {
+            setCurrent(id)
+            grid?.selectionChanged(reveal: id)
+            if mode != .grid { showPictures() }
+        } else {
+            select(id)
+        }
+    }
+
+    func step(by step: Int) {
+        guard let at = stripPosition?.place, stripPhotos.indices.contains(at - 1 + step) else { return }
+        goTo(stripPhotos[at - 1 + step])
+    }
+
+    private func askForThumbnails() { if tab == .adjust { strip.reload(stripPhotos) } else { grid?.reload() } }
+    func wantThumbnails(_ ids: [Int32]) { thumbnails.want(ids.compactMap { places[$0] }.map { photos[$0] }) }
+    func isRejected(_ id: Int32) -> Bool { places[id].map { photos[$0].marks.rejected } ?? false }
+    func name(of id: Int32) -> String { places[id].map { photos[$0].name } ?? "" }
+
+    /// The engine has stored a photo's adjustments.
+    private func adjusted(_ id: Int32, _ isEdited: Bool, _ error: String?) {
+        guard let place = places[id] else { return }
+        if let error { problem = "The changes to \(photos[place].name) could not be stored: \(error). Is the disk full?" }
+        if photos[place].edited != isEdited {
+            photos[place].edited = isEdited
+            for path in [\Library.current, \.favorite, \.challenger] where self[keyPath: path]?.id == id { self[keyPath: path] = photos[place] }
+            revision += 1
+            if tab == .adjust { staying.insert(id) } else if matches(photos[place]) != (shownPlaces[id] != nil) { arrange() }
+        }
+        thumbnails.renew(photos[place])
+        pictures.forget(id)
+        showPictures()
+        ahead.removeAll { $0.id == id }
+        if current?.id == id, !isEdited { loadLarge(photos[place]) }
+    }
+
+    /// Undos that were asked for while the last one waited for its photo.
+    private var waiting: [() -> Void] = []
+
+    private func goOn() {
+        guard !waiting.isEmpty, !editor.isWaiting else { return }
+        waiting.removeFirst()()
+    }
+
+    /// Back or forward to other adjustments, in Adjust where one can see it.
+    private func restore(_ adjust: Adjust, of id: Int32) {
+        guard places[id] != nil else { return }
+        editor.restore(adjust, of: id)
+        if tab != .adjust { tab = .adjust }
+        if current?.id != id {
+            if stripPhotos.contains(id) { goTo(id) } else { select(id) }
+        }
     }
 
     // MARK: marks
@@ -527,18 +659,29 @@ final class Library: ObservableObject {
     var canRedo: Bool { !steps.redo.isEmpty && !isRenaming }
 
     func undo() {
+        if editor.isWaiting { return waiting.append { [weak self] in self?.undo() } }
+        editor.end()
         guard canUndo, isFree(for: steps.undo.last), let step = steps.undo.popLast() else { return }
         steps.redo.append(step)
+        // where one sees what changes
+        if case .edit(let id, let before, _) = step { return restore(before, of: id) }
+        if tab != .culling { tab = .culling }
         switch step {
+        case .edit: break
         case .marks: returnTo(engine.undo())
         case .rename(let id): turn(id, to: .old, isStep: true)
         }
     }
 
     func redo() {
+        if editor.isWaiting { return waiting.append { [weak self] in self?.redo() } }
+        editor.end()
         guard canRedo, isFree(for: steps.redo.last), let step = steps.redo.popLast() else { return }
         steps.undo.append(step)
+        if case .edit(let id, _, let after) = step { return restore(after, of: id) }
+        if tab != .culling { tab = .culling }
         switch step {
+        case .edit: break
         case .marks: returnTo(engine.redo())
         case .rename(let id): turn(id, to: .new, isStep: true)
         }
@@ -570,6 +713,7 @@ final class Library: ObservableObject {
     func startRenaming() {
         guard canRename else { return }
         closeNotice()
+        editor.close() // its file must not be open while it gets another name
         renaming = RenameModel(toRename, known: ids(in: Set(toRename.map(\.folder))), patterns)
     }
 
@@ -627,6 +771,7 @@ final class Library: ObservableObject {
         guard let renamer else { return }
         isRenaming = true
         closeNotice()
+        editor.close()
         renamer.known = Dictionary(uniqueKeysWithValues: photos.map { ($0.id, $0.path) })
         engine.between { [weak self] in
             let outcome = renamer.turn(id, to: goal)
@@ -767,6 +912,10 @@ final class Library: ObservableObject {
 
     private func loadLarge(_ photo: Photo?) {
         guard let photo else { large = nil; return }
+        if photo.edited { // the camera's own picture does not show the changes
+            if case .image(let small)? = thumbnails[photo.id] { large = small } else { large = nil }
+            return
+        }
         if let ready = ahead.first(where: { $0.id == photo.id }) {
             large = ready.image
         } else {
@@ -776,7 +925,7 @@ final class Library: ObservableObject {
         }
         if let place = shownPlaces[photo.id], place + 1 < shown.count {
             let next = self.photo(at: place + 1)
-            if !ahead.contains(where: { $0.id == next.id }) { decode(next) }
+            if !next.edited, !ahead.contains(where: { $0.id == next.id }) { decode(next) }
         }
     }
 

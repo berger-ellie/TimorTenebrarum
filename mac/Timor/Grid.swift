@@ -195,6 +195,7 @@ final class GridView: NSView {
     // MARK: keys and mouse
 
     override func keyDown(with event: NSEvent) {
+        if library.tab == .adjust { return adjustKeyDown(with: event) }
         guard library.tab == .culling else { return super.keyDown(with: event) }
         let extending = event.modifierFlags.contains(.shift), isGrid = library.mode == .grid
         switch event.specialKey {
@@ -225,6 +226,19 @@ final class GridView: NSView {
             } else {
                 super.keyDown(with: event)
             }
+        }
+    }
+
+    /// All keys come here, also while Adjust covers the grid.
+    private func adjustKeyDown(with event: NSEvent) {
+        let editor = library.editor, isPlain = event.modifierFlags.isDisjoint(with: [.command, .control, .option])
+        switch (event.specialKey, isPlain ? event.charactersIgnoringModifiers?.lowercased() : nil) {
+        case (.leftArrow, _): library.step(by: -1)
+        case (.rightArrow, _): library.step(by: 1)
+        case (_, "z"): if !event.isARepeat { editor.toggleZoom() }
+        case (_, "o"): if !event.isARepeat { editor.setOriginal(!editor.showsOriginal) }
+        case (_, "\u{1b}") where editor.isPicking: editor.setPicking(false)
+        default: super.keyDown(with: event)
         }
     }
 

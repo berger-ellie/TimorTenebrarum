@@ -20,7 +20,7 @@ struct AppView: View {
             ZStack { // the grid stays where it was while another tab is open
                 CullingView(library: library, grid: grid).opacity(tab == .culling ? 1 : 0)
                     .allowsHitTesting(tab == .culling).accessibilityHidden(tab != .culling)
-                if tab != .culling { Later(tab: tab) }
+                if tab == .adjust { AdjustView(library: library) } else if tab != .culling { Later(tab: tab) }
             }
             Rectangle().fill(Color.border).frame(height: 1)
             tabs
@@ -60,7 +60,7 @@ private struct Later: View {
     var body: some View {
         VStack(spacing: 8) {
             Text("\(tab.rawValue) comes later").font(.system(size: 20, weight: .semibold))
-            Text("For now, Culling is the part you can use.").foregroundStyle(Color.secondaryText)
+            Text("For now, Culling and Adjust are the parts you can use.").foregroundStyle(Color.secondaryText)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
