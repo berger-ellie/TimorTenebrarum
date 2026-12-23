@@ -29,6 +29,7 @@
 #include "common/mipmap_cache.h"
 #include "common/ratings.h"
 #include "control/conf.h"
+#include "imageio/imageio_common.h"
 
 #include <pthread.h>
 #include <sqlite3.h>
@@ -114,11 +115,14 @@ static tt_marks _marks_of_flags(const dt_imgid_t id, const int flags, const int 
 static tt_item _item(sqlite3_stmt *stmt)
 {
   const int flags = sqlite3_column_int(stmt, 3);
+  // by its name: the flags only know .dng files after the first full load
+  const char *ending = strrchr((const char *)sqlite3_column_text(stmt, 2), '.');
+  const int kind = ending ? dt_imageio_get_type_from_extension(ending) : 0;
   tt_item item =
     { .marks = _marks_of_flags(sqlite3_column_int(stmt, 0), flags, sqlite3_column_int(stmt, 14)),
       .path = g_build_filename((const char *)sqlite3_column_text(stmt, 1),
                                (const char *)sqlite3_column_text(stmt, 2), NULL),
-      .raw = (flags & DT_IMAGE_RAW) != 0,
+      .raw = !(kind & (DT_IMAGE_LDR | DT_IMAGE_HDR)),
       .orientation = 1,
       .width = sqlite3_column_int(stmt, 5), .height = sqlite3_column_int(stmt, 6),
       .exposure = _number(stmt, 8), .aperture = _number(stmt, 9), .iso = _number(stmt, 10),
