@@ -57,15 +57,15 @@ extension SelfTest {
         mouse(.leftMouseUp, view, point)
     }
 
-    private func type(_ text: String) async {
+    func type(_ text: String) async {
         for letter in text { press(String(letter)); await pause(0.02) }
         await pause(0.1)
     }
 
-    private func pictureIfAsked(_ name: String) async { if options["--pictures"] != nil { await picture(name) } }
+    func pictureIfAsked(_ name: String) async { if options["--pictures"] != nil { await picture(name) } }
     private func ids(_ range: Range<Int>) -> [Int32] { range.map { library.photo(at: $0).id } }
 
-    private func prepare() async {
+    func prepare() async {
         library.show(.grid)
         library.filter = Filter()
         library.filter.showsRejected = true

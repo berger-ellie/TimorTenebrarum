@@ -123,7 +123,16 @@ final class Pictures {
         clean()
     }
 
+    /// False if the file has another name by now. Then it is asked for again.
+    var isUpToDate: (Photo) -> Bool = { _ in true }
+
+    /// Photos whose files were not found may be there now.
+    func forgetProblems() {
+        for (id, shot) in shots { if case .problem = shot.detail, shot.small == nil { shots[id] = nil } }
+    }
+
     private func loaded(_ photo: Photo, _ new: Decoder.Shot) {
+        if new.problem != nil, !isUpToDate(photo) { return }
         var shot = shots[photo.id] ?? Shot()
         // the engine's picture may have come in the meantime
         if shot.isComplete, !new.isComplete, shot.large != nil { return }

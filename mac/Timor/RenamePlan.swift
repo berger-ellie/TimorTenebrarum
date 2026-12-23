@@ -179,7 +179,7 @@ struct RenamePlan {
 
         var words: String {
             switch self {
-            case .twice(let other): "Same name as \(other) gets"
+            case .twice(let other): "\(other) would get the same name"
             case .taken(let name): "\(name) is in the folder already"
             case .tooLong: "This name is too long"
             case .empty: "This name is empty"

@@ -16,6 +16,8 @@ import Foundation
 //   files FOLDER               plans and renames in a new folder
 //   run FOLDER new|old POINT   one rename, or going back; stops itself at a point
 //   recover FOLDER [POINT]     what the app does at its start
+//   shoot ENGINE DATA FOLDER WHAT...
+//                              the same with real photos and the real library
 
 setvbuf(stdout, nil, _IOLBF, 0)
 var failures = 0
@@ -218,7 +220,7 @@ func files(_ work: String) {
         RenamePlan(place.source(names), pattern, job: "").rows.compactMap { $0.problem?.words }
     }
     p = place(["a.CR3", "b.CR3", "B2.CR3", "Harbor.cr3", "Pier.JPG", "old.CR3.xmp", "old2.xmp", "é.CR3", "same.NEF"])
-    same("two photos with one name", problems(p, ["a.CR3", "b.CR3"], fixed("n")), ["Same name as b.CR3 gets", "Same name as a.CR3 gets"])
+    same("two photos with one name", problems(p, ["a.CR3", "b.CR3"], fixed("n")), ["b.CR3 would get the same name", "a.CR3 would get the same name"])
     same("a name in the folder, in other letters", problems(p, ["a.CR3"], fixed("HARBOR")), ["Harbor.cr3 is in the folder already"])
     same("the other half of another photo", problems(p, ["a.CR3"], fixed("pier")), ["Pier.JPG is in the folder already"])
     same("the owner of old edits", problems(p, ["a.CR3"], fixed("old")), ["old.CR3.xmp is in the folder already"])
@@ -244,7 +246,7 @@ func files(_ work: String) {
          ["a_00.CR3 fine", "a_00_01.CR3.xmp fine", "a_01.CR3 fine"])
     p = place(["a.CR3", "a_01.CR3.xmp", "n_01.CR3", "b_01.JPG"])
     let twice = RenamePlan(RenameSource([photo(1, p.path + "/a.CR3", original: "n.CR3"), photo(3, p.path + "/n_01.CR3")], known: [:]), NamePattern([Block(.original)], []), job: "")
-    same("a second version and another photo, both new", twice.rows.compactMap { $0.problem?.words }, ["Same name as n_01.CR3.xmp gets"])
+    same("a second version and another photo, both new", twice.rows.compactMap { $0.problem?.words }, ["n_01.CR3.xmp would get the same name"])
 
     print("- changing places")
     p = place(["A.CR3", "B.CR3", "C.CR3", "D.CR3", "E.CR3", "F.CR3", "g.CR3", "H.CR3"])
@@ -379,6 +381,82 @@ func library(_ work: String) -> ([(id: Int32, name: String)]) -> Bool {
     }
 }
 
+// MARK: the real library
+
+func shoot(_ engineFolder: String, _ data: String, _ folder: String, _ what: [String]) {
+    let engine = Engine()
+    func wait(_ isDone: () -> Bool) { while !isDone() { RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05)) } }
+    /// Inside between(), as in the app.
+    func between<T>(_ work: @escaping () -> T) -> T {
+        var result: T?
+        engine.between { let value = work(); DispatchQueue.main.async { result = value } }
+        wait { result != nil }
+        return result!
+    }
+    var isStarted = false
+    engine.onStarted = { error in if let error { print("FAILED  \(error)"); exit(1) }; isStarted = true }
+    guard engine.start(Engine.Folders(engine: engineFolder, data: data, library: data + "/library.db")) else { print("FAILED  no engine"); exit(1) }
+    wait { isStarted }
+    let renamer = Renamer(URL(fileURLWithPath: data + "/renames"))
+    renamer.store = { engine.setNames($0) }
+    let text = between { renamer.recover().map(\.words).joined(separator: " ") }
+    if !text.isEmpty { print("        at the start: \(text)") }
+    var photos = engine.library()
+    func known() -> [String: Int32] { Dictionary(uniqueKeysWithValues: photos.map { ($0.path, $0.id) }) }
+
+    for step in what {
+        let parts = step.split(separator: ":").map(String.init)
+        switch parts[0] {
+        case "import":
+            var news: ImportNews?
+            engine.onImport = { if $0.finished { news = $0 } }
+            engine.importFolder(folder)
+            wait { news != nil }
+            photos = engine.library()
+            print("        import: \(news!.added) new, \(news!.skipped) known, \(news!.problems.count) problems, \(photos.count) in all")
+        case "mark":
+            for (k, photo) in photos.enumerated() {
+                _ = engine.setStars(k % 6, of: [photo.id])
+                _ = engine.setLabel(Photo.Label(rawValue: k % 6)!, of: [photo.id])
+                _ = engine.setRejected(k % 4 == 3, of: [photo.id])
+                _ = engine.setTag(k % 2 == 0 ? "Harbor" : "Pier", true, of: [photo.id])
+            }
+            _ = between { 0 } // after this, the marks are stored
+            photos = engine.library()
+        case "rename": // rename:JOB[:POINT]
+            if parts.count > 2 { stopping(renamer, at: parts[2...].joined(separator: ":")) }
+            let map = known(), chosen = photos
+            let begin = Date()
+            let outcome = between { () -> Renamer.Outcome in
+                let plan = RenamePlan(RenameSource(chosen, known: map), .usual, job: parts[1])
+                return plan.canRename ? renamer.rename(plan.rows) : Renamer.Outcome(failure: "\(plan.problems) problems, \(plan.changes) changes")
+            }
+            print(String(format: "        %@ (%.0f ms)", outcome.words, -begin.timeIntervalSinceNow * 1000))
+            photos = engine.library()
+        case "undo":
+            if parts.count > 1 { stopping(renamer, at: parts[1...].joined(separator: ":")) }
+            guard let last = renamer.last else { print("FAILED  nothing to undo"); exit(1) }
+            let map = known(), begin = Date()
+            let outcome = between { renamer.turn(last.id, to: .old) { map[$0] } }
+            print(String(format: "        %@ (%.0f ms)", outcome.words, -begin.timeIntervalSinceNow * 1000))
+            photos = engine.library()
+        case "small": // a new picture from each file, under the name it has now
+            var got = 0, bad = 0
+            engine.onThumbnail = { _, image in if image == nil { bad += 1 } else { got += 1 } }
+            for photo in photos.prefix(6) { engine.renderThumbnail(photo.id, atLeast: 200) }
+            wait { got + bad == min(6, photos.count) }
+            print("\(bad == 0 ? "ok    " : "FAILED")  the engine makes \(got) new small pictures")
+        case "list": // id, name, first name, marks
+            for photo in photos.sorted(by: { $0.id < $1.id }) {
+                let marks = photo.marks, isThere = FileManager.default.fileExists(atPath: photo.path)
+                print("\(photo.id)|\(photo.name)|\(photo.original)|\(marks.stars) \(marks.label.rawValue) \(marks.rejected) \(marks.tags.joined(separator: ","))|\(isThere ? "there" : "GONE")")
+            }
+        default: print("FAILED  what is \(step)?"); exit(2)
+        }
+    }
+    engine.stop()
+}
+
 let words = CommandLine.arguments
 switch words.dropFirst().first {
 case "names": names()
@@ -404,7 +482,8 @@ case "look": // first names with the names now, and what the library knows
     print("library \(isSame ? "agrees" : "DIFFERS")")
     print(place.contents.joined(separator: "\n"))
     exit(0)
-default: print("names, files, run or recover?"); exit(2)
+case "shoot": shoot(words[2], words[3], words[4], Array(words[5...])); exit(0)
+default: print("names, files, run, recover or shoot?"); exit(2)
 }
 print(failures == 0 ? "ALL TESTS PASSED" : "\(failures) TESTS FAILED")
 exit(failures == 0 ? 0 : 1)

@@ -189,6 +189,7 @@ final class GridView: NSView {
         cells.values.filter { !$0.hasPicture }.count
     }
     var onScreen: Int { cells.count }
+    var namesOnScreen: Set<String> { Set(cells.values.compactMap(\.nameOnScreen)) }
     var cellForTest: Cell? { library.current.flatMap { library.place(of: $0.id) }.flatMap { cells[$0] } }
 
     // MARK: keys and mouse
@@ -292,7 +293,7 @@ final class Cell: NSView, NSViewToolTipOwner {
     }
 
     func show(_ photo: Photo, _ loaded: Thumbnails.Picture?, isSelected: Bool, isCurrent: Bool) {
-        if self.photo?.id != photo.id || self.photo?.marks != photo.marks { strip.show(photo) }
+        if self.photo?.id != photo.id || self.photo?.marks != photo.marks || self.photo?.name != photo.name { strip.show(photo) }
         self.photo = photo
         switch loaded {
         case .image(let image):
@@ -312,6 +313,7 @@ final class Cell: NSView, NSViewToolTipOwner {
     }
 
     private(set) var hasPicture = false
+    var nameOnScreen: String? { strip.photo?.name }
 
     func select(_ selected: Bool, current: Bool) {
         layer?.backgroundColor = (current && selected ? Look.border : selected ? Look.sidebar : NSColor.clear).cgColor
@@ -415,7 +417,7 @@ private final class Strip: NSView {
         case star1, star2, star3, star4, star5, label, reject
     }
 
-    private var photo: Photo?
+    private(set) var photo: Photo?
 
     override var isFlipped: Bool { true }
 

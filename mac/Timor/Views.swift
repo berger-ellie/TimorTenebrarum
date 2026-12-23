@@ -29,6 +29,7 @@ struct AppView: View {
         .foregroundStyle(Color.primaryText)
         .font(.system(size: 13))
         .frame(minWidth: 1100, minHeight: 560)
+        .sheet(item: $library.renaming) { RenameView(library: library, model: $0).interactiveDismissDisabled() }
     }
 
     private var tabs: some View {
@@ -80,6 +81,7 @@ private struct CullingView: View {
             }
             if let news = library.importing { ImportStrip(library: library, news: news) }
             if library.removed > 0 { RemovedStrip(library: library) }
+            if let renamed = library.renamed { RenamedStrip(library: library, words: renamed.words, canUndo: renamed.canUndo) }
             HStack(spacing: 0) {
                 ZStack { // the grid stays where it was, and gets the keys
                     let isGrid = library.mode == .grid
@@ -136,7 +138,7 @@ private struct TopBar: View {
         HStack(spacing: 16) {
             Button("Import folder…") { library.chooseFolder() }
                 .buttonStyle(MainButton()).disabled(!library.isReady)
-            Text(summary).foregroundStyle(Color.secondaryText).monospacedDigit()
+            Text(summary).foregroundStyle(Color.secondaryText).monospacedDigit().lineLimit(1)
             Spacer()
             Toggle("Move on after marking", isOn: $library.movesOn)
             HStack(spacing: 0) {
@@ -156,6 +158,8 @@ private struct TopBar: View {
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: Look.color(0x4c4c4c))))
             .disabled(library.counts.shown == 0)
+            Button("Rename…") { library.startRenaming() }.buttonStyle(SmallButton()).disabled(!library.canRename)
+                .help("Give the selected photos new names, or all that are shown if only one is selected")
         }
         .toggleStyle(.checkbox).tint(.accent).focusable(false)
         .padding(.horizontal, 14).frame(height: 50)
@@ -262,6 +266,23 @@ private struct RemovedStrip: View {
                  : "Removed \(library.removed.formatted()) photos from the library. The files are still in their folders.")
             Spacer()
             Button("Undo") { library.undo() }.buttonStyle(SmallButton())
+            Button("Close") { library.closeNotice() }.buttonStyle(SmallButton())
+        }
+        .focusable(false)
+        .padding(.horizontal, 14).padding(.vertical, 9)
+        .background(Color.raised)
+    }
+}
+
+/// What a rename did, also one that was interrupted before this start.
+private struct RenamedStrip: View {
+    @ObservedObject var library: Library
+    let words: String, canUndo: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(words).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+            if canUndo { Button("Undo") { library.undoRename() }.buttonStyle(SmallButton()).disabled(library.isRenaming) }
             Button("Close") { library.closeNotice() }.buttonStyle(SmallButton())
         }
         .focusable(false)
