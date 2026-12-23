@@ -1,0 +1,4 @@
+module TimorBridge {
+  header "timor_bridge.h"
+  export *
+}
