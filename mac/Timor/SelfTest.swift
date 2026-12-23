@@ -1,0 +1,411 @@
+/*
+    Timor: a photo editor for the Mac, on darktable's engine.
+    Copyright (C) 2026 the Timor Tenebrarum contributors.
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version. See the LICENSE file.
+*/
+
+import AppKit
+import QuartzCore
+
+/// Measures the app in its own window and quits.
+///
+///   Timor --self-test OUT_DIR [--import FOLDER] [--scroll] [--keys N] [--check]
+///                             [--pictures] [--compare FILE]
+///
+/// Keys are events that only this app gets, so it needs no permission from
+/// macOS. OUT_DIR gets report.txt, marks.txt with all marks at the end, and
+/// pictures of the window's content. --compare checks the marks at the start
+/// against such a file.
+@MainActor
+final class SelfTest: NSObject {
+    private let library: Library, grid: GridView, window: NSWindow
+    private let out: String
+    private var options: [String: String] = [:]
+    private var log = "", failures = 0
+    private var link: CADisplayLink?, observer: CFRunLoopObserver?
+
+    // every frame the screen could show
+    private struct Frame { var time: CFTimeInterval, length: CFTimeInterval, blank: Int }
+    private var frames: [Frame] = [], lastTime = 0.0, recording = false
+    private var perFrame: ((CADisplayLink) -> Void)?
+
+    // a mark on its way to the screen
+    private var marked: CFTimeInterval?, committed: (start: CFTimeInterval, at: CFTimeInterval)?
+    private var drawn: [Double] = [], onScreen: [Double] = []
+
+    init(library: Library, grid: GridView, window: NSWindow, arguments: [String]) {
+        self.library = library
+        self.grid = grid
+        self.window = window
+        out = arguments.first ?? NSTemporaryDirectory()
+        var k = 1
+        while k < arguments.count {
+            let value = k + 1 < arguments.count && !arguments[k + 1].hasPrefix("--") ? arguments[k + 1] : ""
+            options[arguments[k]] = value
+            k += value.isEmpty ? 1 : 2
+        }
+        super.init()
+    }
+
+    func start() {
+        let link = window.displayLink(target: self, selector: #selector(tick))
+        link.add(to: .main, forMode: .common)
+        self.link = link
+        // runs after Core Animation has handed the changes over to the screen
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 3_000_000) { [weak self] _, _ in
+            MainActor.assumeIsolated {
+                guard let self, let start = self.marked else { return }
+                self.marked = nil
+                self.committed = (start, CACurrentMediaTime())
+                self.drawn.append((CACurrentMediaTime() - start) * 1000)
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        self.observer = observer
+        Task { await run(); finish() }
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        if let mark = committed, link.timestamp >= mark.at {
+            onScreen.append((link.targetTimestamp - mark.start) * 1000)
+            committed = nil
+        }
+        if recording {
+            if lastTime > 0 { frames.append(Frame(time: link.timestamp - lastTime, length: link.duration, blank: grid.missing)) }
+            lastTime = link.timestamp
+        }
+        perFrame?(link)
+    }
+
+    // MARK: helpers
+
+    private func say(_ line: String) {
+        print(line)
+        fflush(stdout)
+        log += line + "\n"
+    }
+
+    private func check(_ what: String, _ ok: Bool) {
+        if !ok { failures += 1 }
+        say((ok ? "ok      " : "FAILED  ") + what)
+    }
+
+    private func finish() {
+        say(failures == 0 ? "all checks passed" : "\(failures) checks failed")
+        try? log.write(toFile: out + "/report.txt", atomically: true, encoding: .utf8)
+        try? marks().write(toFile: out + "/marks.txt", atomically: true, encoding: .utf8)
+        NSApp.terminate(nil)
+    }
+
+    private func pause(_ seconds: Double) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
+
+    private func wait(_ seconds: Double, until done: () -> Bool) async -> Bool {
+        let end = CACurrentMediaTime() + seconds
+        while !done() {
+            if CACurrentMediaTime() > end { return false }
+            await pause(0.002)
+        }
+        return true
+    }
+
+    private func marks() -> String {
+        library.photos.map { "\($0.path) \($0.marks.stars) \($0.marks.label) \($0.marks.rejected)\n" }.joined()
+    }
+
+    private func text(_ v: Double, _ digits: Int = 0) -> String { String(format: "%.\(digits)f", v) }
+
+    private func spread(_ values: [Double]) -> String {
+        let v = values.sorted()
+        guard !v.isEmpty else { return "nothing measured" }
+        return "median \(text(v[v.count / 2])), 95 % under \(text(v[Int((Double(v.count) * 0.95).rounded(.up)) - 1])), worst \(text(v.last!)) ms (\(v.count))"
+    }
+
+    private static func sinceLaunch() -> Double {
+        var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride
+        var name = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        sysctl(&name, 4, &info, &size, nil, 0)
+        let start = info.kp_proc.p_starttime
+        return Date().timeIntervalSince1970 - Double(start.tv_sec) - Double(start.tv_usec) / 1e6
+    }
+
+    private func memory() -> String {
+        var info = rusage_info_v4()
+        _ = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0) }
+        }
+        return "\(text(Double(info.ri_phys_footprint) / 1048576)) MB now, \(text(Double(info.ri_lifetime_max_phys_footprint) / 1048576)) MB at most"
+    }
+
+    private func press(_ key: String, _ modifiers: NSEvent.ModifierFlags = [], code: UInt16 = 0) {
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers,
+                                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                            context: nil, characters: key, charactersIgnoringModifiers: key,
+                                            isARepeat: false, keyCode: code) { NSApp.postEvent(event, atStart: false) }
+        }
+    }
+
+    private func arrow(_ key: Int, _ modifiers: NSEvent.ModifierFlags = []) {
+        press(String(UnicodeScalar(key)!), modifiers.union([.function, .numericPad]))
+    }
+
+    private func click(_ part: NSPoint, in cell: Cell, _ modifiers: NSEvent.ModifierFlags = []) {
+        let place = cell.convert(part, to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            if let event = NSEvent.mouseEvent(with: type, location: place, modifierFlags: modifiers,
+                                              timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                              context: nil, eventNumber: 1, clickCount: 1, pressure: 1) {
+                NSApp.postEvent(event, atStart: false)
+            }
+        }
+    }
+
+    // MARK: the run
+
+    private var filled: Bool { grid.onScreen > 0 && grid.missing == 0 }
+
+    private func run() async {
+        library.onMarked = { [weak self] in
+            // the key's own time, on the same clock
+            if let event = NSApp.currentEvent, event.type == .keyDown { self?.marked = event.timestamp }
+        }
+        await pause(0.02)
+        if let screen = window.screen { window.setFrame(screen.visibleFrame, display: true) }
+        _ = await wait(30) { library.isReady || library.problem != nil }
+        say("library open \(text(Self.sinceLaunch(), 2)) s after launch, \(library.photos.count) photos" + (library.problem.map { ": " + $0 } ?? ""))
+        if !library.photos.isEmpty {
+            let done = await wait(20) { filled }
+            say("first screen of \(grid.onScreen) thumbnails \(text(Self.sinceLaunch(), 2)) s after launch" + (done ? "" : " (NOT ALL)"))
+        }
+        if let file = options["--compare"] {
+            check("all \(library.photos.count) photos have the marks from before the restart",
+                  (try? String(contentsOfFile: file, encoding: .utf8)) == marks() && !library.photos.isEmpty)
+        }
+        await pause(0.6) // Stage Manager may move the window at first
+        if let screen = window.screen { window.setFrame(screen.visibleFrame, display: true) }
+        await pause(0.3)
+        say("window \(Int(window.frame.width)) x \(Int(window.frame.height)), \(grid.onScreen) photos on screen, up to \(Int((1 / (link?.duration ?? 1)).rounded())) frames a second")
+        say("memory: \(memory())")
+        if let folder = options["--import"] { await importing(folder) }
+        if options["--pictures"] != nil { await picture("grid") }
+        if options["--scroll"] != nil { await scrolling() }
+        if let n = options["--keys"].flatMap({ Int($0) }) { await keys(n) }
+        if options["--check"] != nil { await checks() }
+        say("memory at the end: \(memory())")
+    }
+
+    private func importing(_ folder: String) async {
+        let start = CACurrentMediaTime(), before = library.photos.count
+        frames = []; lastTime = 0; recording = true; drawn = []; onScreen = []
+        library.importFolder(folder)
+        _ = await wait(20) { library.photos.count > before }
+        let first = CACurrentMediaTime() - start
+        // a full screen: more photos than fit, all with pictures
+        let done = await wait(60) { library.shown.count > grid.onScreen && filled || library.importing?.finished == true && filled }
+        say("import: first photo after \(text(first * 1000)) ms, first screen of \(grid.onScreen) thumbnails after \(text((CACurrentMediaTime() - start) * 1000)) ms" + (done ? "" : " (NOT ALL)"))
+        if options["--pictures"] != nil { await picture("importing") }
+        var pressed = 0
+        while library.importing?.finished == false {
+            if pressed < 40 { press(["3", "1", "5", "2"][pressed % 4]); pressed += 1 }
+            await pause(0.1)
+        }
+        recording = false
+        guard let end = library.importing else { return }
+        let seconds = CACurrentMediaTime() - start
+        say("import: \(end.added) added, \(end.skipped) skipped, \(library.unreadable.count) not readable, in \(text(seconds, 1)) s (\(text(Double(end.done) / seconds)) a second)")
+        for file in library.unreadable { say("  \((file.path as NSString).lastPathComponent): \(file.reason)") }
+        say("keys during the import, to drawn: \(spread(drawn)); to the screen, about: \(spread(onScreen))")
+        smoothness("window during the import")
+        say("memory after the import: \(memory())")
+    }
+
+    private func smoothness(_ name: String) {
+        let ms = frames.map { $0.time * 1000 }, usual = (frames.map(\.length).min() ?? 0) * 1000
+        guard !ms.isEmpty else { return }
+        let blank = frames.filter { $0.blank > 0 }.count, cells = max(1, grid.onScreen)
+        say("""
+            \(name): \(ms.count) frames of \(text(usual, 1)) ms; \(ms.filter { $0 > usual * 1.5 }.count) took longer than that, \
+            \(ms.filter { $0 > 16.7 * 1.2 }.count) longer than 16.7 ms, worst \(text(ms.max()!, 1)) ms; \
+            photos still without a picture in \(text(100 * Double(blank) / Double(ms.count))) % of the frames, on average \
+            \(text(100 * Double(frames.map(\.blank).reduce(0, +)) / Double(ms.count * cells), 1)) % of the photos on screen
+            """)
+    }
+
+    private func scrolling() async {
+        guard let scroll = grid.enclosingScrollView else { return }
+        let end = grid.frame.height - scroll.contentView.bounds.height
+        for (name, speed) in [("scroll down at 2,000 points a second", 2000.0), ("up again at 6,000", -6000), ("down at 15,000", 15000)] {
+            var y = speed > 0 ? 0 : end
+            grid.scroll(NSPoint(x: 0, y: y))
+            _ = await wait(5) { filled }
+            frames = []; lastTime = 0
+            await pause(0.3)
+            var running = true, last = 0.0
+            let stop = CACurrentMediaTime() + 6
+            recording = true
+            perFrame = { link in
+                if last > 0 { y += speed * (link.timestamp - last) }
+                last = link.timestamp
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: min(max(y, 0), end)))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                if y < 0 || y > end || link.timestamp > stop { running = false }
+            }
+            _ = await wait(8) { !running }
+            perFrame = nil
+            recording = false
+            smoothness(name)
+            let asked = CACurrentMediaTime()
+            _ = await wait(5) { filled }
+            say("  all pictures there \(text((CACurrentMediaTime() - asked) * 1000)) ms after it stopped")
+        }
+        say("memory after scrolling: \(memory())")
+        grid.scroll(.zero)
+        _ = await wait(5) { filled }
+    }
+
+    /// Like a person who goes through the photos, five or six a second.
+    private func keys(_ n: Int) async {
+        // after the last photo that has marks, so that each key changes something
+        library.showsRejected = true
+        let first = (library.photos.lastIndex { $0.marks != .init() } ?? -1) + 1
+        guard first + 2 * n < library.photos.count else { return check("enough photos without marks", false) }
+        library.select(library.photos[first].id)
+        await pause(0.3)
+        for (name, hidden) in [("marks, rejected ones shown", false), ("marks, rejected ones hidden", true)] {
+            library.showsRejected = !hidden
+            await pause(0.3)
+            drawn = []; onScreen = []; frames = []; lastTime = 0; recording = true
+            for k in 0..<n {
+                press(["3", "5", "x", "1", "2", "4"][k % 6])
+                await pause(0.17)
+            }
+            recording = false
+            say("\(name): key to drawn: \(spread(drawn))\n  key to the screen, about: \(spread(onScreen))")
+            check("each of \(n) keys made one mark", drawn.count == n)
+        }
+    }
+
+    // MARK: what the keys do
+
+    private func settle() async { await pause(0.06) }
+
+    private func checks() async {
+        library.showsRejected = true
+        library.movesOn = true
+        let before = marks()
+        guard library.shown.count > 60 else { return check("enough photos", false) }
+        func photo(_ k: Int) -> Photo { library.photo(at: k) }
+        var steps = 0
+        library.select(photo(0).id)
+        let old = (0..<60).map { photo($0).marks }
+
+        for (k, key) in ["1", "2", "3", "4", "5", "0"].enumerated() {
+            press(key); await settle()
+            if old[k].stars != Int(key) { steps += 1 }
+            check("key \(key) sets the stars and moves on", photo(k).marks.stars == Int(key) && library.current?.id == photo(k + 1).id)
+        }
+        let rejected = photo(6).marks.rejected
+        press("x"); await settle(); steps += 1
+        check("X rejects or takes back, moves on, and keeps the stars", photo(6).marks.rejected != rejected && photo(6).marks.stars == old[6].stars && library.current?.id == photo(7).id)
+        arrow(NSLeftArrowFunctionKey); await settle()
+        press("x"); await settle(); steps += 1
+        check("X again takes it back", photo(6).marks.rejected == rejected)
+        library.movesOn = false
+        press("5"); await settle()
+        if old[7].stars != 5 { steps += 1 }
+        check("with moving on turned off the selection stays", photo(7).marks.stars == 5 && library.current?.id == photo(7).id)
+        library.movesOn = true
+
+        arrow(NSRightArrowFunctionKey); await settle()
+        check("right arrow", library.current?.id == photo(8).id)
+        arrow(NSDownArrowFunctionKey); await settle()
+        let row = library.place(of: library.current!.id)! - 8
+        check("down arrow goes one row down (\(row) photos)", row > 1)
+        arrow(NSUpArrowFunctionKey); await settle()
+        check("up arrow", library.current?.id == photo(8).id)
+        for _ in 0..<4 { arrow(NSRightArrowFunctionKey, .shift); await settle() }
+        check("Shift and arrows select five", library.selection.count == 5)
+        press("4"); await settle(); steps += 1
+        check("a key marks all five, and they stay selected", (8...12).allSatisfy { photo($0).marks.stars == 4 } && library.selection.count == 5)
+        press("z", .command); await settle(); steps -= 1
+        check("Cmd+Z brings back all five at once", (8...12).allSatisfy { photo($0).marks == old[$0] })
+        press("Z", [.command, .shift]); await settle(); steps += 1
+        check("Shift+Cmd+Z does it again", (8...12).allSatisfy { photo($0).marks.stars == 4 })
+
+        library.select(photo(1).id); await settle()
+        if let cell = grid.cellForTest {
+            click(NSPoint(x: 6 + 2 * 16 + 8, y: cell.bounds.height - 14), in: cell); await settle()
+            if old[1].stars != 3 { steps += 1 }
+            check("a click on the third star, without moving on", photo(1).marks.stars == 3 && library.current?.id == photo(1).id)
+            let was = photo(1).marks.rejected
+            click(NSPoint(x: cell.bounds.width - 30, y: cell.bounds.height - 14), in: cell); await settle(); steps += 1
+            check("a click on Reject", photo(1).marks.rejected != was)
+        }
+        library.mark(.label(.purple)); await settle(); steps += old[1].label == .purple ? 0 : 1
+        check("a color label", photo(1).marks.label == .purple)
+
+        press("a", .command); await settle()
+        check("Cmd+A selects all \(library.shown.count)", library.selection.count == library.shown.count)
+        let started = CACurrentMediaTime()
+        press("2")
+        _ = await wait(5) { library.photos.allSatisfy { $0.marks.stars == 2 } }
+        say("one key for all \(library.photos.count) photos: \(text((CACurrentMediaTime() - started) * 1000)) ms"); steps += 1
+
+        library.select(photo(30).id); await settle()
+        let seen = marks()
+        library.tab = .adjust; await settle()
+        press("5"); press("x"); arrow(NSRightArrowFunctionKey); press("z", .command); await settle()
+        check("keys do nothing while another tab shows", marks() == seen && library.current?.id == photo(30).id)
+        if options["--pictures"] != nil { await picture("adjust") }
+        library.tab = .culling; await settle()
+        window.makeFirstResponder(nil)
+        press("4"); await settle(); steps += 1
+        check("keys work without the focus on the grid", photo(30).marks.stars == 4)
+        window.makeFirstResponder(grid)
+
+        // rejected ones hidden
+        library.select(photo(20).id)
+        if photo(20).marks.rejected { press("x"); await settle(); steps += 1; library.select(photo(20).id) }
+        let gone = photo(20).id, next = (21..<60).first { !photo($0).marks.rejected }.map { photo($0).id }
+        library.showsRejected = false; await settle()
+        press("x"); await settle(); steps += 1
+        check("a rejected photo leaves the grid and the next one is selected", library.place(of: gone) == nil && library.current?.id == next)
+        press("z", .command); await settle(); steps -= 1
+        check("Cmd+Z brings it back and selects it", library.current?.id == gone && library.place(of: gone) != nil)
+        library.showsRejected = true
+        if options["--pictures"] != nil {
+            grid.scroll(.zero)
+            library.select(photo(1).id); library.extend(to: photo(4).id); await pause(0.4)
+            await picture("marked")
+        }
+        for _ in 0..<steps { press("z", .command); await settle() }
+        check("Cmd+Z \(steps) times: every photo is as it was before", marks() == before)
+        library.showsRejected = false
+    }
+
+    /// The window's content without its frame. Needs no permission, unlike a
+    /// picture of the screen.
+    private func picture(_ name: String) async {
+        await pause(0.2)
+        guard let view = window.contentView, let layer = view.layer else { return }
+        let scale = window.backingScaleFactor, w = Int(view.bounds.width * scale), h = Int(view.bounds.height * scale)
+        guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        context.scaleBy(x: scale, y: scale)
+        if layer.contentsAreFlipped() || view.isFlipped {
+            context.translateBy(x: 0, y: view.bounds.height)
+            context.scaleBy(x: 1, y: -1)
+        }
+        layer.render(in: context)
+        guard let image = context.makeImage(),
+              let file = CGImageDestinationCreateWithURL(URL(fileURLWithPath: out + "/\(name).png") as CFURL, "public.png" as CFString, 1, nil)
+        else { return }
+        CGImageDestinationAddImage(file, image, nil)
+        CGImageDestinationFinalize(file)
+    }
+}
