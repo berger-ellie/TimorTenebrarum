@@ -2,9 +2,10 @@
 
 A photo editor for the Mac with darktable's engine and an interface of its own.
 
-So far it can do the first part of Culling: import a folder, show its photos in
-a grid, and mark them with stars, color labels and Reject. Adjust, Edit and
-Export come later. A separate test app shows one photo with one Exposure slider.
+So far it can do Culling: import a folder; look at the photos in a grid, one by
+one, two side by side, or several at once; mark them with stars, color labels,
+tags and Reject; and filter them. Adjust, Edit and Export come later. A separate
+test app shows one photo with one Exposure slider.
 
 Photos stay where they are, and nothing in their folders is changed. Marks are
 kept in the app's own library. Sidecar files (`.xmp`) are neither read nor
@@ -17,6 +18,29 @@ written, so an installed darktable and this app do not affect each other.
 | `mac/Timor/` | the app |
 | `mac/Test/` | the test app: one slider, and a photo view drawn with Metal |
 | `mac/Shared/` | the engine for Swift, used by both |
+
+## Culling
+
+| View | What it does | Key |
+| --- | --- | --- |
+| Grid | all photos | Cmd+1, Esc |
+| Single | one photo, as large as fits | Cmd+2, Return |
+| Compare | the favorite stays on the left, the arrow keys change the challenger | Cmd+3 |
+| Survey | the selected photos next to each other | Cmd+4 |
+
+Keys in all views: 0 to 5 for stars, X to reject, Delete to remove from the
+library (never from the disk), Cmd+T to add a tag, Cmd+F to search, Cmd+Z to
+undo. In the large views also Z or a click for 100 %, and P for focus peaking;
+in Compare, F makes the challenger the favorite.
+
+With several photos selected in the grid, Single and Compare go through those
+only. Zoom and position are the same for all photos on screen, and stay when
+the next one comes.
+
+Filters under one heading and under different ones all have to match; several
+values of the same kind, such as two cameras, mean either of them. A set of
+filters can be saved as a smart album. Albums are in `smart-albums.json` in the
+data folder.
 
 ## Building
 
@@ -87,10 +111,19 @@ folder with a few raw files, which it copies, and a new folder to work in.
 WORK_DIR=$WORK/library-test bridge/test/library-test.sh raw-files
 ```
 
+The filters and smart albums, without a window and without the engine:
+
+```sh
+WORK_DIR=$WORK/filter-test mac/Tests/filter-test.sh
+```
+
 The app, in its window: it imports a folder, scrolls, presses keys that only the
 app gets, checks the marks, writes a report, and closes. Use a new `TIMOR_DATA_DIR`,
-and more than 200 photos for `--keys` and `--check`. With `--compare` and the
-`marks.txt` of an earlier run it checks that the marks are still there.
+and more than 200 photos for `--keys`, `--check` and `--speed`. `--views` and
+`--filters` test the large views, the filters, tags and removal; `--cull 10`
+works for ten minutes and watches the memory. With `--compare` and the
+`marks.txt` of an earlier run it checks that marks, tags and albums are still
+there, also after a run that ended with `--kill`.
 
 ```sh
 TIMOR_DATA_DIR=$WORK/test-data "$BUILD_DIR/Timor.app/Contents/MacOS/Timor" \
@@ -122,6 +155,17 @@ events that only the app gets, writes a report, and closes.
 - Only the rows on screen exist as views. Pictures load in the background, the
   ones on screen first, and a fast scroll drops what it has passed.
 
+## How the large views stay fast
+
+- They show the picture that the camera put into the file, decoded by the Mac's
+  JPEG hardware. The next photos are prepared ahead of time.
+- Many cameras only store a small one. When a photo is shown at 100 % and there
+  are not enough pixels, the engine makes a full picture from the raw data, which
+  takes a second or two; until then the small one stays, with the words "Loading
+  full detail…". The engine's picture can have other colors and contrast than
+  the camera's, so it can visibly change at that moment.
+- Pictures stay in graphics memory as they are; zooming only moves them.
+
 ## How a slider stays fast
 
 - The engine has its own thread. A newer value replaces older ones that have
@@ -136,9 +180,12 @@ events that only the app gets, writes a report, and closes.
 ## Known limits
 
 - A raw file and a JPEG of the same photo appear as two photos.
-- An import includes subfolders. A file that is cut off but has readable
-  camera data is imported, and only fails when it is opened.
-- Photos can't be removed from the library or searched for after a move yet.
+- An import includes subfolders. If the end of a raw file is missing, the import
+  says so. This can't be told for Panasonic's `.rw2` files.
+- Photos can't be searched for after a move yet.
+- Removing a photo can be undone until the app is closed.
+- Titles and descriptions come from the files and can't be changed yet.
+- Survey shows at most 24 photos.
 - Haze removal measures the haze in the part of the photo that is rendered. At
   100 % zoom it can therefore look different from the whole photo and from the
   export.
