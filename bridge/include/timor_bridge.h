@@ -56,6 +56,39 @@ typedef struct tt_frame {
   double render_ms;        // time spent rendering and converting it
 } tt_frame;
 
+/* ---- scopes of the whole photo as it looks now, made by darktable's functions.
+ * Brightness goes from 0 to 1, where 1 is the brightest that a picture can be:
+ * the screen's normal white, or in HDR 16 times that. */
+enum tt_scope_kinds { TT_HISTOGRAM = 1, TT_WAVEFORM = 2, TT_VECTORSCOPE = 4 };
+#define TT_RING 288
+
+typedef struct tt_scopes {
+  int32_t photo;
+  uint64_t change;         // as in tt_frame
+  bool original;
+  int32_t kinds;           // only these are there
+  bool hdr;
+  float white;             // where normal white lies on the way from 0 to 1
+  float top;               // how many times brighter than that 1 is
+
+  const uint32_t *histogram; // 256 steps with 4 numbers: red, green, blue, unused
+  uint32_t histogram_highest;
+
+  // one picture for each color, 1 byte a pixel. The lowest row is black and comes
+  // first; 1 lies at waveform_top of the height. It serves the parade, too
+  const uint8_t *waveform[3];
+  int32_t waveform_width, waveform_height, waveform_bytes_per_row;
+  float waveform_top;
+
+  // square pictures, 1 byte a pixel and the colors to draw them in (blue, green,
+  // red, unused). The first row is the lowest
+  const uint8_t *vectorscope, *vectorscope_colors;
+  int32_t vectorscope_size;
+  float vectorscope_reach; // the chroma at the rim, u*v*
+  float ring[TT_RING][2];  // the strongest colors of sRGB, from red over yellow; -1 to 1
+  float circles[3];        // the radius for a chroma of 100, 200 and 300, or 0
+} tt_scopes;
+
 /* ---- what can be adjusted in a photo. Every control is a number. Sliders go
  * from -100 to 100 and 0 changes nothing, except where a unit is given. */
 typedef enum tt_control {
@@ -172,6 +205,8 @@ typedef struct tt_callbacks {
   void (*adjusted)(void *context, int32_t id, bool edited, const char *error);
   // the answer to tt_find_white(); found is false if there is nothing to go by
   void (*white)(void *context, int32_t id, bool found, float temperature, float tint);
+  // everything in it is only valid during the call, on another thread than the rest
+  void (*scopes)(void *context, const tt_scopes *scopes);
 } tt_callbacks;
 
 /* All folders are required. The bridge refuses to start without them, so it
@@ -239,6 +274,11 @@ const char *tt_control_name(tt_control control, float *lowest, float *highest);
 uint64_t tt_set(tt_engine *engine, const char *module, const char *parameter, double value);
 uint64_t tt_set_enabled(tt_engine *engine, const char *module, bool enabled);
 bool tt_get(tt_engine *engine, const char *module, const char *parameter, double *value);
+
+/* Which scopes to make, 0 for none. While something changes they are made from the
+ * pictures that are shown, as fast as they can be. Once it is quiet they are made
+ * from the picture that darktable's own scopes get, and are the same as those. */
+void tt_set_scopes(tt_engine *engine, int32_t kinds);
 
 /* The module the next changes will come from. The engine keeps what that
  * module needs in memory, so that its first step is as fast as the rest. */

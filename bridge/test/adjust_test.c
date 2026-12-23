@@ -16,6 +16,7 @@
  *   gray       black and white
  *   auto       the automatic white balance next to the camera's for the photos that follow
  *   place PHOTO    where a zoomed picture lies in the photo
+ *   scopes SEED PHOTO   the scopes against darktable's own, with many adjustments
  *   speed      how long each slider takes on the photos that follow
  *   export SEED PHOTO   ours.tif and ours.xmp in WORK_DIR, with many adjustments
  *   photo      everything that can be checked on the photos that follow
@@ -609,6 +610,225 @@ static void place(const char *path)
   tt_wait(e);
 }
 
+/* ----------------------------------------------------------------- scopes */
+
+typedef struct scopes_copy
+{
+  tt_scopes all;
+  uint32_t histogram[1024];
+  uint8_t *waveform[3], *vectorscope;
+  double at;
+} scopes_copy;
+static scopes_copy scopes; // written on its own thread, read after tt_wait()
+static int scopes_came;
+
+static void on_scopes(void *c, const tt_scopes *s)
+{
+  scopes.at = now_ms();
+  scopes_came++;
+  scopes.all = *s;
+  if(s->histogram) memcpy(scopes.histogram, s->histogram, sizeof(scopes.histogram));
+  for(int k = 0; k < 3 && s->waveform[k]; k++)
+  {
+    const size_t size = (size_t)s->waveform_bytes_per_row * s->waveform_height;
+    scopes.waveform[k] = realloc(scopes.waveform[k], size);
+    memcpy(scopes.waveform[k], s->waveform[k], size);
+  }
+  if(s->vectorscope)
+  {
+    const size_t size = (size_t)s->vectorscope_size * s->vectorscope_size;
+    scopes.vectorscope = realloc(scopes.vectorscope, size);
+    memcpy(scopes.vectorscope, s->vectorscope, size);
+  }
+}
+
+static scopes_copy take(void)
+{
+  scopes_copy copy = scopes;
+  memset(&scopes, 0, sizeof(scopes));
+  return copy;
+}
+
+static void drop(scopes_copy *s)
+{
+  for(int k = 0; k < 3; k++) free(s->waveform[k]);
+  free(s->vectorscope);
+}
+
+/* how many of the 256 steps the average pixel lies away */
+static double away(const uint32_t a[1024], const uint32_t b[1024], const int c)
+{
+  double na = 0, nb = 0, ga = 0, gb = 0, sum = 0;
+  for(int k = 0; k < 256; k++) { na += a[4 * k + c]; nb += b[4 * k + c]; }
+  for(int k = 0; k < 256; k++)
+  {
+    ga += a[4 * k + c] / na;
+    gb += b[4 * k + c] / nb;
+    sum += fabs(ga - gb);
+  }
+  return sum;
+}
+
+/* What the histogram should be, worked out here from the picture that is shown. */
+static void expect_histogram(uint32_t histogram[1024])
+{
+  memset(histogram, 0, sizeof(uint32_t) * 1024);
+  const int part = fmax(1, fmax(ceil(last->width / 1440.0), ceil(last->height / 900.0)));
+  static const double to_srgb[3][3] = { { 1.660491, -0.587641, -0.072850 }, { -0.124550, 1.132900, -0.008349 }, { -0.018151, -0.100579, 1.118730 } };
+  for(int y = 0; y < last->height / part; y++)
+    for(int x = 0; x < last->width / part; x++)
+    {
+      double v[3] = { 0 };
+      for(int i = 0; i < part * part; i++)
+        for(int c = 0; c < 3; c++)
+          v[c] += ((const __fp16 *)((const char *)last->pixels + (y * part + i / part) * last->bytes_per_row))[4 * (x * part + i % part) + c] / (double)(part * part);
+      for(int c = 0; c < 3; c++)
+      {
+        double s = to_srgb[c][0] * v[0] + to_srgb[c][1] * v[1] + to_srgb[c][2] * v[2];
+        s = s <= 0.0031308 ? 12.92 * s : 1.055 * pow(s, 1 / 2.4) - 0.055;
+        histogram[4 * (int)(255 * fmin(1, fmax(0, s))) + c]++;
+      }
+    }
+}
+
+static void against(const char *what, const scopes_copy *a, const scopes_copy *b)
+{
+  double steps = 0, lines = 0, vector = 0;
+  for(int c = 0; c < 3; c++) steps = fmax(steps, away(a->histogram, b->histogram, c));
+  // the two can have different widths: compare the average of each eighth
+  for(int c = 0; c < 3; c++)
+    for(int part = 0; part < 8; part++)
+      for(int row = 0; row < a->all.waveform_height; row++)
+      {
+        double v[2] = { 0, 0 };
+        const scopes_copy *both[2] = { a, b };
+        for(int n = 0; n < 2; n++)
+        {
+          const int width = both[n]->all.waveform_width, from = width * part / 8, to = width * (part + 1) / 8;
+          for(int x = from; x < to; x++)
+            v[n] += both[n]->waveform[c][row * both[n]->all.waveform_bytes_per_row + x] / (double)(to - from);
+        }
+        lines += fabs(v[0] - v[1]) / (3 * 8 * a->all.waveform_height);
+      }
+  const int size = a->all.vectorscope_size * a->all.vectorscope_size;
+  double lit = 0;
+  for(int k = 0; k < size; k++)
+  {
+    vector += abs(a->vectorscope[k] - b->vectorscope[k]);
+    lit += a->vectorscope[k];
+  }
+  // the pictures were made smaller in other ways, which shows where there is noise
+  CHECK(steps < 4 && lines < 8, "%s: histogram %.2f of 256 steps away", what, steps);
+  printf("  %-24s histogram %.2f of 256 steps away, waveform %.2f of 255 different, vectorscope %.0f %%\n", what, steps, lines, 100 * vector / lit);
+}
+
+static void all_scopes(const char *path, const unsigned seed)
+{
+  tt_set_scopes(e, TT_HISTOGRAM | TT_WAVEFORM | TT_VECTORSCOPE);
+  if(!open_photo(path)) { failures++; return; }
+  printf("%s, settings %u\n", strrchr(path, '/') ? strrchr(path, '/') + 1 : path, seed);
+  tt_adjust a = photo.start;
+  if(seed)
+  {
+    // a third of the way, as far as a photo is still one
+    tt_adjust far;
+    random_values(&far, seed);
+    for(int c = 0; c < TT_CONTROLS; c++)
+    {
+      float low, high;
+      tt_control_name(c, &low, &high);
+      const bool choice = high - low == 1 || c == TT_TONE || c == TT_GRAY_TONE;
+      a.values[c] = choice ? far.values[c] : a.values[c] + 0.33f * (far.values[c] - a.values[c]);
+    }
+  }
+  if(!photo.raw) a.values[TT_TONE] = TT_AS_IN_FILE;
+  take();
+  tt_drag_began(e);
+  if(!seed) tt_set_view(e, &(tt_view){ 1601, 1001, 0, 0.5f, 0.5f });
+  set(&a);
+  CHECK(scopes.all.photo == photo.id && scopes.all.change == last->change && !scopes.all.hdr, "they belong to the picture shown");
+  scopes_copy shown = take();
+  uint32_t expected[1024];
+  expect_histogram(expected);
+  for(int c = 0; c < 3; c++)
+    CHECK(away(shown.histogram, expected, c) < 0.1, "color %d is as worked out from the picture, %.3f of 256 steps away", c, away(shown.histogram, expected, c));
+  tt_drag_ended(e);
+  tt_wait(e);
+  scopes_copy settled = take();
+  CHECK(shown.vectorscope && settled.vectorscope, "they come during a drag and after it");
+  if(!shown.vectorscope || !settled.vectorscope) return;
+  against("in a drag and after it", &shown, &settled);
+  // zoomed in they are still about the whole photo
+  tt_set_view(e, &(tt_view){ 1600, 1000, 1, 0.3f, 0.4f });
+  tt_wait(e);
+  scopes_copy zoomed = take();
+  CHECK(!memcmp(zoomed.histogram, settled.histogram, sizeof(zoomed.histogram)), "zoomed in they are the same");
+  tt_adjust b = a;
+  tt_drag_began(e);
+  scopes_came = 0;
+  const double t = now_ms();
+  for(int k = 0; k < 40; k++)
+  {
+    b.values[TT_EXPOSURE] = -1 + k / 20.0f;
+    tt_set_adjust(e, photo.id, &b);
+    usleep(16000);
+  }
+  printf("  zoomed in, %d times during a drag of %.0f ms\n", scopes_came, now_ms() - t);
+  tt_drag_ended(e);
+  tt_set_view(e, &(tt_view){ 1600, 1000, 0, 0.5f, 0.5f });
+
+  // the same from a file that darktable-cli exports; EXPORT is a program that gets
+  // the photo, its settings and the new file
+  const char *program = getenv("EXPORT");
+  if(program)
+  {
+    char settings[1200], file[1200], command[4000];
+    set(&a);
+    snprintf(settings, sizeof(settings), "%s/scopes.xmp", work);
+    snprintf(file, sizeof(file), "%s/scopes-%u.pfm", work, seed);
+    snprintf(command, sizeof(command), "'%s' '%s' '%s' '%s'", program, path, settings, file);
+    tt_save_settings(e, settings);
+    tt_wait(e);
+    if(!system(command) && open_photo(file))
+    {
+      take();
+      tt_drag_began(e);
+      tt_set_view(e, &(tt_view){ 1440, 900, 0, 0.5f, 0.5f });
+      tt_wait(e);
+      scopes_copy exported = take();
+      tt_drag_ended(e);
+      against("darktable-cli's export", &exported, &settled);
+      drop(&exported);
+    }
+    else { failures++; printf("  WRONG  no export\n"); }
+    open_photo(path);
+  }
+  // in HDR the same picture, with another scale
+  take();
+  a = photo.start;
+  a.values[TT_HDR] = 1;
+  tt_set_headroom(e, 8);
+  set(&a);
+  CHECK(scopes.all.hdr && scopes.all.white > 0.6f && scopes.all.white < 0.7f, "in HDR white lies at %.3f", scopes.all.white);
+  uint64_t above = 0, pixels = 0;
+  for(int k = 0; k < 256; k++)
+  {
+    pixels += scopes.histogram[4 * k + 1];
+    if(k > scopes.all.white * 255 + 1) above += scopes.histogram[4 * k + 1];
+  }
+  double share = 0;
+  size_t count = 0;
+  for(int y = 0; y < last->height; y++)
+    for(int x = 0; x < last->width; x++, count++)
+      share += ((const __fp16 *)((const char *)last->pixels + y * last->bytes_per_row))[4 * x + 1] > 1.03f;
+  CHECK(fabs((double)above / pixels - share / count) < 0.01, "brighter than white: %.2f %% in the histogram, %.2f %% in the picture",
+        100.0 * above / pixels, 100 * share / count);
+  tt_set_headroom(e, 1);
+  tt_set_scopes(e, 0);
+  tt_wait(e);
+  drop(&shown); drop(&settled); drop(&zoomed);
+}
+
 static int compare(const void *a, const void *b)
 {
   const double d = *(const double *)a - *(const double *)b;
@@ -652,8 +872,10 @@ static void drag(const char *what, const tt_adjust *from, const tt_control c)
 
 static void speed(const char *path)
 {
+  const char *kinds = getenv("SCOPES"); // as many as the window shows: 1 + 2 + 4
+  tt_set_scopes(e, kinds ? atoi(kinds) : 0);
   if(!open_photo(path)) { failures++; return; }
-  printf("%s in %d x %d\n", strrchr(path, '/') ? strrchr(path, '/') + 1 : path, last->shown_width, last->shown_height);
+  printf("%s in %d x %d, scopes %s\n", strrchr(path, '/') ? strrchr(path, '/') + 1 : path, last->shown_width, last->shown_height, kinds ? kinds : "0");
   static const tt_control sliders[] = { TT_EXPOSURE, TT_CONTRAST, TT_HIGHLIGHTS, TT_SHADOWS, TT_WHITES, TT_BLACKS, TT_TEMPERATURE,
                                         TT_TINT, TT_SHADOWS_HUE, TT_MIDS_STRENGTH, TT_HIGHS_BRIGHTNESS, TT_OVERALL_BRIGHTNESS,
                                         TT_VIBRANCE, TT_SATURATION, TT_MIDDLE, TT_GRAY_RED, TT_GRAY_BLUE };
@@ -708,7 +930,7 @@ int main(int argc, char **argv)
   const tt_config settings = { .engine_dir = argv[1], .config_dir = config, .cache_dir = cache, .options = options,
                                .library = library ? library : ":memory:" };
   const tt_callbacks callbacks = { .started = on_started, .opened = on_opened, .frame = on_frame,
-                                   .saved = on_saved, .adjusted = on_adjusted, .white = on_white };
+                                   .saved = on_saved, .adjusted = on_adjusted, .white = on_white, .scopes = on_scopes };
   e = tt_start(&settings, &callbacks, NULL);
   if(!e) return 2;
   tt_set_headroom(e, 1000);
@@ -721,6 +943,7 @@ int main(int argc, char **argv)
     else if(photos) a_photo(argv[k]);
     else if(!strcmp(argv[k], "export") && k + 2 < argc) { export(argv[k + 2], atoi(argv[k + 1])); k += 2; }
     else if(speeds) speed(argv[k]);
+    else if(!strcmp(argv[k], "scopes") && k + 2 < argc) { tt_set_headroom(e, 1); all_scopes(argv[k + 2], atoi(argv[k + 1])); k += 2; }
     else if(!strcmp(argv[k], "place") && k + 1 < argc) place(argv[++k]);
     else if(!strcmp(argv[k], "speed")) { speeds = true; tt_set_view(e, &(tt_view){ 2400, 1600, 0, 0.5, 0.5 }); tt_set_headroom(e, 1); }
     else if(only_white && strchr(argv[k], '/')) automatic(argv[k]);

@@ -10,6 +10,7 @@
 
 #include "timor_bridge.h"
 #include "adjust.h"
+#include "live_scopes.h"
 #include "library.h"
 
 #include "common/colorspaces.h"
@@ -46,6 +47,8 @@
 // this many. Its own value is 8, too little for the full size picture of a
 // 46 megapixel file, which then has to be made again for every new zoom
 #define CACHE_SHARE 4
+// between two pictures for the scopes in a drag
+#define SCOPES_MS 150.0
 // the longer side of the picture that the white balance is taken from
 #define PLAIN_SIZE 1200
 
@@ -236,12 +239,18 @@ struct tt_engine
   gboolean unstored; // they are not in the library yet
   gboolean original; // show the photo without them
   gboolean find_white;
+  int scopes_kinds;
+  gboolean scopes_due; // they are not from darktable's own picture for them yet
   float white_x, white_y;
 
   // only the engine's thread uses the rest
   dt_develop_t *own_dev; // the one darktable made for itself
+  gboolean zoomed; // the picture shown is a part
   gboolean unwritten; // settings from tt_set() are not in the library yet
   gboolean has_original; // dev is without the user's adjustments now
+  scopes_t *scopes;
+  double scopes_at; // when darktable's picture for them was made
+  tt_frame scopes_about;
   float *plain; // the photo before white balance, small, or NULL
   int plain_width, plain_height;
   uint64_t applied;
@@ -366,10 +375,11 @@ static void _close_photo(tt_engine *e)
   e->dev = NULL;
   e->adjust = NULL;
   e->imgid = NO_IMGID;
-  e->adjusted = e->unstored = e->original = e->find_white = FALSE;
+  e->adjusted = e->unstored = e->original = e->find_white = e->scopes_due = FALSE;
   g_array_set_size(e->changes, 0);
   pthread_mutex_unlock(&e->lock);
   darktable.develop = e->own_dev;
+  if(e->scopes) scopes_clear(e->scopes);
   adjust_end(adjust);
   dt_dev_cleanup(dev);
   g_free(dev);
@@ -652,6 +662,7 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
   const float headroom = e->wanted.values[TT_HDR] != 0.0f ? e->headroom : 1.0f;
   tt_view view = e->view;
   const gboolean prepare = reason == _KEEP || reason == _TIME;
+  const int kinds = e->scopes_kinds;
 
   g_strlcpy(focus, e->focus, sizeof(focus));
   if(headroom != e->shown_headroom) _set_display(e, headroom);
@@ -723,13 +734,55 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
     if(e->step_ms[part] == 0.0) e->step_ms[part] = 1.0;
     g_strlcpy(e->kept, focus, sizeof(e->kept));
   }
+  // at once from this picture if it is the whole photo, exactly a little later
+  const gboolean scopes_due = frame && !prepare && e->scopes;
+  if(scopes_due && kinds && view.zoom <= 0.0f) scopes_show(e->scopes, frame);
   if(frame && !prepare && e->callbacks.frame)
     e->callbacks.frame(e->context, frame);
   else
     tt_frame_release(frame);
 
   pthread_mutex_lock(&e->lock);
+  if(scopes_due) e->scopes_due = TRUE;
+  e->zoomed = view.zoom > 0.0f;
   e->rendering = e->extra = FALSE;
+}
+
+static tt_engine *the_engine; // there is only one
+
+/* darktable hands over what its scopes would show */
+static void _scopes_picture(struct dt_lib_module_t *module, const float *const pixels,
+                            const int width, const int height,
+                            const dt_iop_order_iccprofile_info_t *const from,
+                            const dt_iop_order_iccprofile_info_t *const to)
+{
+  scopes_show_pixels(the_engine->scopes, pixels, width, height, from->type, &the_engine->scopes_about);
+}
+
+/* Render the photo as darktable does for its scopes: the whole, about 1440 x 900.
+ * Called with the lock held. */
+static void _render_scopes(tt_engine *e)
+{
+  e->dev->gui_leaving = FALSE;
+  e->rendering = TRUE;
+  e->extra = !e->dragging;
+  e->scopes_about.photo = e->imgid;
+  e->scopes_about.original = e->has_original;
+  e->scopes_about.headroom = e->shown_headroom;
+  e->scopes_about.change = e->applied;
+  pthread_mutex_unlock(&e->lock);
+  // the job takes this small copy of the raw data only if it is there
+  dt_mipmap_buffer_t small;
+  dt_mipmap_cache_get(&small, e->imgid, DT_MIPMAP_F, DT_MIPMAP_BLOCKING, 'r');
+  dt_mipmap_cache_release(&small);
+  e->dev->gui_attached = TRUE;
+  dt_dev_process_image_job(e->dev, NULL, e->dev->preview_pipe, -1, DT_DEVICE_NONE);
+  e->dev->gui_attached = FALSE;
+  pthread_mutex_lock(&e->lock);
+  // a wish that came in between may have stopped it
+  if(!e->dev->gui_leaving) e->scopes_due = FALSE;
+  e->rendering = e->extra = FALSE;
+  e->scopes_at = _now_ms();
 }
 
 static const char *_start_darktable(tt_engine *e)
@@ -738,6 +791,14 @@ static const char *_start_darktable(tt_engine *e)
     return "darktable's engine could not start";
   e->own_dev = darktable.develop;
   _set_display(e, 1.0f);
+  if(e->callbacks.scopes)
+  {
+    e->scopes = scopes_begin(e->callbacks.scopes, e->context);
+    // where darktable's window would sit
+    the_engine = e;
+    darktable.lib = g_malloc0(sizeof(dt_lib_t));
+    darktable.lib->proxy.histogram.process = _scopes_picture;
+  }
   return library_begin(e->library);
 }
 
@@ -774,6 +835,9 @@ static void *_run(void *data)
       g_free(path);
       pthread_mutex_lock(&e->lock);
     }
+    // zoomed in they cost a render of their own: a few times a second in a drag
+    else if(e->scopes_due && e->scopes_kinds && e->dragging && e->zoomed && _now_ms() - e->scopes_at > SCOPES_MS)
+      _render_scopes(e);
     else if(reason == _NEWS)
       _render_next(e, reason, part);
     else if(e->unstored && !e->dragging)
@@ -782,6 +846,8 @@ static void *_run(void *data)
       _write_history(e);
       pthread_mutex_lock(&e->lock);
     }
+    else if(e->scopes_due && e->scopes_kinds && !e->dragging && e->dev)
+      _render_scopes(e);
     else if(e->find_white && e->dev)
     {
       const float x = e->white_x, y = e->white_y;
@@ -815,6 +881,7 @@ static void *_run(void *data)
   if(!error)
   {
     _close_photo(e);
+    scopes_end(e->scopes);
     library_end(e->library);
     dt_cleanup();
   }
@@ -850,6 +917,7 @@ tt_engine *tt_start(const tt_config *config, const tt_callbacks *callbacks, void
   tt_engine *e = g_malloc0(sizeof(tt_engine));
   if(callbacks) e->callbacks = *callbacks;
   e->context = context;
+  e->change = 1; // 0 says that a change was refused
   e->budget_ms = config->drag_budget_ms > 0.0 ? config->drag_budget_ms : DEFAULT_BUDGET_MS;
   e->headroom = 1.0f;
   e->imgid = NO_IMGID;
@@ -1005,6 +1073,18 @@ void tt_focus_control(tt_engine *e, const tt_control control)
   pthread_mutex_unlock(&e->lock);
 }
 
+void tt_set_scopes(tt_engine *e, const int32_t kinds)
+{
+  pthread_mutex_lock(&e->lock);
+  // there may be no picture for them yet
+  if(kinds && !e->scopes_kinds && e->dev) e->outdated = TRUE;
+  e->scopes_kinds = kinds;
+  if(e->scopes) scopes_choose(e->scopes, kinds);
+  if(e->extra) _interrupt(e);
+  pthread_cond_signal(&e->wake);
+  pthread_mutex_unlock(&e->lock);
+}
+
 void tt_show_original(tt_engine *e, const bool original)
 {
   pthread_mutex_lock(&e->lock);
@@ -1136,9 +1216,11 @@ void tt_wait(tt_engine *e)
   pthread_mutex_lock(&e->lock);
   while(!e->over && (e->busy || _leaving(e) || !g_queue_is_empty(e->files)
                      || (e->unstored && !e->dragging) || (e->find_white && e->dev)
+                     || (e->scopes_due && e->scopes_kinds && !e->dragging)
                      || _next_render(e, &(int){ 0 }) != _NOTHING))
     pthread_cond_wait(&e->idle, &e->lock);
   pthread_mutex_unlock(&e->lock);
+  if(e->scopes) scopes_wait(e->scopes);
   library_wait(e->library);
 }
 

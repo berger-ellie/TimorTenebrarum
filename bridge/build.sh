@@ -13,18 +13,19 @@ how=$(ninja -C $ENGINE_BUILD -t commands darktable-mcp)
 compile() { # NAME LIKE: compile src/NAME as darktable compiles its LIKE
   local line=$(grep -- "-c .*/src/$2\$" <<< $how | head -1)
   local flags=(${=${line%% -MD *}}) source_dir=${${line##* -c }%/$2}
-  ( cd $ENGINE_BUILD && "${flags[@]}" -I$source_dir -I$here/include -o $out/${1:r}.o -c $here/src/$1 )
+  ( cd $ENGINE_BUILD && "${flags[@]}" -I$source_dir -I$source_dir/libs -I$here/include -o $out/${1:r}.o -c $here/src/$1 )
 }
 compile timor_bridge.c mcp/dt_bridge.c
 compile adjust.c mcp/dt_bridge.c
 compile library.c mcp/dt_bridge.c
+compile live_scopes.c gui/gtk.c
 compile complete.c mcp/dt_bridge.c
 compile previews.cc common/exif.cc
 rpaths=(-Wl,-rpath,$ENGINE_PREFIX/lib/darktable -Wl,-rpath,$DEPS_PREFIX/lib)
 xcrun clang++ -arch arm64 -dynamiclib -install_name @rpath/libtimorbridge.dylib \
-  $out/timor_bridge.o $out/adjust.o $out/library.o $out/complete.o $out/previews.o \
+  $out/timor_bridge.o $out/adjust.o $out/library.o $out/live_scopes.o $out/complete.o $out/previews.o \
   -o $out/libtimorbridge.dylib $ENGINE_PREFIX/lib/darktable/libdarktable.dylib \
-  -L$DEPS_PREFIX/lib -lglib-2.0 -lgobject-2.0 -lomp -lintl -lcairo -lsqlite3 -lexiv2 $rpaths
+  -L$DEPS_PREFIX/lib -lglib-2.0 -lgobject-2.0 -lomp -lintl -lcairo -lgtk-3 -lgdk-3 -lpangocairo-1.0 -lpango-1.0 -lsqlite3 -lexiv2 $rpaths
 for test in bridge_test library_test adjust_test; do
   xcrun clang -arch arm64 -O2 -Wall -Iinclude test/$test.c -o $out/$test -L$out -ltimorbridge -Wl,-rpath,$out
 done
