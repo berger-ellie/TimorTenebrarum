@@ -158,7 +158,7 @@ struct SurveyView: View {
                 let all = library.position?.count ?? library.survey.count
                 Text(all > library.survey.count ? "The first \(library.survey.count) of \(all.formatted()) selected photos"
                      : library.survey.count == 1 ? "1 photo" : "\(library.survey.count) photos").foregroundStyle(Color.secondaryText)
-                if library.survey.count == 1 {
+                if library.survey.count < 2 {
                     Text("Select several in the Grid to see them side by side.").foregroundStyle(Color.secondaryText)
                 }
             }

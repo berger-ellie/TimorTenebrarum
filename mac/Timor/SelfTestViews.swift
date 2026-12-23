@@ -9,6 +9,7 @@
 */
 
 import AppKit
+import ImageIO
 import QuartzCore
 
 /// The large views, the filters, tags, and ten minutes of work.
@@ -129,9 +130,9 @@ extension SelfTest {
         await pictureIfAsked("single-peaking")
         press("p"); await settle()
         library.select(ids(2..<3)[0]); await settle()
-        let old = library.current!.marks
-        press("4"); await settle()
-        check("a mark moves on in Single", library.photo(at: 2).marks.stars == 4 && library.current?.id == ids(3..<4)[0])
+        let old = library.current!.marks, new = old.stars == 4 ? 1 : 4
+        press("\(new)"); await settle()
+        check("a mark moves on in Single", library.photo(at: 2).marks.stars == new && library.current?.id == ids(3..<4)[0])
         press("z", .command); await settle()
         check("Cmd+Z takes it back and shows that photo", library.photo(at: 2).marks == old && library.current?.id == ids(2..<3)[0])
         press("\u{1b}"); await settle()
@@ -157,16 +158,18 @@ extension SelfTest {
             await pictureIfAsked("compare-100")
         }
         let marked = library.challenger!.marks
-        press("3"); await settle()
-        check("a mark goes to the challenger and moves on", library.photos.first { $0.id == five[3] }?.marks.stars == 3
+        let stars = marked.stars == 3 ? 2 : 3 // one that changes something
+        press("\(stars)"); await settle()
+        check("a mark goes to the challenger and moves on", library.photos.first { $0.id == five[3] }?.marks.stars == stars
               && library.challenger?.id == five[4] && library.favorite?.id == five[2])
         press("z", .command); await settle()
         check("Cmd+Z takes it back", library.photos.first { $0.id == five[3] }?.marks == marked && library.challenger?.id == five[3])
         if let view = pane(five[2]) {
             click(view); await settle()
             check("a click on the favorite chooses it for marks", library.selection == [five[2]] && library.favorite?.id == five[2])
-            press("5"); await settle()
-            check("a mark on the favorite changes neither side", library.favorite?.marks.stars == 5 && library.challenger?.id == five[3])
+            let stars = library.favorite?.marks.stars == 5 ? 4 : 5
+            press("\(stars)"); await settle()
+            check("a mark on the favorite changes neither side", library.favorite?.marks.stars == stars && library.challenger?.id == five[3])
             press("z", .command); await settle()
         }
         library.filter.showsRejected = false; await settle()
@@ -304,6 +307,7 @@ extension SelfTest {
     func speed() async {
         await prepare()
         guard library.shown.count > 200 else { return check("enough photos to measure", false) }
+        if options["--speed"] == "detail" { library.show(.single); return await detail() }
         // the next photo
         library.select(library.photo(at: 20).id)
         library.show(.single); await toSharp(); await pause(0.5)
@@ -321,18 +325,7 @@ extension SelfTest {
             say("Single, next photo, \(name): key to the screen \(spread(times))" + (late > 0 ? ", \(late) not within 3 s" : ""))
         }
 
-        // full detail
-        let samples = Dictionary(grouping: library.photos.prefix(200), by: \.camera).sorted { $0.key < $1.key }
-        for (camera, photos) in samples {
-            guard photos.count > 1 else { continue }
-            library.zoom.set(nil)
-            library.pictures.forgetAll()
-            library.select(photos[1].id); await toSharp(); await pause(0.4)
-            guard let shot = library.pictures[photos[1].id] else { continue }
-            let source = shot.isComplete ? "camera’s picture" : "engine, camera’s picture has \(shot.large?.longer ?? 0) pixels"
-            let ms = await time({ press("z") }, within: 25, until: { self.areSharp && self.library.zoom.scale == 1 })
-            say("100%, \(camera.isEmpty ? "unknown camera" : camera), \(photos[1].width) x \(photos[1].height) (\(source)): full detail after \(ms.map { text($0) } ?? "more than 25,000") ms")
-        }
+        await detail()
         // from one to the next while zoomed in
         library.select(library.photo(at: 60).id); library.zoom.set(1); await toSharp(); await pause(3)
         var ready: [Double] = []
@@ -371,6 +364,25 @@ extension SelfTest {
             }
         }
         await prepare()
+    }
+
+    /// How long 100 % takes for each camera.
+    private func detail() async {
+        let samples = Dictionary(grouping: library.photos, by: \.camera).sorted { $0.key < $1.key }
+        for (k, (camera, all)) in samples.enumerated() where all.count > 3 * k + 2 {
+            let photos = Array(all.dropFirst(3 * k)) // far from the last one, so that it is not prepared yet
+            library.zoom.set(nil)
+            library.pictures.forgetAll()
+            library.select(photos[1].id); await toSharp(); await pause(1.5)
+            let data = Engine.preview(photos[1].path, atLeast: 1_000_000)
+            let own = data.flatMap { CGImageSourceCreateWithData($0 as CFData, nil) }.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+                .map { max($0.width, $0.height) } ?? 0
+            let isEnough = own >= max(photos[1].width, photos[1].height) * 9 / 10
+            let source = isEnough ? "camera’s picture" : "engine, camera’s picture has \(own) pixels"
+                + (library.pictures[photos[1].id]?.isComplete == true ? ", so it was made before" : "")
+            let ms = await time({ press("z") }, within: 25, until: { self.areSharp && self.library.zoom.scale == 1 })
+            say("100%, \(camera.isEmpty ? "unknown camera" : camera), \(photos[1].width) x \(photos[1].height) (\(source)): full detail after \(ms.map { text($0) } ?? "more than 25,000") ms")
+        }
     }
 
     private func linked(_ name: String) {
