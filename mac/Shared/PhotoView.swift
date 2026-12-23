@@ -1,5 +1,5 @@
 /*
-    Timor test app: one photo, one slider.
+    Timor: the engine for the Mac apps.
     Copyright (C) 2026 the Timor Tenebrarum contributors.
 
     This program is free software: you can redistribute it and/or modify
@@ -19,20 +19,45 @@ import TimorBridge
 /// screen's normal white. macOS converts that to the screen's own colours and
 /// shows values above 1.0 as HDR where the screen can. darktable's own Mac
 /// window does the same (src/gui/presenter_quartz.m).
+///
+/// Shows the whole photo, or at 100 % a part of it. While it is dragged, what is
+/// there moves along, and a small picture of the whole photo fills the rest until
+/// the engine's next one arrives.
 final class PhotoView: NSView {
     /// The size to render for, in screen pixels.
     var onSize: (Int, Int) -> Void = { _, _ in }
+    /// The part to show changed: its middle, from 0 to 1, or nil for the whole photo.
+    var onMove: (CGPoint?) -> Void = { _ in }
+    /// The next click means this place in the photo, from 0 to 1.
+    var onPick: ((CGPoint) -> Void)? { didSet { window?.invalidateCursorRects(for: self) } }
+    var onTouched: () -> Void = {}
     /// A picture reached the screen at this time (CACurrentMediaTime's clock).
     var onShown: ((Frame, CFTimeInterval) -> Void)?
-
+    /// If the mouse can zoom and move the photo.
+    var isInteractive = false
     private(set) var picture: Frame?
+    private(set) var center: CGPoint?
+    /// Lets the screen use its extra brightness.
+    var usesHDR = true {
+        didSet { if usesHDR != oldValue { metal.wantsExtendedDynamicRangeContent = usesHDR; draw() } }
+    }
+
+    private struct Picture {
+        let frame: Frame, texture: MTLTexture
+        var info: tt_frame { frame.info }
+        var isWhole: Bool { info.overview || Float(info.shown_width) >= info.whole_width - 1 && Float(info.shown_height) >= info.whole_height - 1 }
+        /// For a part of the photo as large as its own pixels.
+        var isFull: Bool { !info.overview && info.full_width > 0 && abs(info.whole_width - Float(info.full_width)) < 3 }
+    }
+
+    private var newest: Picture?, whole: Picture?
     private let device: MTLDevice
     private let queue: MTLCommandQueue
     private let pipeline: MTLRenderPipelineState
     private let sharp: MTLSamplerState, smooth: MTLSamplerState
-    private var texture: MTLTexture?
     private var reported = (0, 0)
-    private let metal = CAMetalLayer()
+    private let metal = CAMetalLayer(), standIn = CALayer()
+    private var dragged = false
 
     private static let shaders = """
         #include <metal_stdlib>
@@ -67,7 +92,6 @@ final class PhotoView: NSView {
         self.sharp = sharp
         self.smooth = smooth
         super.init(frame: .zero)
-
         metal.device = device
         metal.pixelFormat = .rgba16Float
         metal.colorspace = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)
@@ -76,9 +100,18 @@ final class PhotoView: NSView {
         metal.isOpaque = true
         layer = metal
         wantsLayer = true
+        standIn.contentsGravity = .resizeAspect
+        standIn.isHidden = true
+        metal.addSublayer(standIn)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.image)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var isFlipped: Bool { true }
+
+    // MARK: size
 
     override func setFrameSize(_ size: NSSize) {
         super.setFrameSize(size)
@@ -87,7 +120,9 @@ final class PhotoView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        guard window != nil else { return }
         sizeChanged()
+        draw()
     }
 
     override func viewDidChangeBackingProperties() {
@@ -102,9 +137,18 @@ final class PhotoView: NSView {
         reported = size
         metal.contentsScale = scale
         metal.drawableSize = CGSize(width: size.0, height: size.1)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        standIn.frame = bounds
+        CATransaction.commit()
         onSize(size.0, size.1)
         draw()
     }
+
+    /// In screen pixels.
+    var size: (width: Int, height: Int) { reported }
+
+    // MARK: pictures
 
     func show(_ frame: Frame) {
         let info = frame.info
@@ -113,44 +157,122 @@ final class PhotoView: NSView {
                                                              height: Int(info.height), mipmapped: false)
         shape.storageMode = .shared
         shape.usage = .shaderRead
-        texture = device.makeBuffer(bytesNoCopy: UnsafeMutableRawPointer(mutating: info.pixels),
-                                    length: info.length, options: .storageModeShared,
-                                    deallocator: nil)?
-            .makeTexture(descriptor: shape, offset: 0, bytesPerRow: info.bytes_per_row)
-        picture = frame
+        guard let texture = device.makeBuffer(bytesNoCopy: UnsafeMutableRawPointer(mutating: info.pixels),
+                                              length: info.length, options: .storageModeShared,
+                                              deallocator: nil)?
+            .makeTexture(descriptor: shape, offset: 0, bytesPerRow: info.bytes_per_row) else { return }
+        let new = Picture(frame: frame, texture: texture)
+        if let old = newest ?? whole, old.info.photo != info.photo { newest = nil; whole = nil }
+        if new.isWhole { whole = new }
+        if !info.overview {
+            newest = new
+            picture = frame
+        }
+        if !standIn.isHidden { hideStandIn() }
         draw()
     }
 
-    func clear() {
+    /// Another photo comes: until then show this small picture of it.
+    func clear(_ image: CGImage? = nil) {
         picture = nil
-        texture = nil
+        newest = nil
+        whole = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        standIn.contents = image
+        standIn.isHidden = image == nil
+        CATransaction.commit()
         draw()
     }
+
+    private func hideStandIn() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        standIn.isHidden = true
+        standIn.contents = nil
+        CATransaction.commit()
+    }
+
+    /// Show the photo at 100 % around this place, or all of it.
+    func look(at new: CGPoint?) {
+        center = new.map(limited)
+        window?.invalidateCursorRects(for: self)
+        onMove(center)
+        draw()
+    }
+
+    // MARK: places. All in screen pixels, from the upper left corner
+
+    /// The photo's own size.
+    private var full: CGSize? {
+        guard let info = (newest ?? whole)?.info, info.full_width > 0 else { return nil }
+        return CGSize(width: Int(info.full_width), height: Int(info.full_height))
+    }
+
+    /// As large as the photo is shown: never larger than it is.
+    private var target: CGSize? {
+        guard let full else { return nil }
+        if center != nil { return full }
+        let scale = min(1, Double(reported.0) / full.width, Double(reported.1) / full.height)
+        return CGSize(width: full.width * scale, height: full.height * scale)
+    }
+
+    /// Where the photo's corner is if it is this large, as the engine places it.
+    private func corner(_ size: CGSize) -> CGPoint {
+        func start(_ size: Double, _ view: Int, _ middle: Double) -> Double {
+            if size <= Double(view) { return ((Double(view) - size) / 2).rounded(.down) }
+            return -min(max((size * middle - Double(view / 2)).rounded(.towardZero), 0), size - Double(view))
+        }
+        let middle = center ?? CGPoint(x: 0.5, y: 0.5)
+        return CGPoint(x: start(size.width, reported.0, middle.x), y: start(size.height, reported.1, middle.y))
+    }
+
+    /// So that the view shows no more than the photo has.
+    private func limited(_ center: CGPoint) -> CGPoint {
+        guard let full else { return CGPoint(x: min(max(center.x, 0), 1), y: min(max(center.y, 0), 1)) }
+        func limit(_ c: Double, _ view: Int, _ size: Double) -> Double {
+            let half = Double(view) / 2 / size
+            return half >= 0.5 ? 0.5 : min(max(c, half), 1 - half)
+        }
+        return CGPoint(x: limit(center.x, reported.0, full.width), y: limit(center.y, reported.1, full.height))
+    }
+
+    /// The place in the photo, from 0 to 1, that is under this point of the view.
+    func place(at point: CGPoint) -> CGPoint? {
+        guard let target, let scale = window?.backingScaleFactor else { return nil }
+        let corner = corner(target)
+        let place = CGPoint(x: (point.x * scale - corner.x) / target.width, y: (point.y * scale - corner.y) / target.height)
+        return (0...1).contains(place.x) && (0...1).contains(place.y) ? place : nil
+    }
+
+    /// The other way round, for the self-test.
+    func point(of place: CGPoint) -> CGPoint? {
+        guard let target, let scale = window?.backingScaleFactor else { return nil }
+        let corner = corner(target)
+        return CGPoint(x: (corner.x + place.x * target.width) / scale, y: (corner.y + place.y * target.height) / scale)
+    }
+
+    /// If all that is on screen is as sharp as it gets.
+    var isSharp: Bool {
+        guard let newest, !newest.info.reduced else { return false }
+        return center == nil ? newest.isWhole : newest.isFull
+    }
+
+    // MARK: drawing
 
     /// - Parameter copy: receives what was drawn, for the self-test
     func draw(copy: ((MTLBuffer, Int, Int) -> Void)? = nil) {
-        guard reported.0 > 0, let drawable = metal.nextDrawable(), let commands = queue.makeCommandBuffer() else { return }
+        guard window != nil, reported.0 > 0, let drawable = metal.nextDrawable(), let commands = queue.makeCommandBuffer() else { return }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture
         pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0.03, green: 0.03, blue: 0.03, alpha: 1)
+        let gray = 0.01096 // #1b1b1b in linear light, as around it
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: gray, green: gray, blue: gray, alpha: 1)
         guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
-        let frame = picture
-        if let frame, let texture {
-            let size = metal.drawableSize, info = frame.info
-            // in the middle, on whole pixels; smaller if the window just shrank
-            let fit = min(1, size.width / Double(info.shown_width), size.height / Double(info.shown_height))
-            let width = (Double(info.shown_width) * fit).rounded(), height = (Double(info.shown_height) * fit).rounded()
-            let left = ((size.width - width) / 2).rounded(.down), top = ((size.height - height) / 2).rounded(.down)
-            var box = SIMD4<Float>(Float(left / size.width * 2 - 1), Float(1 - top / size.height * 2),
-                                   Float((left + width) / size.width * 2 - 1), Float(1 - (top + height) / size.height * 2))
-            let exact = Int(width) == texture.width && Int(height) == texture.height
-            encoder.setRenderPipelineState(pipeline)
-            encoder.setVertexBytes(&box, length: MemoryLayout.size(ofValue: box), index: 0)
-            encoder.setFragmentTexture(texture, index: 0)
-            encoder.setFragmentSamplerState(exact ? sharp : smooth, index: 0)
-            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-        }
+        encoder.setRenderPipelineState(pipeline)
+        let zoomed = center != nil
+        let pictures = zoomed ? [whole, newest.flatMap { $0.isFull ? $0 : nil }] : [whole]
+        for picture in pictures.compactMap({ $0 }) { draw(picture, encoder) }
         encoder.endEncoding()
 
         if let copy, let blit = commands.makeBlitCommandEncoder() {
@@ -163,14 +285,84 @@ final class PhotoView: NSView {
             }
             blit.endEncoding()
         }
-        if let frame, let onShown {
+        if let frame = picture, let onShown {
             drawable.addPresentedHandler { shown in
                 let time = shown.presentedTime
                 DispatchQueue.main.async { onShown(frame, time) }
             }
         }
-        commands.addCompletedHandler { _ in withExtendedLifetime(frame) {} } // the GPU reads its memory
+        commands.addCompletedHandler { _ in withExtendedLifetime(pictures) {} } // the GPU reads their memory
         commands.present(drawable)
         commands.commit()
+    }
+
+    private func draw(_ picture: Picture, _ encoder: MTLRenderCommandEncoder) {
+        guard let target else { return }
+        let info = picture.info, own = CGSize(width: Double(info.whole_width), height: Double(info.whole_height))
+        // on whole pixels, one for one, if it was made for this size
+        let isExact = abs(own.width - target.width) < 3 && abs(own.height - target.height) < 3
+        let size = isExact ? own : target
+        let scale = CGSize(width: size.width / own.width, height: size.height / own.height), corner = corner(size)
+        let left = corner.x + Double(info.left) * scale.width, top = corner.y + Double(info.top) * scale.height
+        let width = Double(info.shown_width) * scale.width, height = Double(info.shown_height) * scale.height
+        let view = (width: Double(reported.0), height: Double(reported.1))
+        var box = SIMD4<Float>(Float(left / view.width * 2 - 1), Float(1 - top / view.height * 2),
+                               Float((left + width) / view.width * 2 - 1), Float(1 - (top + height) / view.height * 2))
+        encoder.setVertexBytes(&box, length: MemoryLayout.size(ofValue: box), index: 0)
+        encoder.setFragmentTexture(picture.texture, index: 0)
+        encoder.setFragmentSamplerState(isExact && !info.reduced ? sharp : smooth, index: 0)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+    }
+
+    // MARK: mouse
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { isInteractive }
+
+    override func resetCursorRects() {
+        if onPick != nil { addCursorRect(bounds, cursor: .crosshair) }
+        else if center != nil { addCursorRect(bounds, cursor: .openHand) }
+    }
+
+    /// 100 % with this point staying where it is, or back.
+    func toggleZoom(at point: CGPoint? = nil) {
+        guard let full, let scale = window?.backingScaleFactor, center == nil else { return look(at: nil) }
+        let middle = CGPoint(x: bounds.midX, y: bounds.midY), point = point ?? middle
+        let place = place(at: point) ?? CGPoint(x: 0.5, y: 0.5)
+        look(at: CGPoint(x: place.x - (point.x - middle.x) * scale / full.width, y: place.y - (point.y - middle.y) * scale / full.height))
+    }
+
+    private func pan(_ x: Double, _ y: Double) {
+        guard let center, let full, let scale = window?.backingScaleFactor, x != 0 || y != 0 else { return }
+        look(at: CGPoint(x: center.x - x * scale / full.width, y: center.y - y * scale / full.height))
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isInteractive else { return super.mouseDown(with: event) }
+        dragged = false
+        onTouched()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isInteractive else { return }
+        if abs(event.deltaX) + abs(event.deltaY) > 0 { dragged = true }
+        pan(event.deltaX, event.deltaY)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isInteractive, !dragged else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        if let onPick { place(at: point).map(onPick) } else { toggleZoom(at: point) }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard isInteractive else { return super.scrollWheel(with: event) }
+        let factor = event.hasPreciseScrollingDeltas ? 1.0 : 10.0
+        pan(event.scrollingDeltaX * factor, event.scrollingDeltaY * factor)
+    }
+
+    /// There are only two sizes: a pinch goes from one to the other.
+    override func magnify(with event: NSEvent) {
+        guard isInteractive, event.phase != .ended, abs(event.magnification) > 0.01, (event.magnification > 0) == (center == nil) else { return }
+        toggleZoom(at: convert(event.locationInWindow, from: nil))
     }
 }

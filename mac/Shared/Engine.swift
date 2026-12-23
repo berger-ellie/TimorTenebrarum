@@ -59,7 +59,8 @@ struct Photo: Identifiable {
     /// The first name, if the photo was renamed.
     var original: String
     let title: String, text: String
-    let edited: Bool, exported: Bool
+    var edited: Bool
+    let exported: Bool
     let imported: Date
     var marks: Marks
 }
@@ -158,6 +159,8 @@ final class Engine {
     var onUnsaved: (_ photo: Int32) -> Void = { _ in }
     /// The adjustments are in the library, or an error says why not.
     var onAdjusted: (_ photo: Int32, _ isEdited: Bool, _ error: String?) -> Void = { _, _, _ in }
+    /// New scopes, on a thread of their own. The data is only there during the call.
+    var onScopes: ((UnsafePointer<tt_scopes>) -> Void)?
     /// What findWhite() asked for; nil if the place or the photo has no answer.
     var onWhite: (_ photo: Int32, (temperature: Float, tint: Float)?) -> Void = { _, _ in }
 
@@ -190,6 +193,12 @@ final class Engine {
         }
         callbacks.white = { context, id, isFound, temperature, tint in
             Engine.main(context) { $0.onWhite(id, isFound ? (temperature, tint) : nil) }
+        }
+        if onScopes != nil {
+            callbacks.scopes = { context, scopes in
+                guard let context, let scopes else { return }
+                Unmanaged<Engine>.fromOpaque(context).takeUnretainedValue().onScopes?(scopes)
+            }
         }
         callbacks.frame = { context, raw in
             guard let raw else { return }
@@ -258,6 +267,7 @@ final class Engine {
         return handle.map { tt_set_adjust($0, photo, &raw) } ?? 0
     }
     func focus(_ control: tt_control) { handle.map { tt_focus_control($0, control) } }
+    func setScopes(_ kinds: Int) { handle.map { tt_set_scopes($0, Int32(kinds)) } }
     func showOriginal(_ original: Bool) { handle.map { tt_show_original($0, original) } }
     /// The light in which this place would be gray, from 0 to 1, or the whole photo.
     func findWhite(at place: CGPoint?) { handle.map { tt_find_white($0, Float(place?.x ?? -1), Float(place?.y ?? -1)) } }
