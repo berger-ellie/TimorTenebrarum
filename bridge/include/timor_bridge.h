@@ -78,6 +78,8 @@ typedef struct tt_item {
   int64_t taken;           // the camera's clock, as seconds since 1970 if it were UTC
   float exposure, aperture, iso, focal_length; // s, f-number, ISO, mm
   const char *camera, *lens; // "" if not known
+  const char *maker;       // the part of camera before the model
+  const char *original;    // the first name of a photo that was renamed, else ""
   const char *title, *description; // from inside the file
   bool edited;             // more than what the engine does by itself
   bool exported;
@@ -217,6 +219,27 @@ void tt_render_full(tt_engine *engine, const int32_t *ids, int32_t count);
  * Looks at the file's own list of its parts, which takes no time. Some kinds of
  * raw files do not tell; then it is false. Runs right here, on any thread. */
 bool tt_is_cut_off(const char *path);
+
+/* The endings of all files that can be photos, without the dot; ends with NULL. */
+const char *const *tt_photo_endings(void);
+
+/* ---- renaming. The bridge itself never changes a file in a photo folder. */
+
+/* Do this between the library's other work, on its thread, so that nothing reads
+ * a photo while its file gets another name. Comes back at once. What was asked
+ * for before tt_stop() is still done. False if the library is not open; then
+ * work is not called. */
+bool tt_between(tt_engine *engine, void (*work)(void *context), void *context);
+
+typedef struct tt_name {
+  int32_t id;
+  const char *name;        // with its ending, without a folder
+} tt_name;
+
+/* The photos' files have these names now, in the same folders. All of them are
+ * stored or none. Marks, tags and pictures stay with the photos. Photos that are
+ * not in the library any more do not matter. Only inside tt_between(). */
+bool tt_set_names(tt_engine *engine, const tt_name *names, int32_t count);
 
 /* Wait until everything asked for so far is done. Not for the main thread. */
 void tt_wait(tt_engine *engine);

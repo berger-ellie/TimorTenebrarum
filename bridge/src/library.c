@@ -48,6 +48,12 @@ typedef struct _step_t
   struct { tt_marks before, after; } photos[];
 } _step_t;
 
+typedef struct _job_t
+{
+  void (*work)(void *context);
+  void *context;
+} _job_t;
+
 typedef struct _wish_t
 {
   dt_imgid_t id;
@@ -66,8 +72,10 @@ struct library_t
   gboolean end, busy;
   GHashTable *marks;    // of each photo that was listed, by id
   GHashTable *unsaved;  // ids whose marks still have to be stored
+  GHashTable *names;    // file names that were changed since the start, by id
   GPtrArray *steps;     // for undo and redo
   guint current;        // how many of them are in effect
+  GQueue *jobs;         // for tt_between()
   GQueue *imports;      // folders
   gboolean stop_import;
   GQueue *wishes;       // thumbnails to render, the newest first
@@ -98,6 +106,7 @@ static sqlite3_stmt *_query(const char *sql, const int id)
 #define TEXT_OF(tagname)                                                          \
   "(SELECT value FROM main.meta_data WHERE id = i.id AND key ="                   \
   " (SELECT key FROM data.meta_data WHERE tagname = '" tagname "'))"
+#define FIRST_NAME "Xmp.xmpMM.PreservedFileName" // where darktable keeps it too
 #define ITEM_COLUMNS                                                              \
   "SELECT i.id, r.folder, i.filename, i.flags, i.orientation, i.width, i.height," \
   " i.datetime_taken, i.exposure, i.aperture, i.iso, i.focal_length,"             \
@@ -107,7 +116,8 @@ static sqlite3_stmt *_query(const char *sql, const int id)
   " " TAGS_OF("i.id") ", " TEXT_OF("Xmp.dc.title") ", "                           \
   TEXT_OF("Xmp.dc.description") ", i.import_timestamp, i.export_timestamp,"       \
   " (SELECT current_hash IS NOT basic_hash AND current_hash IS NOT auto_hash"     \
-  "  FROM main.history_hash WHERE imgid = i.id)"                                  \
+  "  FROM main.history_hash WHERE imgid = i.id),"                                 \
+  " TRIM(COALESCE(c.maker, '')), " TEXT_OF(FIRST_NAME)                            \
   " FROM main.images AS i JOIN main.film_rolls AS r ON r.id = i.film_id"          \
   " LEFT JOIN main.cameras AS c ON c.id = i.camera_id"                            \
   " LEFT JOIN main.lens AS l ON l.id = i.lens_id"
@@ -166,6 +176,7 @@ static tt_item _item(sqlite3_stmt *stmt)
       .focal_length = _number(stmt, 11),
       .taken = _seconds(stmt, 7),
       .camera = _text(stmt, 12), .lens = _text(stmt, 13),
+      .maker = _text(stmt, 21), .original = _text(stmt, 22),
       .title = _text(stmt, 16), .description = _text(stmt, 17),
       .imported = _seconds(stmt, 18), .exported = sqlite3_column_int64(stmt, 19) > 0,
       .edited = sqlite3_column_int(stmt, 20) != 0 };
@@ -179,6 +190,8 @@ static void _clear_item(tt_item *item)
   g_free((void *)item->path);
   g_free((void *)item->camera);
   g_free((void *)item->lens);
+  g_free((void *)item->maker);
+  g_free((void *)item->original);
   g_free((void *)item->title);
   g_free((void *)item->description);
 }
@@ -246,12 +259,13 @@ static void _store_tags(const tt_marks *marks)
 
 /* into darktable's database. Goes around its functions for the lighttable,
  * which also write to the screen and to .xmp files. */
-static gboolean _store(const tt_marks *marks)
+static gboolean _store(const tt_marks *marks, const char *name)
 {
   dt_image_t *image = dt_image_cache_get(marks->id, 'w');
   if(!image) return FALSE;
   image->flags = (image->flags & ~(MARK_FLAGS | DT_IMAGE_REMOVE)) | marks->stars
     | (marks->rejected ? DT_IMAGE_REJECTED : 0) | (marks->removed ? DT_IMAGE_REMOVE : 0);
+  if(name) g_strlcpy(image->filename, name, sizeof(image->filename));
   dt_image_cache_write_release(image, DT_IMAGE_CACHE_RELAXED);
   const int old = dt_colorlabels_get_labels(marks->id);
   for(int k = 0; k < LABELS; k++)
@@ -776,6 +790,99 @@ void tt_render_thumbnail(tt_engine *e, const int32_t id, const int32_t at_least)
   pthread_mutex_unlock(&l->lock);
 }
 
+/* -------------------------------------------------------------- renaming */
+
+const char *const *tt_photo_endings(void)
+{
+  return (const char *const *)dt_supported_extensions;
+}
+
+bool tt_between(tt_engine *e, void (*work)(void *context), void *context)
+{
+  library_t *l = library_of(e);
+  pthread_mutex_lock(&l->lock);
+  const gboolean open = l->running && !l->end;
+  if(open)
+  {
+    _job_t *job = g_malloc(sizeof(_job_t));
+    *job = (_job_t){ .work = work, .context = context };
+    g_queue_push_tail(l->jobs, job);
+    pthread_cond_signal(&l->wake);
+  }
+  pthread_mutex_unlock(&l->lock);
+  return open;
+}
+
+/* what the library has for the photo, or NULL if there is no such photo */
+static char *_stored_name(const dt_imgid_t id)
+{
+  sqlite3_stmt *stmt = _query("SELECT filename FROM main.images WHERE id = ?1", id);
+  char *name = stmt && sqlite3_step(stmt) == SQLITE_ROW ? _text(stmt, 0) : NULL;
+  sqlite3_finalize(stmt);
+  return name;
+}
+
+static void _set_name(const dt_imgid_t id, const char *name)
+{
+  dt_image_t *image = dt_image_cache_get(id, 'w');
+  if(!image) return;
+  g_strlcpy(image->filename, name, sizeof(image->filename));
+  dt_image_cache_write_release(image, DT_IMAGE_CACHE_RELAXED);
+}
+
+static void _keep_first_name(const dt_imgid_t id, const char *name)
+{
+  sqlite3_stmt *stmt = _query("INSERT INTO main.meta_data (id, key, value) SELECT ?1, key, ?2 FROM data.meta_data"
+                              " WHERE tagname = '" FIRST_NAME "' AND NOT EXISTS"
+                              " (SELECT * FROM main.meta_data AS m WHERE m.id = ?1 AND m.key = data.meta_data.key)", id);
+  if(stmt) sqlite3_bind_text(stmt, 2, name, -1, SQLITE_STATIC);
+  if(stmt) sqlite3_step(stmt);
+  sqlite3_finalize(stmt);
+}
+
+bool tt_set_names(tt_engine *e, const tt_name *names, const int32_t count)
+{
+  library_t *l = library_of(e);
+  char **old = g_malloc0((count + 1) * sizeof(char *));
+  gboolean good = TRUE;
+  for(int k = 0; k < count; k++)
+  {
+    good = good && names[k].name[0] && !strchr(names[k].name, '/') && strlen(names[k].name) < DT_MAX_FILENAME_LEN;
+    old[k] = _stored_name(names[k].id);
+  }
+  if(good)
+  {
+    dt_database_start_transaction(darktable.db);
+    for(int k = 0; k < count; k++)
+      if(old[k])
+      {
+        if(strcmp(old[k], names[k].name)) _keep_first_name(names[k].id, old[k]);
+        _set_name(names[k].id, names[k].name);
+      }
+    dt_database_release_transaction(darktable.db);
+    // none of darktable's functions tells whether it worked
+    for(int k = 0; k < count; k++)
+    {
+      char *stored = _stored_name(names[k].id);
+      good = good && !g_strcmp0(stored, old[k] ? names[k].name : NULL);
+      g_free(stored);
+    }
+    if(!good)
+      for(int k = 0; k < count; k++)
+        if(old[k]) _set_name(names[k].id, old[k]);
+  }
+  if(good)
+  {
+    pthread_mutex_lock(&l->lock);
+    for(int k = 0; k < count; k++)
+      if(old[k]) g_hash_table_insert(l->names, GINT_TO_POINTER(names[k].id), (void *)g_intern_string(names[k].name));
+    pthread_mutex_unlock(&l->lock);
+  }
+  for(int k = 0; k < count; k++) g_free(old[k]);
+  g_free(old);
+  return good;
+}
+
 /* ---------------------------------------------------------------- thread */
 
 /* what was removed before this start; only from the database */
@@ -802,7 +909,7 @@ static void *_run(void *data)
   pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
   _forget_removed();
   pthread_mutex_lock(&l->lock);
-  while(!l->end || import || g_hash_table_size(l->unsaved))
+  while(!l->end || import || g_hash_table_size(l->unsaved) || !g_queue_is_empty(l->jobs))
   {
     GHashTableIter iter;
     gpointer id;
@@ -811,8 +918,16 @@ static void *_run(void *data)
     {
       g_hash_table_iter_remove(&iter);
       const tt_marks marks = *_marks(l, GPOINTER_TO_INT(id));
+      const char *name = g_hash_table_lookup(l->names, id);
       pthread_mutex_unlock(&l->lock);
-      if(!_store(&marks) && l->callbacks->unsaved) l->callbacks->unsaved(l->context, marks.id);
+      if(!_store(&marks, name) && l->callbacks->unsaved) l->callbacks->unsaved(l->context, marks.id);
+    }
+    else if(!g_queue_is_empty(l->jobs))
+    {
+      _job_t *job = g_queue_pop_head(l->jobs);
+      pthread_mutex_unlock(&l->lock);
+      job->work(job->context);
+      g_free(job);
     }
     else if(!import && !l->end && !g_queue_is_empty(l->imports))
     {
@@ -866,7 +981,9 @@ library_t *library_new(const tt_callbacks *callbacks, void *context)
   pthread_cond_init(&l->idle, NULL);
   l->marks = g_hash_table_new_full(NULL, NULL, NULL, g_free);
   l->unsaved = g_hash_table_new(NULL, NULL);
+  l->names = g_hash_table_new(NULL, NULL);
   l->steps = g_ptr_array_new_with_free_func(g_free);
+  l->jobs = g_queue_new();
   l->imports = g_queue_new();
   l->wishes = g_queue_new();
   l->full = g_queue_new();
@@ -877,7 +994,9 @@ void library_free(library_t *l)
 {
   g_hash_table_destroy(l->marks);
   g_hash_table_destroy(l->unsaved);
+  g_hash_table_destroy(l->names);
   g_ptr_array_free(l->steps, TRUE);
+  g_queue_free_full(l->jobs, g_free);
   g_queue_free_full(l->imports, g_free);
   g_queue_free_full(l->wishes, g_free);
   g_queue_free(l->full);
@@ -915,7 +1034,8 @@ void library_end(library_t *l)
 void library_wait(library_t *l)
 {
   pthread_mutex_lock(&l->lock);
-  while(l->running && (l->busy || g_hash_table_size(l->unsaved) || !g_queue_is_empty(l->imports)
+  while(l->running && (l->busy || g_hash_table_size(l->unsaved) || !g_queue_is_empty(l->jobs)
+                       || !g_queue_is_empty(l->imports)
                        || !g_queue_is_empty(l->wishes) || !g_queue_is_empty(l->full)) && !l->end)
     pthread_cond_wait(&l->idle, &l->lock);
   pthread_mutex_unlock(&l->lock);

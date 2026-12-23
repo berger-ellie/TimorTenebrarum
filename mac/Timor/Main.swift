@@ -118,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         menu("Timor", [item("Hide Timor", #selector(NSApplication.hide(_:)), "h", mine: false), .separator(),
                        item("Quit Timor", #selector(NSApplication.terminate(_:)), "q", mine: false)])
         menu("File", [item("Import folder…", #selector(importFolder), "i"), .separator(),
+                      item("Rename…", #selector(renamePhotos), "r"), item("Undo the last rename", #selector(undoRename)), .separator(),
                       item("Close window", #selector(NSWindow.performClose(_:)), "w", mine: false)])
         menu("Edit", [item("Undo", #selector(undoMark), "z"), item("Redo", #selector(redoMark), "Z"),
                       .separator(), item("Cut", #selector(NSText.cut(_:)), "x", mine: false),
@@ -144,8 +145,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
 
     @objc private func importFolder() { library.chooseFolder() }
+    @objc private func renamePhotos() { library.startRenaming() }
+    @objc private func undoRename() { library.undoRename() }
     /// While somebody types, these are about the text.
-    private var typing: NSTextView? { window?.firstResponder as? NSTextView }
+    private var typing: NSTextView? { (window?.attachedSheet ?? window)?.firstResponder as? NSTextView }
+    private var hasDialog: Bool { NSApp.modalWindow != nil || window?.attachedSheet != nil }
 
     @objc private func undoMark() { if let typing { typing.undoManager?.undo() } else { library.undo() } }
     @objc private func redoMark() { if let typing { typing.undoManager?.redo() } else { library.redo() } }
@@ -166,9 +170,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let marks = library.current?.marks
         // in another tab nobody would see what changes
-        let culling = library.tab == .culling && NSApp.modalWindow == nil
+        let culling = library.tab == .culling && !hasDialog
         switch item.action {
-        case #selector(importFolder): return library.isReady && NSApp.modalWindow == nil
+        case #selector(importFolder): return library.isReady && !hasDialog && !library.isRenaming
+        case #selector(renamePhotos): return culling && library.canRename
+        case #selector(undoRename):
+            item.title = library.lastRename.map {
+                "Undo the rename of \($0.photos == 1 ? "1 photo" : "\($0.photos.formatted()) photos") (\($0.date.formatted(date: .abbreviated, time: .shortened)))"
+            } ?? "Undo the last rename"
+            return culling && library.lastRename != nil && !library.isRenaming
         case #selector(undoMark): return typing.map { $0.undoManager?.canUndo ?? false } ?? (culling && library.canUndo)
         case #selector(redoMark): return typing.map { $0.undoManager?.canRedo ?? false } ?? (culling && library.canRedo)
         case #selector(setStars):

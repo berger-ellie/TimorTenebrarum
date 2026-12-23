@@ -29,7 +29,8 @@ func photo(_ k: Int) -> Photo {
     let aperture: Double = [1.8, 2.8, 0][k % 3], iso: Double = [100, 800, 6400][k % 3], length: Double = [50.2, 70, 0][k % 3]
     return Photo(id: Int32(k + 1), path: folder + "/" + name, name: name, folder: folder, isRaw: true, orientation: k % 5 == 0 ? 6 : 1,
                  width: 6000, height: k % 40 == 1 ? 6000 : 4000, taken: taken, exposure: shutters[k % 4], aperture: aperture, iso: iso,
-                 focalLength: length, camera: cameras[k % 3], lens: lenses[k % 3], title: k == 7 ? "The old harbor" : "",
+                 focalLength: length, camera: cameras[k % 3], lens: lenses[k % 3], maker: "", original: "",
+                 title: k == 7 ? "The old harbor" : "",
                  text: k == 8 ? "Boats at the harbor" : "", edited: k % 10 == 0, exported: k % 20 == 0,
                  imported: start.addingTimeInterval(isJune ? 0 : 5000), marks: marks)
 }

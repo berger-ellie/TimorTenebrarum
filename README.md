@@ -4,12 +4,13 @@ A photo editor for the Mac with darktable's engine and an interface of its own.
 
 So far it can do Culling: import a folder; look at the photos in a grid, one by
 one, two side by side, or several at once; mark them with stars, color labels,
-tags and Reject; and filter them. Adjust, Edit and Export come later. A separate
+tags and Reject; filter them; and rename them. Adjust, Edit and Export come later. A separate
 test app shows one photo with one Exposure slider.
 
-Photos stay where they are, and nothing in their folders is changed. Marks are
-kept in the app's own library. Sidecar files (`.xmp`) are neither read nor
-written, so an installed darktable and this app do not affect each other.
+Photos stay where they are. Nothing in their folders is changed, with one
+exception: Rename changes the names of files, and only when it is asked to. Marks
+are kept in the app's own library. Sidecar files (`.xmp`) are neither read nor
+written.
 
 | Folder | What it holds |
 | --- | --- |
@@ -41,6 +42,34 @@ Filters under one heading and under different ones all have to match; several
 values of the same kind, such as two cameras, mean either of them. A set of
 filters can be saved as a smart album. Albums are in `smart-albums.json` in the
 data folder.
+
+## Renaming
+
+Rename… (Cmd+R) is about the selected photos, or about all that are shown if only
+one is selected. A new name is made of blocks with text between them: capture
+date and time, camera, lens, original name, sequence number, job name and stars.
+Patterns can be saved; they are in `name-patterns.json` in the data folder.
+
+- Files that belong together keep names that match: a raw file, its JPEG, what the
+  camera wrote with it (`.wav`, `.mov`, `.thm` and others), and other programs' edits
+  (`.xmp`, `.dtdata`, `.pp3`, `.arp`, `.dop`, `.on1`). darktable's second versions follow its own
+  way: `name_01.ext.xmp`. Only the names of these files are looked at.
+  `Sidecar.swift` is the one place that knows them.
+- A darktable with its own library finds a photo by its name. It keeps the edits
+  in the `.xmp` file, but has to import a renamed photo again.
+- Endings never change. Characters that macOS, Windows or common servers don't
+  accept become dashes. The window says so, and also what is used for values that a
+  photo doesn't have.
+- Everything is checked before the first file changes, and Rename is off while two
+  files would get one name. No file is ever replaced: macOS itself refuses a name
+  that is taken.
+- A list of all old and new names is on the disk before the first file changes
+  (`renames/` in the data folder). If the app or the Mac stops halfway, the next
+  start finishes the rename, or goes back if that is not possible, and says what
+  happened. The last ten renames can be undone, also after a restart.
+
+`NamePattern.swift` makes names, `RenamePlan.swift` finds what stands in their way,
+and `Renamer.swift` is the only code that changes anything in a photo folder.
 
 ## Building
 
@@ -117,11 +146,21 @@ The filters and smart albums, without a window and without the engine:
 WORK_DIR=$WORK/filter-test mac/Tests/filter-test.sh
 ```
 
+Renaming, on made-up files: patterns, clashes, swaps, undo, and forced quits at
+every step. Then the same with real photos and the real library, on copies:
+
+```sh
+WORK_DIR=$WORK/rename-test mac/Tests/rename-test.sh
+WORK_DIR=$WORK/shoot-test mac/Tests/shoot-test.sh raw-files
+```
+
 The app, in its window: it imports a folder, scrolls, presses keys that only the
 app gets, checks the marks, writes a report, and closes. Use a new `TIMOR_DATA_DIR`,
 and more than 200 photos for `--keys`, `--check` and `--speed`. `--views` and
 `--filters` test the large views, the filters, tags and removal; `--cull 10`
-works for ten minutes and watches the memory. With `--compare` and the
+works for ten minutes and watches the memory. `--rename` tries the window for new
+names, and `--stage` culls, tags, renames and undoes a whole shoot: only for copies,
+because the last rename stays until a start with `--undo-rename`. With `--compare` and the
 `marks.txt` of an earlier run it checks that marks, tags and albums are still
 there, also after a run that ended with `--kill`.
 
@@ -182,7 +221,10 @@ events that only the app gets, writes a report, and closes.
 - A raw file and a JPEG of the same photo appear as two photos.
 - An import includes subfolders. If the end of a raw file is missing, the import
   says so. This can't be told for Panasonic's `.rw2` files.
-- Photos can't be searched for after a move yet.
+- Photos can't be searched for after a move yet, or after another program renamed
+  them.
+- If a photo's folder is on a disk that can't be reached, a rename that was
+  interrupted there waits for the next start with that disk.
 - Removing a photo can be undone until the app is closed.
 - Titles and descriptions come from the files and can't be changed yet.
 - Survey shows at most 24 photos.

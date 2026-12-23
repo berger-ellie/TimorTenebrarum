@@ -27,6 +27,8 @@ final class Thumbnails {
     var limit = 200 << 20
     var onLoaded: ([Int32]) -> Void = { _ in }
     var render: (_ photo: Int32, _ pixels: Int) -> Void = { _, _ in }
+    /// False if the file has another name by now. Then it is asked for again.
+    var isUpToDate: (Photo) -> Bool = { _ in true }
 
     private struct Entry {
         var picture: Picture
@@ -57,6 +59,11 @@ final class Thumbnails {
             done: { [weak self] photo, result in self?.loaded(photo, result) }
     }
 
+    /// Photos whose files were not found may be there now.
+    func forgetProblems() {
+        for (id, entry) in entries { if case .problem = entry.picture { entries[id] = nil } }
+    }
+
     private func loaded(_ photo: Photo, _ result: Decoder.Result) {
         switch result {
         case .image(let image):
@@ -65,6 +72,7 @@ final class Thumbnails {
         case .noPreview:
             askEngine(photo.id)
         case .missing:
+            guard isUpToDate(photo) else { return }
             keep(photo.id, .problem("File not found"))
         }
         onLoaded([photo.id])

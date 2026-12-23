@@ -15,13 +15,15 @@ import QuartzCore
 ///
 ///   Timor --self-test OUT_DIR [--import FOLDER] [--scroll] [--keys N] [--check]
 ///                             [--views] [--filters] [--speed] [--cull MINUTES]
+///                             [--rename] [--stage] [--undo-rename]
 ///                             [--pictures] [--compare FILE] [--kill]
 ///
 /// Keys are events that only this app gets, so it needs no permission from
 /// macOS. OUT_DIR gets report.txt, marks.txt with all marks at the end, and
 /// pictures of the window's content. --compare checks the marks at the start
 /// against such a file. --kill ends the app the hard way right after the last
-/// changes, without giving it a chance to store anything.
+/// changes, without giving it a chance to store anything. --rename and --stage
+/// give files new names: only for copies.
 @MainActor
 final class SelfTest: NSObject {
     let library: Library, grid: GridView, window: NSWindow
@@ -171,6 +173,7 @@ final class SelfTest: NSObject {
     }
 
     func press(_ key: String, _ modifiers: NSEvent.ModifierFlags = [], code: UInt16 = 0) {
+        let window = window.attachedSheet ?? window
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers,
                                             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -227,6 +230,9 @@ final class SelfTest: NSObject {
         if options["--check"] != nil { await checks() }
         if options["--views"] != nil { await views() }
         if options["--filters"] != nil { await filters() }
+        if options["--undo-rename"] != nil { await undoAfterRestart() }
+        if options["--rename"] != nil { await renaming() }
+        if options["--stage"] != nil { await stage() }
         if options["--speed"] != nil { await speed() }
         if let minutes = options["--cull"].flatMap({ Double($0) }) { await culling(minutes) }
         if options["--kill"] != nil { await lastChanges() }
@@ -426,7 +432,9 @@ final class SelfTest: NSObject {
     /// picture of the screen.
     func picture(_ name: String) async {
         await pause(0.2)
-        guard let view = window.contentView, let layer = view.layer else { return }
+        guard let view = (window.attachedSheet ?? window).contentView else { return }
+        view.wantsLayer = true
+        guard let layer = view.layer else { return }
         let scale = window.backingScaleFactor, w = Int(view.bounds.width * scale), h = Int(view.bounds.height * scale)
         guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!,

@@ -51,6 +51,17 @@ final class Library: ObservableObject {
     /// How many photos were just removed, until something else is done.
     @Published private(set) var removed = 0
 
+    /// The window for new names, while it is open.
+    @Published var renaming: RenameModel?
+    /// While files get other names.
+    @Published private(set) var isRenaming = false
+    /// What the last rename did, in words, and whether it can be undone from there.
+    @Published private(set) var renamed: (words: String, canUndo: Bool)?
+    /// The library is not shown before an interrupted rename is finished.
+    private var renamer: Renamer?
+    private(set) var patterns = NamePatterns()
+    var onRenamed: (Renamer.Outcome) -> Void = { _ in } // for the measurements
+
     /// Which filters are open, and requests to type into the two fields.
     @Published var openFilter: FilterBar.Heading?
     /// The filters are about to get a name.
@@ -76,7 +87,10 @@ final class Library: ObservableObject {
     private var anchor: Int32?
     private var direction = 1                 // of the last step, for what is prepared
     private var matches: (Photo) -> Bool = { _ in true }
-    private var steps = (undo: 0, redo: 0)
+    /// What Cmd+Z takes back, the last one at the end. Marks have their own list
+    /// in the engine, in the same order.
+    private enum Step { case marks, rename(Int) }
+    private var steps: (undo: [Step], redo: [Step]) = ([], [])
     private var data: URL?
     /// Survey shows no more than this: more would be too small to judge.
     static let mostInSurvey = 24
@@ -93,13 +107,12 @@ final class Library: ObservableObject {
         }
         albums = SmartAlbums(data.appendingPathComponent("smart-albums.json"))
         self.data = data
+        patterns = NamePatterns(data.appendingPathComponent("name-patterns.json"))
         matches = filter.matcher()
         engine.onStarted = { [weak self] error in
             guard let self else { return }
             if let error { problem = "The photo library can’t be opened: \(error)."; return }
-            isReady = true
-            add(engine.library())
-            if let first = shown.first { select(photos[first].id) }
+            open(data)
         }
         engine.onImport = { [weak self] in self?.imported($0) }
         engine.onThumbnail = { [weak self] in self?.thumbnails.rendered($0, $1) }
@@ -113,6 +126,7 @@ final class Library: ObservableObject {
         pictures.onChange = { [weak self] id in
             for view in self?.zoom.all ?? [] where view.photo?.id == id { view.refresh() }
         }
+        for path in [\Library.thumbnails.isUpToDate, \Library.pictures.isUpToDate] { self[keyPath: path] = { [weak self] in self?.isUpToDate($0) ?? true } }
         thumbnails.render = { [weak self] in self?.engine.renderThumbnail($0, atLeast: $1) }
         thumbnails.onLoaded = { [weak self] ids in
             guard let self else { return }
@@ -122,6 +136,26 @@ final class Library: ObservableObject {
             if large == nil, let current, ids.contains(current.id), case .image(let small)? = thumbnails[current.id] { large = small }
         }
         if !engine.start(folders) { problem = "The photo library can’t be opened: a folder is missing." }
+    }
+
+    private func open(_ data: URL) {
+        let renamer = Renamer(data.appendingPathComponent("renames"))
+        renamer.store = { [engine] in engine.setNames($0) }
+        renamer.known = Dictionary(uniqueKeysWithValues: engine.library().map { ($0.id, $0.path) })
+        engine.between { [weak self] in
+            let outcomes = renamer.recover()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.renamer = renamer
+                self.findLastRename()
+                self.isReady = true
+                self.add(self.engine.library())
+                if let first = self.shown.first { self.select(self.photos[first].id) }
+                if let last = outcomes.last {
+                    self.renamed = (outcomes.map(\.words).joined(separator: " "), last.failure == nil && last.waitsFor == nil && last.goal == .new)
+                }
+            }
+        }
     }
 
     private struct Settings: Codable {
@@ -446,8 +480,8 @@ final class Library: ObservableObject {
     /// One more step to undo.
     private func step(_ changes: Engine.Changes) {
         guard !changes.isEmpty else { return }
-        steps = (steps.undo + 1, 0)
-        if removed > 0 { removed = 0 }
+        steps = (steps.undo + [.marks], [])
+        closeNotice()
         onMarked()
     }
 
@@ -489,26 +523,159 @@ final class Library: ObservableObject {
         takeKeys()
     }
 
-    var canUndo: Bool { steps.undo > 0 }
-    var canRedo: Bool { steps.redo > 0 }
+    var canUndo: Bool { !steps.undo.isEmpty && !isRenaming }
+    var canRedo: Bool { !steps.redo.isEmpty && !isRenaming }
 
     func undo() {
-        guard canUndo else { return }
-        steps = (steps.undo - 1, steps.redo + 1)
-        returnTo(engine.undo())
+        guard canUndo, isFree(for: steps.undo.last), let step = steps.undo.popLast() else { return }
+        steps.redo.append(step)
+        switch step {
+        case .marks: returnTo(engine.undo())
+        case .rename(let id): turn(id, to: .old, isStep: true)
+        }
     }
 
     func redo() {
-        guard canRedo else { return }
-        steps = (steps.undo + 1, steps.redo - 1)
-        returnTo(engine.redo())
+        guard canRedo, isFree(for: steps.redo.last), let step = steps.redo.popLast() else { return }
+        steps.undo.append(step)
+        switch step {
+        case .marks: returnTo(engine.redo())
+        case .rename(let id): turn(id, to: .new, isStep: true)
+        }
     }
 
-    func closeNotice() { removed = 0 }
+    /// An import still has the old names on its list.
+    private func isFree(for step: Step?) -> Bool {
+        guard case .rename = step, importing?.finished == false else { return true }
+        renamed = ("Names can be changed back when the import is finished.", false)
+        return false
+    }
+
+    func closeNotice() {
+        if removed > 0 { removed = 0 }
+        if renamed != nil { renamed = nil }
+    }
+
+    // MARK: renaming
+
+    /// The selected photos, or all that are shown if only one is selected.
+    var toRename: [Photo] { selection.count > 1 ? selected.filter { !$0.marks.removed } : lane.map(photo) }
+    var canRename: Bool { isReady && !isRenaming && renaming == nil && counts.shown > 0 && importing?.finished ?? true }
+    /// The last rename that is still in effect, also from before a restart.
+    @Published private(set) var lastRename: (id: Int, date: Date, photos: Int)?
+    private func findLastRename() {
+        lastRename = renamer?.last.map { ($0.id, $0.date, $0.files.filter { !$0.isSidecar }.count) }
+    }
+
+    func startRenaming() {
+        guard canRename else { return }
+        closeNotice()
+        renaming = RenameModel(toRename, known: ids(in: Set(toRename.map(\.folder))), patterns)
+    }
+
+    /// The numbers of the photos in these folders, by path. Also of removed ones,
+    /// which can still come back.
+    private func ids(in folders: Set<String>) -> [String: Int32] {
+        Dictionary(photos.lazy.filter { folders.contains($0.folder) }.map { ($0.path, $0.id) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// Does what the window shows. If the folder has changed meanwhile, the
+    /// window shows the new state instead.
+    func rename(_ model: RenameModel) {
+        guard let renamer, !isRenaming, model.plan.canRename else { return }
+        isRenaming = true
+        patterns.use(model.pattern, job: model.job)
+        renamer.known = Dictionary(uniqueKeysWithValues: self.photos.map { ($0.id, $0.path) })
+        let shown = model.plan.rows, photos = model.photos, known = model.known, pattern = model.pattern, job = model.job
+        engine.between { [weak self] in
+            let source = RenameSource(photos, known: known), plan = RenamePlan(source, pattern, job: job)
+            let isSame = plan.rows.map(\.new) == shown.map(\.new) && plan.rows.map(\.file.name) == shown.map(\.file.name) && plan.canRename
+            let outcome = isSame ? renamer.rename(plan.rows) : nil
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isRenaming = false
+                guard let outcome else { return model.changed(source) }
+                if let failure = outcome.failure, !outcome.isStuck { model.failure = failure; return model.look() }
+                self.renaming = nil
+                if outcome.failure == nil { self.steps = (self.steps.undo + [.rename(outcome.record)], []) }
+                self.took(outcome)
+            }
+        }
+    }
+
+    func closeRenaming() {
+        guard !isRenaming else { return }
+        renaming = nil
+        takeKeys()
+    }
+
+    func setPattern(_ name: String, _ pattern: NamePattern?) {
+        objectWillChange.send()
+        if !patterns.set(name, pattern) { renaming?.failure = "The name pattern could not be stored. Is the disk full?" }
+    }
+
+    /// The last one, also from before a restart. Marks made since then stay.
+    func undoRename() {
+        guard !isRenaming, let last = lastRename, isFree(for: .rename(last.id)) else { return }
+        func isLast(_ step: Step) -> Bool { if case .rename(last.id) = step { true } else { false } }
+        if steps.undo.last.map(isLast) ?? false { return undo() }
+        steps.undo.removeAll(where: isLast)
+        turn(last.id, to: .old)
+    }
+
+    private func turn(_ id: Int, to goal: Renamer.Goal, isStep: Bool = false) {
+        guard let renamer else { return }
+        isRenaming = true
+        closeNotice()
+        renamer.known = Dictionary(uniqueKeysWithValues: photos.map { ($0.id, $0.path) })
+        engine.between { [weak self] in
+            let outcome = renamer.turn(id, to: goal)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isRenaming = false
+                if isStep, outcome.failure != nil { // it can be tried again
+                    if goal == .old { self.steps.redo.popLast().map { self.steps.undo.append($0) } }
+                    else { self.steps.undo.popLast().map { self.steps.redo.append($0) } }
+                }
+                self.took(outcome)
+            }
+        }
+    }
+
+    /// A picture may still be on its way from the old name.
+    private func isUpToDate(_ photo: Photo) -> Bool {
+        if isRenaming { return false } // everything is asked for again at the end
+        if places[photo.id].map({ photos[$0].path }) == photo.path { return true }
+        DispatchQueue.main.async { self.grid?.reload(); self.refreshPictures() }
+        return false
+    }
+
+    private func took(_ outcome: Renamer.Outcome) {
+        findLastRename()
+        renamed = (outcome.words, outcome.failure == nil && outcome.goal == .new)
+        for (id, name) in outcome.names {
+            guard let place = places[id], photos[place].name != name else { continue }
+            if photos[place].original.isEmpty { photos[place].original = photos[place].name }
+            photos[place].name = name
+            photos[place].path = photos[place].folder + "/" + name
+        }
+        photos.sort(by: isBefore)
+        places = Dictionary(uniqueKeysWithValues: photos.indices.map { (photos[$0].id, $0) })
+        for path in [\Library.current, \.favorite, \.challenger] { if let id = self[keyPath: path]?.id { self[keyPath: path] = photo(id) } }
+        survey = survey.map { photo($0.id) }
+        // the scope keeps its order, as the arrow keys do
+        thumbnails.forgetProblems()
+        pictures.forgetProblems()
+        if importing?.finished == true, troubles.isEmpty { closeImport() } // one notice is enough
+        arrange()
+        if mode == .grid { grid?.selectionChanged(reveal: current?.id) }
+        takeKeys()
+        onRenamed(outcome)
+    }
 
     /// Show the marks that changed, and go to the photos they belong to.
     private func returnTo(_ changes: Engine.Changes) {
-        if removed > 0 { removed = 0 }
+        closeNotice()
         take(changes)
         let ids = changes.map(\.id).filter { shownPlaces[$0] != nil }
         guard let first = ids.min(by: { shownPlaces[$0]! < shownPlaces[$1]! }) else { return }
@@ -563,7 +730,7 @@ final class Library: ObservableObject {
     // MARK: import
 
     func chooseFolder() {
-        guard isReady else { return }
+        guard isReady, !isRenaming, renaming == nil else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -574,6 +741,7 @@ final class Library: ObservableObject {
     }
 
     func importFolder(_ path: String) {
+        guard isReady, !isRenaming, renaming == nil else { return }
         if importing?.finished ?? true {
             importing = ImportNews(folder: path)
             troubles = []
