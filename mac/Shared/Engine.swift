@@ -45,7 +45,8 @@ struct Photo: Identifiable {
     }
 
     let id: Int32
-    let path: String, name: String, folder: String
+    var path: String, name: String
+    let folder: String
     let isRaw: Bool
     /// As in EXIF: 1 is upright, from 5 on width and height change places.
     let orientation: Int
@@ -53,6 +54,10 @@ struct Photo: Identifiable {
     let taken: Date?
     let exposure: Double, aperture: Double, iso: Double, focalLength: Double
     let camera: String, lens: String
+    /// The part of camera before the model.
+    let maker: String
+    /// The first name, if the photo was renamed.
+    var original: String
     let title: String, text: String
     let edited: Bool, exported: Bool
     let imported: Date
@@ -76,6 +81,8 @@ extension Photo {
         focalLength = Double(item.focal_length)
         camera = String(cString: item.camera)
         lens = String(cString: item.lens)
+        maker = String(cString: item.maker)
+        original = String(cString: item.original)
         title = String(cString: item.title)
         text = String(cString: item.description)
         edited = item.edited
@@ -279,6 +286,33 @@ final class Engine {
 
     /// If the end of a raw file is missing. On any thread.
     static func isCutOff(_ path: String) -> Bool { tt_is_cut_off(path) }
+
+    /// The endings of files that can be photos, in small letters.
+    static let photoEndings: [String] = {
+        var all: [String] = [], next = tt_photo_endings()
+        while let ending = next?.pointee { all.append(String(cString: ending).lowercased()); next = next?.advanced(by: 1) }
+        return all
+    }()
+
+    /// Do this while the engine reads no photo, on a thread of the library's own.
+    /// Comes back at once.
+    func between(_ work: @escaping () -> Void) {
+        final class Box { let work: () -> Void; init(_ work: @escaping () -> Void) { self.work = work } }
+        let box = Unmanaged.passRetained(Box(work))
+        let isAccepted = handle.map { tt_between($0, { Unmanaged<Box>.fromOpaque($0!).takeRetainedValue().work() }, box.toOpaque()) } ?? false
+        if !isAccepted { box.release() }
+    }
+
+    /// Photos whose files have other names now. All are stored or none. Only
+    /// inside between().
+    func setNames(_ names: [(id: Int32, name: String)]) -> Bool {
+        guard let handle else { return false }
+        guard !names.isEmpty else { return true }
+        let texts = names.map { strdup($0.name) }
+        defer { texts.forEach { free($0) } }
+        let list = zip(names, texts).map { tt_name(id: $0.id, name: UnsafePointer($1)) }
+        return tt_set_names(handle, list, Int32(list.count))
+    }
 
     /// Memory that the screen can show without a copy.
     static func surface(width: Int, height: Int, _ space: CGColorSpace) -> IOSurfaceRef? {
