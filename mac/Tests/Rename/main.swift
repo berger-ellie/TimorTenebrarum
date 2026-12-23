@@ -119,6 +119,8 @@ struct Place {
     let path: String
     var ids: [String: Int] = [:]
 
+    init(there path: String) { self.path = path }
+
     init(_ path: String, _ names: [String]) {
         self.path = path
         try! FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
@@ -172,10 +174,14 @@ final class Names {
 
 func files(_ work: String) {
     var number = 0
+    var p = Place(work + "/files-0", [])
     func place(_ names: [String]) -> Place { number += 1; return Place(work + "/files-\(number)", names) }
     func renamer(_ names: Names = Names()) -> Renamer {
-        let renamer = Renamer(URL(fileURLWithPath: work + "/lists-\(number)"))
-        renamer.store = names.store
+        let renamer = Renamer(URL(fileURLWithPath: work + "/lists-\(number)")), folder = work + "/files-\(number)"
+        // the library knows all photos that were there at first
+        func learn() { renamer.known = p.ids.reduce(into: [:]) { all, photo in all[Int32(photo.value)] = folder + "/" + (names.all[Int32(photo.value)] ?? photo.key) } }
+        learn()
+        renamer.store = { let isStored = names.store($0); learn(); return isStored }
         return renamer
     }
     func plan(_ place: Place, _ names: [String], _ pattern: NamePattern) -> [String: String] {
@@ -183,7 +189,7 @@ func files(_ work: String) {
     }
 
     print("- files that belong together")
-    var p = place(["IMG_1.CR3", "IMG_1.JPG", "IMG_1.CR3.xmp", "IMG_1_01.CR3.xmp", "IMG_1_12.CR3.xmp", "IMG_1.CR3.dtdata", "IMG_1_01.CR3.dtdata",
+    p = place(["IMG_1.CR3", "IMG_1.JPG", "IMG_1.CR3.xmp", "IMG_1_01.CR3.xmp", "IMG_1_12.CR3.xmp", "IMG_1.CR3.dtdata", "IMG_1_01.CR3.dtdata",
                    "IMG_1.JPG.xmp", "IMG_1.WAV", "IMG_1.CR3.pp3", "IMG_2.CR3", "IMG_2.xmp", "IMG_10.CR3", "IMG_10.CR3.xmp", "IMG_1.txt", "notes.txt"])
     same("a raw file with all that belongs to it", plan(p, ["IMG_1.CR3", "IMG_2.CR3"], numbered),
          ["IMG_1.CR3": "x_001.CR3", "IMG_1.JPG": "x_001.JPG", "IMG_1.CR3.xmp": "x_001.CR3.xmp", "IMG_1_01.CR3.xmp": "x_001_01.CR3.xmp",
@@ -202,12 +208,12 @@ func files(_ work: String) {
     same("contents and times", p.contents, before)
     same("in words", outcome.words, "Renamed 4 photos.")
     r = renamer(names) // as after a restart
-    outcome = r.turn(r.last!.id, to: .old) { _ in nil }
+    outcome = r.turn(r.last!.id, to: .old)
     same("undone after a restart", p.list, p.ids.keys.sorted())
     same("contents and times", p.contents, before)
     same("in words", outcome.words, "4 photos have their old names again.")
     check("nothing is left to undo", r.last == nil)
-    outcome = r.turn(outcome.record, to: .new) { _ in nil }
+    outcome = r.turn(outcome.record, to: .new)
     check("and once more", p.list.contains("x_001_01.CR3.xmp") && r.last?.id == outcome.record && p.contents == before)
 
     print("- a second version or another photo")
@@ -255,7 +261,7 @@ func files(_ work: String) {
     outcome = r.rename(rows(p, [("A.CR3", "B.CR3"), ("B.CR3", "A.CR3"), ("C.CR3", "D.CR3"), ("D.CR3", "E.CR3"), ("E.CR3", "Z.CR3"), ("g.CR3", "G.CR3"), ("F.CR3", "f2.CR3")]))
     same("a swap, a chain, and other letters", p.became, ["A.CR3": "B.CR3", "B.CR3": "A.CR3", "C.CR3": "D.CR3", "D.CR3": "E.CR3", "E.CR3": "Z.CR3", "g.CR3": "G.CR3", "F.CR3": "f2.CR3", "H.CR3": "H.CR3"])
     same("contents and times", p.contents, still)
-    outcome = r.turn(outcome.record, to: .old) { _ in nil }
+    outcome = r.turn(outcome.record, to: .old)
     check("and back", p.became.allSatisfy { $0 == $1 } && p.contents == still)
     outcome = r.rename(rows(p, [("A.CR3", "b.CR3"), ("B.CR3", "c.CR3"), ("C.CR3", "a.CR3")]))
     check("a circle of three in other letters", p.became["A.CR3"] == "b.CR3" && p.became["B.CR3"] == "c.CR3" && p.became["C.CR3"] == "a.CR3" && p.contents == still)
@@ -265,6 +271,20 @@ func files(_ work: String) {
     check("every number one higher is no clash", shifted.canRename)
     outcome = r.rename(shifted.rows)
     check("and works", p.became["x_001.CR3"] == "x_002.CR3" && p.became["x_020.CR3"] == "x_021.CR3")
+
+    print("- a disk that can't refuse a name that is taken, as some servers")
+    p = place(["A.CR3", "B.CR3", "c.CR3", "D.CR3"])
+    let simple = p.contents
+    r = renamer()
+    r.isSimpleDisk = true
+    outcome = r.rename(rows(p, [("A.CR3", "B.CR3"), ("B.CR3", "A.CR3"), ("c.CR3", "C.CR3")]))
+    check("a swap and other letters", p.became == ["A.CR3": "B.CR3", "B.CR3": "A.CR3", "c.CR3": "C.CR3", "D.CR3": "D.CR3"] && p.contents == simple)
+    r.reached = { // somebody is faster
+        if $0 == "list" { try! Data("someone's".utf8).write(to: URL(fileURLWithPath: p.path + "/e.CR3")) }
+    }
+    outcome = r.rename(rows(p, [("D.CR3", "E.CR3")]))
+    check("a name taken in the last moment is not replaced: \(outcome.words)", outcome.failure != nil && p.list.contains("D.CR3")
+          && (try! String(contentsOfFile: p.path + "/e.CR3", encoding: .utf8)) == "someone's")
 
     print("- files that can't be renamed")
     p = place(["a.CR3", "b.CR3", "b.JPG", "c.CR3", "d.CR3"])
@@ -320,7 +340,7 @@ func files(_ work: String) {
     try! Data("changed".utf8).write(to: URL(fileURLWithPath: p.path + "/nb.CR3"))
     try! Data("new".utf8).write(to: URL(fileURLWithPath: p.path + "/c.CR3"))
     rename(p.path + "/nd.CR3", p.path + "/elsewhere.CR3")
-    outcome = r.turn(outcome.record, to: .old) { _ in nil }
+    outcome = r.turn(outcome.record, to: .old)
     same("in words", outcome.words, "2 photos have their old names again. 3 files keep their names: na.CR3, because it was moved or deleted; nc.CR3, because c.CR3 is in the folder already; "
          + "nd.CR3, because it was moved or deleted. 1 file was changed by another program since the rename (nb.CR3). The changes are kept.")
     same("the files", p.list, ["b.CR3", "c.CR3", "e.CR3", "elsewhere.CR3", "nc.CR3"])
@@ -328,13 +348,24 @@ func files(_ work: String) {
     try! FileManager.default.moveItem(atPath: p.path, toPath: p.path + "-away")
     r = renamer()
     _ = r.records
+    print("- an old list and a new library")
+    p = place(["a.CR3", "b.CR3", "c.CR3"])
+    let fresh = Names()
+    r = renamer(fresh)
+    outcome = r.rename(rows(p, [("a.CR3", "n1.CR3"), ("b.CR3", "n2.CR3")]))
+    let other = Renamer(URL(fileURLWithPath: work + "/lists-\(number)")), now = Names()
+    other.known = [1: "/somewhere/else.CR3", 2: p.path + "/n1.CR3", 7: p.path + "/c.CR3"] // number 1 is another photo, a.CR3 has number 2
+    other.store = now.store
+    outcome = other.turn(outcome.record, to: .old)
+    same("only photos that the library knows get their names there", now.all, [2: "a.CR3"])
+    same("and all files get theirs", p.list, ["a.CR3", "b.CR3", "c.CR3"])
     print("- old lists")
     p = place(["a.CR3"])
     r = renamer()
     for k in 0..<14 { _ = r.rename(rows(p, [(k == 0 ? "a.CR3" : "a\(k - 1).CR3", "a\(k).CR3")])) }
     same("the last ten renames are kept", Renamer(URL(fileURLWithPath: work + "/lists-\(number)")).records.map(\.id), Array(5...14))
     var steps = 0
-    while let last = r.last { _ = r.turn(last.id, to: .old) { _ in nil }; steps += 1 }
+    while let last = r.last { _ = r.turn(last.id, to: .old); steps += 1 }
     same("and can all be undone", [p.list, ["\(steps)"]], [["a3.CR3"], ["10"]])
 
     print("- 1,000 photos, each with a JPEG and an .xmp file")
@@ -346,17 +377,17 @@ func files(_ work: String) {
     r = renamer()
     print(String(format: "        renaming 3,000 files: %.0f ms", milliseconds { outcome = r.rename(made.rows) }))
     check("all have their names: \(outcome.words)", p.became["IMG_1000.CR3.xmp"] == "2026-12-23_Harbor_1000.CR3.xmp" && p.became["IMG_7.JPG"] == "2026-12-23_Harbor_0007.JPG" && p.contents == many)
-    print(String(format: "        undo: %.0f ms", milliseconds { outcome = r.turn(outcome.record, to: .old) { _ in nil } }))
+    print(String(format: "        undo: %.0f ms", milliseconds { outcome = r.turn(outcome.record, to: .old) }))
     check("and back", p.became.allSatisfy { $0 == $1 } && p.contents == many)
 }
 
 // MARK: forced quits
 
 /// Five files, with a swap, a chain and an .xmp file.
-func small(_ work: String) -> Place {
+func small(_ work: String, isNew: Bool = true) -> Place {
     let names = ["A.CR3", "A.CR3.xmp", "B.CR3", "C.CR3", "D.CR3"]
-    if FileManager.default.fileExists(atPath: work + "/photos") {
-        var place = Place(work + "/photos", [])
+    if !isNew || FileManager.default.fileExists(atPath: work + "/photos") {
+        var place = Place(there: work + "/photos")
         for (k, name) in names.enumerated() { place.ids[name] = k + 1 }
         return place
     }
@@ -372,11 +403,22 @@ func stopping(_ renamer: Renamer, at point: String?) {
     }
 }
 
+func names(_ work: String) -> [Int32: String] {
+    (try? JSONDecoder().decode([Int32: String].self, from: Data(contentsOf: URL(fileURLWithPath: work + "/names.json")))) ?? [:]
+}
+
+func renamer(_ work: String, _ place: Place) -> Renamer {
+    let renamer = Renamer(URL(fileURLWithPath: work + "/lists")), stored = names(work)
+    renamer.known = place.ids.reduce(into: [:]) { $0[Int32($1.value)] = work + "/photos/" + (stored[Int32($1.value)] ?? $1.key) }
+    renamer.store = library(work)
+    return renamer
+}
+
 func library(_ work: String) -> ([(id: Int32, name: String)]) -> Bool {
-    { names in
+    { new in
         let file = URL(fileURLWithPath: work + "/names.json")
-        var all = (try? JSONDecoder().decode([Int32: String].self, from: Data(contentsOf: file))) ?? [:]
-        for (id, name) in names { all[id] = name }
+        var all = names(work)
+        for (id, name) in new { all[id] = name }
         return (try? JSONEncoder().encode(all).write(to: file, options: .atomic)) != nil
     }
 }
@@ -399,6 +441,8 @@ func shoot(_ engineFolder: String, _ data: String, _ folder: String, _ what: [St
     wait { isStarted }
     let renamer = Renamer(URL(fileURLWithPath: data + "/renames"))
     renamer.store = { engine.setNames($0) }
+    func learn() { renamer.known = Dictionary(uniqueKeysWithValues: engine.library().map { ($0.id, $0.path) }) }
+    learn()
     let text = between { renamer.recover().map(\.words).joined(separator: " ") }
     if !text.isEmpty { print("        at the start: \(text)") }
     var photos = engine.library()
@@ -426,6 +470,7 @@ func shoot(_ engineFolder: String, _ data: String, _ folder: String, _ what: [St
         case "rename": // rename:JOB[:POINT]
             if parts.count > 2 { stopping(renamer, at: parts[2...].joined(separator: ":")) }
             let map = known(), chosen = photos
+            learn()
             let begin = Date()
             let outcome = between { () -> Renamer.Outcome in
                 let plan = RenamePlan(RenameSource(chosen, known: map), .usual, job: parts[1])
@@ -436,8 +481,9 @@ func shoot(_ engineFolder: String, _ data: String, _ folder: String, _ what: [St
         case "undo":
             if parts.count > 1 { stopping(renamer, at: parts[1...].joined(separator: ":")) }
             guard let last = renamer.last else { print("FAILED  nothing to undo"); exit(1) }
-            let map = known(), begin = Date()
-            let outcome = between { renamer.turn(last.id, to: .old) { map[$0] } }
+            learn()
+            let begin = Date()
+            let outcome = between { renamer.turn(last.id, to: .old) }
             print(String(format: "        %@ (%.0f ms)", outcome.words, -begin.timeIntervalSinceNow * 1000))
             photos = engine.library()
         case "small": // a new picture from each file, under the name it has now
@@ -462,21 +508,19 @@ switch words.dropFirst().first {
 case "names": names()
 case "files": files(words[2])
 case "run":
-    let place = small(words[2]), renamer = Renamer(URL(fileURLWithPath: words[2] + "/lists"))
-    renamer.store = library(words[2])
+    let place = small(words[2]), renamer = renamer(words[2], place)
     stopping(renamer, at: words.count > 4 ? words[4] : nil)
     if words[3] == "new" { print(renamer.rename(rows(place, [("A.CR3", "B.CR3"), ("A.CR3.xmp", "B.CR3.xmp"), ("B.CR3", "A.CR3"), ("C.CR3", "D.CR3"), ("D.CR3", "E.CR3")])).words) }
-    else { print(renamer.turn(renamer.last!.id, to: .old) { _ in nil }.words) }
+    else { print(renamer.turn(renamer.last!.id, to: .old).words) }
     exit(0)
 case "recover":
-    let renamer = Renamer(URL(fileURLWithPath: words[2] + "/lists"))
-    renamer.store = library(words[2])
+    let renamer = renamer(words[2], small(words[2], isNew: false))
     stopping(renamer, at: words.count > 3 ? words[3] : nil)
     print(renamer.recover().map(\.words).joined(separator: " "))
     exit(0)
 case "look": // first names with the names now, and what the library knows
     let place = small(words[2]), became = place.became
-    let known = (try? JSONDecoder().decode([Int32: String].self, from: Data(contentsOf: URL(fileURLWithPath: words[2] + "/names.json")))) ?? [:]
+    let known = names(words[2])
     print(became.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))
     let isSame = known.isEmpty ? became.allSatisfy { $0 == $1 } : known.allSatisfy { id, name in place.ids.contains { Int32($0.value) == id && became[$0.key] == name } }
     print("library \(isSame ? "agrees" : "DIFFERS")")

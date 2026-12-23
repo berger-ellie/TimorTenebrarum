@@ -61,11 +61,16 @@ final class Renamer {
         var waitsFor: String?
     }
 
+    /// What the library knows now: names with their folders, by number. A list
+    /// can be older than the library, and its numbers then mean other photos.
+    var known: [Int32: String] = [:] { didSet { numbers = Dictionary(known.map { ($1, $0) }, uniquingKeysWith: { a, _ in a }) } }
+    private var numbers: [String: Int32] = [:]
     /// Stores names in the library: all of them or none.
     var store: ([(id: Int32, name: String)]) -> Bool = { _ in true }
     /// For tests, which stop here or let something go wrong.
     var reached: (String) -> Void = { _ in }
     var canMove: (String) -> Int32 = { _ in 0 }
+    var isSimpleDisk = false
 
     private let place: URL
     private(set) var records: [Record] = []
@@ -102,14 +107,12 @@ final class Renamer {
     }
 
     /// Back to the old names, or once more to the new ones. Files that somebody
-    /// moved stay where they are, and the others still get their names. `ids`
-    /// tells the library's number for a path, because photos can be imported anew.
-    func turn(_ id: Int, to goal: Goal, ids: (String) -> Int32?) -> Outcome {
-        guard var record = records.first(where: { $0.id == id }), record.running == nil else { return Outcome(failure: "This rename is not known any more.") }
+    /// moved stay where they are, and the others still get their names.
+    func turn(_ id: Int, to goal: Goal) -> Outcome {
+        guard let record = records.first(where: { $0.id == id }), record.running == nil else { return Outcome(failure: "This rename is not known any more.") }
         if let gone = Self.missingFolder(record) {
             return Outcome(record: id, goal: goal, failure: "The folder “\((gone as NSString).lastPathComponent)” can’t be found. Connect its disk and try again.")
         }
-        for k in record.files.indices { record.files[k].photo = ids(record.files[k].folder + "/" + record.files[k].now) ?? record.files[k].photo }
         return run(record, to: goal, partly: true)
     }
 
@@ -144,6 +147,12 @@ final class Renamer {
         while true {
             var record = original, outcome = Outcome(record: original.id, goal: goal), files = record.files
             let places = Self.locate(files)
+            for k in files.indices {
+                let file = files[k], paths = [file.now, file.new, file.old].map { file.folder + "/" + $0 }
+                // the number it had, if that is still this photo, or its number after a new import
+                if let id = file.photo, let path = known[id], paths.contains(path) { continue }
+                files[k].photo = file.isSidecar ? nil : paths.lazy.compactMap { self.numbers[$0] }.first
+            }
             var left = excluded, movers: Set<Int> = []
             for k in files.indices {
                 guard let found = places[k] else { left[k] = "it was moved or deleted"; continue }
@@ -279,8 +288,10 @@ final class Renamer {
         let refused = canMove(from)
         if refused != 0 { return refused }
         let old = folder + "/" + from, new = folder + "/" + to
-        if renamex_np(old, new, UInt32(RENAME_EXCL)) == 0 { return 0 }
-        guard errno == ENOTSUP || errno == EINVAL else { return errno }
+        if !isSimpleDisk {
+            if renamex_np(old, new, UInt32(RENAME_EXCL)) == 0 { return 0 }
+            guard errno == ENOTSUP || errno == EINVAL else { return errno }
+        }
         // some network disks cannot check it themselves, so look first
         if let there = Self.info(new), there.number != Self.info(old)?.number { return EEXIST }
         return Darwin.rename(old, new) == 0 ? 0 : errno

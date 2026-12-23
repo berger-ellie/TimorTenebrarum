@@ -21,6 +21,10 @@ final class RenameModel: ObservableObject, Identifiable {
     @Published private(set) var plan = RenamePlan()
     /// Why the last try did nothing.
     @Published var failure: String?
+    /// The saved pattern is getting its name.
+    @Published var isNaming = false
+    /// Where the blocks are on screen.
+    var frames: [NamePattern.Kind: CGRect] = [:]
     /// The names on screen are those of the pattern on screen.
     @Published private(set) var isCurrent = false
 
@@ -82,7 +86,7 @@ struct RenameView: View {
     @ObservedObject var library: Library
     @ObservedObject var model: RenameModel
     @State private var name = ""
-    @State private var isNaming = false
+    @State private var dragged: (kind: NamePattern.Kind, by: CGSize, target: NamePattern.Kind?)?
     @State private var showsLeftOut = false
     @State private var start = ""
     @FocusState private var focus: Focus?
@@ -97,7 +101,7 @@ struct RenameView: View {
                 Spacer()
                 patterns
             }
-            if isNaming { naming }
+            if model.isNaming { naming }
             VStack(alignment: .leading, spacing: 8) {
                 Text("New name. Click a block to take it out.").foregroundStyle(Color.secondaryText)
                 row
@@ -133,28 +137,44 @@ struct RenameView: View {
                 text(k)
                 if k < model.pattern.blocks.count {
                     let kind = model.pattern.blocks[k].kind
-                    Button { model.pattern.remove(kind) } label: {
-                        HStack(spacing: 7) {
-                            Text(kind.title).fontWeight(.medium)
-                            Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Color.secondaryText)
-                        }
-                    }
-                    .buttonStyle(SmallButton()).help("Take it out. Drag it to another block to change the order.")
-                    .accessibilityLabel("Take out \(kind.title)")
-                    .draggable(kind.rawValue)
-                    .dropDestination(for: String.self) { dropped, _ in
-                        guard let moved = dropped.first.flatMap(NamePattern.Kind.init(rawValue:)), moved != kind,
-                              let at = model.pattern.blocks.firstIndex(where: { $0.kind == kind }) else { return false }
-                        model.pattern.move(moved, to: at)
-                        return true
-                    }
+                    block(kind)
                 }
             }
         }
+        .coordinateSpace(.named("row"))
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(9)
         .background(RoundedRectangle(cornerRadius: 7).fill(Color.window))
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.border))
+    }
+
+    /// Not a button, because a button cannot be dragged.
+    private func block(_ kind: NamePattern.Kind) -> some View {
+        let isDragged = dragged?.kind == kind, isTarget = !isDragged && dragged?.target == kind
+        return HStack(spacing: 7) {
+            Text(kind.title).fontWeight(.medium)
+            Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Color.secondaryText)
+        }
+        .padding(.horizontal, 10).frame(height: 26)
+        .background(RoundedRectangle(cornerRadius: 5).fill(Color.raised))
+        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(isTarget ? Color.primaryText : Color(nsColor: Look.color(0x4c4c4c)), lineWidth: isTarget ? 2 : 1))
+        .contentShape(Rectangle())
+        .offset(isDragged ? dragged!.by : .zero)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("row")) } action: { model.frames[kind] = $0 }
+        .zIndex(isDragged ? 1 : 0)
+        .onTapGesture { model.pattern.remove(kind) }
+        .gesture(DragGesture(minimumDistance: 5, coordinateSpace: .named("row"))
+            .onChanged { drag in
+                let others = model.pattern.blocks.map(\.kind).filter { model.frames[$0]?.insetBy(dx: -8, dy: -4).contains(drag.location) ?? false }
+                dragged = (kind, drag.translation, others.first)
+            }
+            .onEnded { _ in
+                if let target = dragged?.target, let at = model.pattern.blocks.firstIndex(where: { $0.kind == target }) { model.pattern.move(kind, to: at) }
+                dragged = nil
+            })
+        .help("Click to take it out. Drag it to another block to change the order.")
+        .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton).accessibilityLabel("Take out \(kind.title)")
+        .accessibilityAction { model.pattern.remove(kind) }
     }
 
     private func text(_ k: Int) -> some View {
@@ -240,7 +260,7 @@ struct RenameView: View {
             }
             Button("Date, job name and number") { model.pattern = .usual; start = "1" }
             Divider()
-            Button("Save this name pattern…") { isNaming = true; name = current ?? ""; focus = .name }.disabled(model.pattern.blocks.isEmpty)
+            Button("Save this name pattern…") { model.isNaming = true; name = current ?? ""; focus = .name }.disabled(model.pattern.blocks.isEmpty)
             if !known.isEmpty {
                 Menu("Delete a name pattern") { ForEach(known, id: \.self) { name in Button(name) { library.setPattern(name, nil) } } }
             }
@@ -254,14 +274,14 @@ struct RenameView: View {
             let name = name.trimmingCharacters(in: .whitespaces)
             guard !name.isEmpty else { return }
             library.setPattern(name, model.pattern)
-            isNaming = false
+            model.isNaming = false
         }
         return HStack(spacing: 6) {
             Text("Name for this pattern").foregroundStyle(Color.secondaryText).padding(.trailing, 4)
-            Entry(words: "Name", text: $name, width: 240, commit: save, cancel: { isNaming = false }).focused($focus, equals: .name)
+            Entry(words: "Name", text: $name, width: 240, commit: save, cancel: { model.isNaming = false }).focused($focus, equals: .name)
                 .onAppear { focus = .name }
             Button(isKnown ? "Replace" : "Save", action: save).buttonStyle(SmallButton()).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
-            Button("Not now") { isNaming = false }.buttonStyle(SmallButton())
+            Button("Not now") { model.isNaming = false }.buttonStyle(SmallButton())
             if isKnown { Text("There is one with this name already.").foregroundStyle(Color.secondaryText) }
         }
     }

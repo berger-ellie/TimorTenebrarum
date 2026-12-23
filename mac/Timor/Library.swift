@@ -141,6 +141,7 @@ final class Library: ObservableObject {
     private func open(_ data: URL) {
         let renamer = Renamer(data.appendingPathComponent("renames"))
         renamer.store = { [engine] in engine.setNames($0) }
+        renamer.known = Dictionary(uniqueKeysWithValues: engine.library().map { ($0.id, $0.path) })
         engine.between { [weak self] in
             let outcomes = renamer.recover()
             DispatchQueue.main.async {
@@ -526,7 +527,7 @@ final class Library: ObservableObject {
     var canRedo: Bool { !steps.redo.isEmpty && !isRenaming }
 
     func undo() {
-        guard canUndo, let step = steps.undo.popLast() else { return }
+        guard canUndo, isFree(for: steps.undo.last), let step = steps.undo.popLast() else { return }
         steps.redo.append(step)
         switch step {
         case .marks: returnTo(engine.undo())
@@ -535,12 +536,19 @@ final class Library: ObservableObject {
     }
 
     func redo() {
-        guard canRedo, let step = steps.redo.popLast() else { return }
+        guard canRedo, isFree(for: steps.redo.last), let step = steps.redo.popLast() else { return }
         steps.undo.append(step)
         switch step {
         case .marks: returnTo(engine.redo())
         case .rename(let id): turn(id, to: .new, isStep: true)
         }
+    }
+
+    /// An import still has the old names on its list.
+    private func isFree(for step: Step?) -> Bool {
+        guard case .rename = step, importing?.finished == false else { return true }
+        renamed = ("Names can be changed back when the import is finished.", false)
+        return false
     }
 
     func closeNotice() {
@@ -577,6 +585,7 @@ final class Library: ObservableObject {
         guard let renamer, !isRenaming, model.plan.canRename else { return }
         isRenaming = true
         patterns.use(model.pattern, job: model.job)
+        renamer.known = Dictionary(uniqueKeysWithValues: self.photos.map { ($0.id, $0.path) })
         let shown = model.plan.rows, photos = model.photos, known = model.known, pattern = model.pattern, job = model.job
         engine.between { [weak self] in
             let source = RenameSource(photos, known: known), plan = RenamePlan(source, pattern, job: job)
@@ -607,7 +616,7 @@ final class Library: ObservableObject {
 
     /// The last one, also from before a restart. Marks made since then stay.
     func undoRename() {
-        guard !isRenaming, let last = lastRename else { return }
+        guard !isRenaming, let last = lastRename, isFree(for: .rename(last.id)) else { return }
         func isLast(_ step: Step) -> Bool { if case .rename(last.id) = step { true } else { false } }
         if steps.undo.last.map(isLast) ?? false { return undo() }
         steps.undo.removeAll(where: isLast)
@@ -618,10 +627,9 @@ final class Library: ObservableObject {
         guard let renamer else { return }
         isRenaming = true
         closeNotice()
-        let record = renamer.records.first { $0.id == id }
-        let known = ids(in: Set(record?.files.map(\.folder) ?? []))
+        renamer.known = Dictionary(uniqueKeysWithValues: photos.map { ($0.id, $0.path) })
         engine.between { [weak self] in
-            let outcome = renamer.turn(id, to: goal) { known[$0] }
+            let outcome = renamer.turn(id, to: goal)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isRenaming = false
@@ -733,6 +741,7 @@ final class Library: ObservableObject {
     }
 
     func importFolder(_ path: String) {
+        guard isReady, !isRenaming, renaming == nil else { return }
         if importing?.finished ?? true {
             importing = ImportNews(folder: path)
             troubles = []

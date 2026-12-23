@@ -133,6 +133,7 @@ struct Sidebar: View {
                 ("ISO", p.iso > 0 ? "\(Int(p.iso))" : ""),
                 ("Focal length", p.focalLength > 0 ? "\(Filter.Field.short(p.focalLength)) mm" : ""),
                 ("Size", p.width > 0 ? "\(turned ? p.height : p.width) × \(turned ? p.width : p.height) pixels" : ""),
+                ("Original name", p.original == p.name ? "" : p.original),
                 ("Folder", p.folder),
                 ("Edited", p.edited ? "Yes" : ""), ("Exported", p.exported ? "Yes" : "")].filter { !$0.1.isEmpty }
     }

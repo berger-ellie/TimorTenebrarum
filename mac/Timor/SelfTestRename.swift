@@ -77,6 +77,32 @@ extension SelfTest {
         _ = await ready(); await pictureIfAsked("rename-all-blocks")
         check("all eight blocks fit: \(model.plan.rows[0].new)", model.pattern.blocks.count == 8 && model.canRename)
 
+        // blocks: click and drag
+        if let sheet = window.attachedSheet, let view = sheet.contentView {
+            // where a block is in the window; the row begins at the same place for all
+            func at(_ kind: NamePattern.Kind) -> NSPoint? {
+                guard let frame = model.frames[kind] else { return nil }
+                return view.convert(NSPoint(x: 20 + 9 + frame.midX - model.frames.values.map(\.minX).min()! + 21, y: view.isFlipped ? 98 + frame.midY : view.bounds.height - 98 - frame.midY), to: nil)
+            }
+            func mouse(_ type: NSEvent.EventType, _ point: NSPoint) async {
+                NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber,
+                                   context: nil, eventNumber: 1, clickCount: 1, pressure: 1).map { NSApp.postEvent($0, atStart: false) }
+                await pause(0.03)
+            }
+            model.pattern = .usual; await pause(0.2)
+            if let from = at(.sequence), let to = at(.date) {
+                await mouse(.leftMouseDown, from)
+                for k in 1...8 { let t = Double(k) / 8; await mouse(.leftMouseDragged, NSPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)) }
+                await pictureIfAsked("rename-drag")
+                await mouse(.leftMouseUp, to); await pause(0.2)
+                check("a block can be dragged to another place: \(model.pattern.blocks.map(\.kind.title))", model.pattern.blocks.map(\.kind) == [.sequence, .date, .job])
+            }
+            if let place = at(.date) {
+                await mouse(.leftMouseDown, place); await mouse(.leftMouseUp, place); await pause(0.2)
+                check("a click takes a block out", model.pattern.blocks.map(\.kind) == [.sequence, .job])
+            }
+        }
+
         // clashes
         model.pattern = NamePattern([.init(.job)], []); model.job = "Harbor"; _ = await ready()
         check("one name for all is a clash, and Rename is off", model.plan.problems >= 6 && !model.canRename)
@@ -86,8 +112,10 @@ extension SelfTest {
 
         // saved patterns
         let own = NamePattern([.init(.job), .init(.original, .number), .init(.stars, .spoken)], ["", "-", " (", ")"])
-        model.pattern = own; library.setPattern("Mine", own); _ = await ready()
+        model.pattern = own; _ = await ready()
+        model.isNaming = true; await pause(0.3); await type("Mine")
         await pictureIfAsked("rename-own")
+        press("\r"); await pause(0.2)
         check("a pattern can be saved", library.patterns["Mine"] == own && library.patterns.name(of: own) == "Mine")
         library.setPattern("Mine", nil)
         check("and deleted", library.patterns.names.isEmpty)
@@ -142,7 +170,7 @@ extension SelfTest {
         await settle()
         let marks = marksByNumber(), rejected = library.counts.all - library.photos.filter { !$0.marks.rejected && !$0.marks.removed }.count
         check("every photo has stars and a tag, and \(rejected) are rejected", marks.values.allSatisfy { $0.stars > 0 && $0.tags.count == 1 } && rejected == 40)
-        library.filter.stars = 3; library.filter.text = "harbor"; await pause(0.3)
+        library.filter.stars = 3; library.filter.text = "harbor"; library.filter.place = .tags; await pause(0.3)
         let some = library.counts.shown
         check("a filter for three stars and a tag shows \(some)", some > 0 && some < count && library.shown.allSatisfy { library.photos[$0].marks.stars >= 3 && library.photos[$0].marks.tags == ["harbor"] })
         library.saveAlbum("Harbor, 3 stars")
@@ -150,6 +178,10 @@ extension SelfTest {
 
         say("- renaming all of them")
         library.select(library.photo(at: 0).id)
+        library.startRenaming(); await pause(1)
+        frames = []; lastTime = 0; recording = true
+        library.closeRenaming(); await pause(1); recording = false
+        smoothness("closing the Rename window without renaming, which is macOS's own animation")
         let opened = CACurrentMediaTime()
         press("r", .command)
         _ = await wait(10) { library.renaming != nil }
@@ -166,6 +198,7 @@ extension SelfTest {
         }
         say("from a letter to all new names: \(spread(typed))")
         await pictureIfAsked("stage-rename")
+        await pause(0.2) // the button is on once it is drawn
         frames = []; lastTime = 0; recording = true
         guard let renamed = await done({ press("\r", .command) }) else { return check("the rename", false) }
         await pause(0.5); recording = false
@@ -180,7 +213,10 @@ extension SelfTest {
         await prepare(); _ = await wait(10) { filled }
         await pictureIfAsked("stage-renamed")
         await scrolling()
+        await pause(0.5); frames = []; lastTime = 0; recording = true
         guard let undone = await done({ press("z", .command) }) else { return check("undo", false) }
+        await pause(0.5); recording = false
+        smoothness("window during the undo")
         check("Cmd+Z: \(undone.outcome.words) It took \(text(undone.milliseconds)) ms", files().names == before.names && files().states == before.states && marksByNumber() == marks)
         guard let again = await done({ press("Z", [.command, .shift]) }) else { return check("redo", false) }
         check("renamed once more, for the undo after a restart: \(again.outcome.words)", files().names == after.names)
