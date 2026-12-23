@@ -783,6 +783,10 @@ tt_engine *tt_start(const tt_config *config, const tt_callbacks *callbacks, void
   _add(a, "write_sidecar_files=never"); // nothing is written next to the photos
   _add(a, "--conf");
   _add(a, "ignore_sidecar_files=TRUE"); // or read there: needs our patch 0002
+  _add(a, "--conf");
+  // cameras' own pictures are fine if they are large enough, but at full size
+  // only the engine will do; darktable would take a small one even then
+  _add(a, "plugins/lighttable/thumbnail_raw_min_level=8K");
   if(config->cpu_only)
     _add(a, "--disable-opencl");
   else

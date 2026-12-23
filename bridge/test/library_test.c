@@ -34,7 +34,7 @@ static char trouble[1024];
 /* what the callbacks saw */
 static int32_t added[MAX];
 static char names[MAX][256];
-static int added_count, steps, finished, mark_first, stop_after, unsaved, pictures, full_pictures, warnings;
+static int added_count, steps, finished, mark_first, stop_after, unsaved, pictures, full_pictures, full_width, warnings;
 static tt_import_step last;
 static char problems[4096];
 static int may_have_marks;
@@ -112,6 +112,7 @@ static void on_thumbnail(void *c, const tt_thumbnail *t)
   if(t->full)
   {
     full_pictures += t->pixels != NULL;
+    full_width = t->width > t->height ? t->width : t->height;
     printf("    photo %d at full size: %d x %d\n", t->id, t->width, t->height);
   }
   else
@@ -463,6 +464,7 @@ static void previews(const char *folder)
 {
   int32_t n, asked = 0;
   tt_item *items = library(&n);
+  int *w_of = calloc(n, sizeof(int)); // how large the camera's pictures are
   for(int k = 0; k < n; k++)
   {
     void *data[2] = { NULL, NULL };
@@ -475,6 +477,7 @@ static void previews(const char *folder)
            length[0] / 1000, w[1], h[1], length[1] / 1000);
     free(data[0]);
     free(data[1]);
+    w_of[k] = w[1] > h[1] ? w[1] : h[1];
     tt_render_thumbnail(engine, items[k].marks.id, 320);
     asked++;
   }
@@ -484,6 +487,16 @@ static void previews(const char *folder)
   tt_render_full(engine, two, 2);
   tt_wait(engine);
   CHECK(full_pictures == 2, "%d", full_pictures);
+  // also if the camera's own picture is smaller than the photo
+  for(int k = 0; k < n; k++)
+  {
+    const int whole = items[k].width > items[k].height ? items[k].width : items[k].height;
+    if(w_of[k] >= whole * 9 / 10 || full_pictures >= 5) continue;
+    tt_render_full(engine, &items[k].marks.id, 1);
+    tt_wait(engine);
+    CHECK(full_width > whole * 9 / 10, "%s: %d of %d", name_of(items[k].path), full_width, whole);
+  }
+  free(w_of);
   void *data;
   size_t length;
   int32_t w, h;
