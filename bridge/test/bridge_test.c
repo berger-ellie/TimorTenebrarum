@@ -98,6 +98,16 @@ static void *watch_memory(void *unused)
   }
 }
 
+static tt_photo photo;
+
+/* this program always shows a photo as bright as the screen can */
+static void bright(tt_engine *e)
+{
+  photo.start.values[TT_HDR] = 1;
+  tt_set_adjust(e, photo.id, &photo.start);
+  tt_wait(e);
+}
+
 static void on_started(void *c, const char *error)
 {
   if(error) failed = 1;
@@ -107,7 +117,7 @@ static void on_started(void *c, const char *error)
 static void on_opened(void *c, const tt_photo *p, const char *error)
 {
   if(error) { failed = 1; printf("opened: %s\n", error); }
-  else printf("opened %s %dx%d\n", p->camera, p->width, p->height);
+  else { photo = *p; printf("opened %s %dx%d\n", p->camera, p->width, p->height); }
 }
 
 static void on_frame(void *c, tt_frame *f)
@@ -238,6 +248,7 @@ int main(int argc, char **argv)
       tt_open(e, ARG(1));
       tt_wait(e);
       if(!failed) printf("open to first full picture: %.0f ms\n", full_at - t);
+      bright(e);
       k += 2;
     }
     else if(!strcmp(c, "view"))

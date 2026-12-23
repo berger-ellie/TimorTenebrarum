@@ -89,6 +89,18 @@ static sqlite3 *_db(void)
   return dt_database_get(darktable.db);
 }
 
+static pthread_mutex_t database = PTHREAD_MUTEX_INITIALIZER;
+
+void library_lock_database(void)
+{
+  pthread_mutex_lock(&database);
+}
+
+void library_unlock_database(void)
+{
+  pthread_mutex_unlock(&database);
+}
+
 static sqlite3_stmt *_query(const char *sql, const int id)
 {
   sqlite3_stmt *stmt = NULL;
@@ -852,6 +864,7 @@ bool tt_set_names(tt_engine *e, const tt_name *names, const int32_t count)
   }
   if(good)
   {
+    library_lock_database();
     dt_database_start_transaction(darktable.db);
     for(int k = 0; k < count; k++)
       if(old[k])
@@ -860,6 +873,7 @@ bool tt_set_names(tt_engine *e, const tt_name *names, const int32_t count)
         _set_name(names[k].id, names[k].name);
       }
     dt_database_release_transaction(darktable.db);
+    library_unlock_database();
     // none of darktable's functions tells whether it worked
     for(int k = 0; k < count; k++)
     {

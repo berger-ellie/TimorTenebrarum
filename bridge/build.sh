@@ -16,15 +16,16 @@ compile() { # NAME LIKE: compile src/NAME as darktable compiles its LIKE
   ( cd $ENGINE_BUILD && "${flags[@]}" -I$source_dir -I$here/include -o $out/${1:r}.o -c $here/src/$1 )
 }
 compile timor_bridge.c mcp/dt_bridge.c
+compile adjust.c mcp/dt_bridge.c
 compile library.c mcp/dt_bridge.c
 compile complete.c mcp/dt_bridge.c
 compile previews.cc common/exif.cc
 rpaths=(-Wl,-rpath,$ENGINE_PREFIX/lib/darktable -Wl,-rpath,$DEPS_PREFIX/lib)
 xcrun clang++ -arch arm64 -dynamiclib -install_name @rpath/libtimorbridge.dylib \
-  $out/timor_bridge.o $out/library.o $out/complete.o $out/previews.o \
+  $out/timor_bridge.o $out/adjust.o $out/library.o $out/complete.o $out/previews.o \
   -o $out/libtimorbridge.dylib $ENGINE_PREFIX/lib/darktable/libdarktable.dylib \
   -L$DEPS_PREFIX/lib -lglib-2.0 -lgobject-2.0 -lomp -lintl -lcairo -lsqlite3 -lexiv2 $rpaths
-for test in bridge_test library_test; do
+for test in bridge_test library_test adjust_test; do
   xcrun clang -arch arm64 -O2 -Wall -Iinclude test/$test.c -o $out/$test -L$out -ltimorbridge -Wl,-rpath,$out
 done
 echo "built $out/libtimorbridge.dylib and its test programs"

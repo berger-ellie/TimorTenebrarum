@@ -100,6 +100,35 @@ extension Photo.Marks {
     }
 }
 
+/// What the user has set for a photo, one number for each control.
+struct Adjust: Equatable {
+    var raw = tt_adjust()
+
+    subscript(_ control: tt_control) -> Float {
+        get { withUnsafeBytes(of: raw) { $0.load(fromByteOffset: Int(control.rawValue) * 4, as: Float.self) } }
+        set { withUnsafeMutableBytes(of: &raw) { $0.storeBytes(of: newValue, toByteOffset: Int(control.rawValue) * 4, as: Float.self) } }
+    }
+
+    static func == (a: Adjust, b: Adjust) -> Bool { (0..<TT_CONTROLS.rawValue).allSatisfy { a[tt_control($0)] == b[tt_control($0)] } }
+
+    static func range(_ control: tt_control) -> ClosedRange<Float> {
+        var low: Float = 0, high: Float = 0
+        _ = tt_control_name(control, &low, &high)
+        return low...high
+    }
+}
+
+/// The photo that is open for editing.
+struct OpenPhoto {
+    let id: Int32
+    /// Of the finished photo, before any crop.
+    let width: Int, height: Int
+    let camera: String
+    let isRaw: Bool, isMonochrome: Bool
+    /// As it was stored, and without any changes.
+    let adjust: Adjust, start: Adjust
+}
+
 /// What came in since the last report of an import.
 struct ImportNews {
     var folder = ""
@@ -119,7 +148,7 @@ final class Engine {
     }
 
     var onStarted: (String?) -> Void = { _ in }
-    var onOpened: (_ camera: String?, _ error: String?) -> Void = { _, _ in }
+    var onOpened: (OpenPhoto?, _ error: String?) -> Void = { _, _ in }
     var onFrame: (Frame) -> Void = { _ in }
     var onSaved: (_ path: String, _ error: String?) -> Void = { _, _ in }
     var onImport: (ImportNews) -> Void = { _ in }
@@ -127,6 +156,10 @@ final class Engine {
     /// What renderFull() asked for.
     var onFull: (_ photo: Int32, IOSurfaceRef?) -> Void = { _, _ in }
     var onUnsaved: (_ photo: Int32) -> Void = { _ in }
+    /// The adjustments are in the library, or an error says why not.
+    var onAdjusted: (_ photo: Int32, _ isEdited: Bool, _ error: String?) -> Void = { _, _, _ in }
+    /// What findWhite() asked for; nil if the place or the photo has no answer.
+    var onWhite: (_ photo: Int32, (temperature: Float, tint: Float)?) -> Void = { _, _ in }
 
     private var handle: OpaquePointer?
     private let lock = NSLock()
@@ -143,9 +176,20 @@ final class Engine {
             Engine.main(context) { $0.onStarted(error) }
         }
         callbacks.opened = { context, photo, error in
-            let camera = photo.map { String(cString: $0.pointee.camera) }
+            let photo = photo.map { p in
+                OpenPhoto(id: p.pointee.id, width: Int(p.pointee.width), height: Int(p.pointee.height),
+                          camera: String(cString: p.pointee.camera), isRaw: p.pointee.raw, isMonochrome: p.pointee.monochrome,
+                          adjust: Adjust(raw: p.pointee.adjust), start: Adjust(raw: p.pointee.start))
+            }
             let error = error.map { String(cString: $0) }
-            Engine.main(context) { $0.onOpened(camera, error) }
+            Engine.main(context) { $0.onOpened(photo, error) }
+        }
+        callbacks.adjusted = { context, id, isEdited, error in
+            let error = error.map { String(cString: $0) }
+            Engine.main(context) { $0.onAdjusted(id, isEdited, error) }
+        }
+        callbacks.white = { context, id, isFound, temperature, tint in
+            Engine.main(context) { $0.onWhite(id, isFound ? (temperature, tint) : nil) }
         }
         callbacks.frame = { context, raw in
             guard let raw else { return }
@@ -204,6 +248,19 @@ final class Engine {
     }
 
     func open(_ path: String) { handle.map { tt_open($0, path) } }
+    func open(_ photo: Int32) { handle.map { tt_open_photo($0, photo) } }
+    /// Without this the engine has the photo's file open.
+    func close() { handle.map { tt_close($0) } }
+    /// Nothing happens if another photo is open by now.
+    @discardableResult
+    func set(_ adjust: Adjust, of photo: Int32) -> UInt64 {
+        var raw = adjust.raw
+        return handle.map { tt_set_adjust($0, photo, &raw) } ?? 0
+    }
+    func focus(_ control: tt_control) { handle.map { tt_focus_control($0, control) } }
+    func showOriginal(_ original: Bool) { handle.map { tt_show_original($0, original) } }
+    /// The light in which this place would be gray, from 0 to 1, or the whole photo.
+    func findWhite(at place: CGPoint?) { handle.map { tt_find_white($0, Float(place?.x ?? -1), Float(place?.y ?? -1)) } }
     func export(to path: String) { handle.map { tt_export($0, path) } }
     func saveSettings(to path: String) { handle.map { tt_save_settings($0, path) } }
     func focus(_ module: String) { handle.map { tt_focus($0, module) } }
@@ -212,8 +269,11 @@ final class Engine {
     func dragEnded() { handle.map { tt_drag_ended($0) } }
 
     /// Show the whole photo in this many screen pixels.
-    func fit(width: Int, height: Int) {
-        var view = tt_view(width: Int32(width), height: Int32(height), zoom: 0, center_x: 0.5, center_y: 0.5)
+    func fit(width: Int, height: Int) { show(width: width, height: height, zoom: 0, center: CGPoint(x: 0.5, y: 0.5)) }
+
+    /// zoom is screen pixels for one pixel of the photo, or 0 for the whole photo.
+    func show(width: Int, height: Int, zoom: Float, center: CGPoint) {
+        var view = tt_view(width: Int32(width), height: Int32(height), zoom: zoom, center_x: Float(center.x), center_y: Float(center.y))
         handle.map { tt_set_view($0, &view) }
     }
 
