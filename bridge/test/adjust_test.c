@@ -16,6 +16,7 @@
  *   gray       black and white
  *   auto       the automatic white balance next to the camera's for the photos that follow
  *   place PHOTO    where a zoomed picture lies in the photo
+ *   thumbnails PHOTO    thumbnails follow the adjustments
  *   scopes SEED PHOTO   the scopes against darktable's own, with many adjustments
  *   speed      how long each slider takes on the photos that follow
  *   export SEED PHOTO   ours.tif and ours.xmp in WORK_DIR, with many adjustments
@@ -610,6 +611,38 @@ static void place(const char *path)
   tt_wait(e);
 }
 
+/* ------------------------------------------------------------- thumbnails */
+
+static double thumbnail_mean;
+static int32_t thumbnail_of;
+
+static void on_thumbnail(void *c, const tt_thumbnail *t)
+{
+  double sum = 0;
+  const uint8_t *p = t->pixels;
+  for(int k = 0; p && k < t->width * t->height; k++) sum += p[4 * k + 1];
+  thumbnail_of = t->id;
+  thumbnail_mean = p ? sum / (t->width * t->height) : -1;
+}
+
+/* they show the photo as it is now, and do not take the raw data from the open photo */
+static void thumbnails(const char *path)
+{
+  double means[4];
+  if(!open_photo(path)) { failures++; return; }
+  for(int k = 0; k < 4; k++)
+  {
+    tt_adjust a = photo.start;
+    a.values[TT_EXPOSURE] = k == 1 ? 1.5f : k == 2 ? -1.5f : 0;
+    set(&a);
+    tt_render_thumbnail(e, photo.id, 440);
+    tt_wait(e);
+    means[k] = thumbnail_of == photo.id ? thumbnail_mean : -1;
+  }
+  CHECK(means[1] > means[0] + 10 && means[2] < means[0] - 10 && fabs(means[3] - means[0]) < 0.5,
+        "thumbnails follow: %.1f, brighter %.1f, darker %.1f, back %.1f", means[0], means[1], means[2], means[3]);
+}
+
 /* ----------------------------------------------------------------- scopes */
 
 typedef struct scopes_copy
@@ -930,7 +963,8 @@ int main(int argc, char **argv)
   const tt_config settings = { .engine_dir = argv[1], .config_dir = config, .cache_dir = cache, .options = options,
                                .library = library ? library : ":memory:" };
   const tt_callbacks callbacks = { .started = on_started, .opened = on_opened, .frame = on_frame,
-                                   .saved = on_saved, .adjusted = on_adjusted, .white = on_white, .scopes = on_scopes };
+                                   .saved = on_saved, .adjusted = on_adjusted, .white = on_white, .scopes = on_scopes,
+                                   .thumbnail = on_thumbnail };
   e = tt_start(&settings, &callbacks, NULL);
   if(!e) return 2;
   tt_set_headroom(e, 1000);
@@ -943,6 +977,7 @@ int main(int argc, char **argv)
     else if(photos) a_photo(argv[k]);
     else if(!strcmp(argv[k], "export") && k + 2 < argc) { export(argv[k + 2], atoi(argv[k + 1])); k += 2; }
     else if(speeds) speed(argv[k]);
+    else if(!strcmp(argv[k], "thumbnails") && k + 1 < argc) thumbnails(argv[++k]);
     else if(!strcmp(argv[k], "scopes") && k + 2 < argc) { tt_set_headroom(e, 1); all_scopes(argv[k + 2], atoi(argv[k + 1])); k += 2; }
     else if(!strcmp(argv[k], "place") && k + 1 < argc) place(argv[++k]);
     else if(!strcmp(argv[k], "speed")) { speeds = true; tt_set_view(e, &(tt_view){ 2400, 1600, 0, 0.5, 0.5 }); tt_set_headroom(e, 1); }

@@ -139,18 +139,16 @@ void tt_frame_release(tt_frame *frame)
 }
 
 /* darktable's float picture as half floats, clipped to what may be shown */
-static tt_frame *_frame_new(_pool_t *pool, dt_frame_t *source, const float headroom)
+static tt_frame *_frame_new(_pool_t *pool, const float *in, const size_t width, const size_t height,
+                            const float headroom)
 {
-  if(!source || dt_frame_format(source) != DT_FRAME_FLOAT) return NULL;
-  const dt_frame_geometry_t *g = dt_frame_geometry(source);
-  const size_t width = g->width, height = g->height, page = sysconf(_SC_PAGESIZE);
+  const size_t page = sysconf(_SC_PAGESIZE);
   // Metal reads rows that start on multiples of 256 bytes on every GPU
   const size_t stride = (width * 4 * sizeof(__fp16) + 255) / 256 * 256;
   const size_t length = (stride * height + page - 1) / page * page;
   uint8_t *out = _pool_take(pool, length);
   if(!out) return NULL;
 
-  const float *in = dt_frame_pixels(source);
   const float32x4_t low = vdupq_n_f32(0.0f), high = vdupq_n_f32(headroom);
   DT_OMP_FOR()
   for(size_t y = 0; y < height; y++)
@@ -212,7 +210,7 @@ struct tt_engine
   GPtrArray *arguments; // darktable keeps pointers into them
   double budget_ms;
   pthread_t thread;
-  _pool_t *pool;
+  _pool_t *pool, *overviews;
   library_t *library;
 
   pthread_mutex_t lock; // for everything down to the next comment
@@ -353,6 +351,7 @@ static void _write_history(tt_engine *e)
   gboolean edited = FALSE;
   const char *problem = adjust_store(e->adjust, &values, &edited);
   e->unwritten = problem != NULL;
+  dt_mipmap_cache_remove(e->imgid); // thumbnails that show it as it was
   if(e->callbacks.adjusted) e->callbacks.adjusted(e->context, e->imgid, edited, problem);
 }
 
@@ -386,6 +385,7 @@ static void _close_photo(tt_engine *e)
   g_free(e->plain);
   e->plain = NULL;
   e->unwritten = e->has_original = FALSE;
+  library_set_open(e->library, NO_IMGID);
   dt_mipmap_cache_evict_at_size(id, DT_MIPMAP_FULL);
 }
 
@@ -395,12 +395,18 @@ static const char *_load_photo(tt_engine *e, const char *path, dt_imgid_t imgid)
   if(path) imgid = library_add(e->library, path, 0, NULL, &problem);
   if(problem) return problem;
 
+  library_rest(e->library);
+  library_set_open(e->library, imgid);
   // load the raw data first: a develop without it cannot be used
   dt_mipmap_buffer_t raw;
   dt_mipmap_cache_get(&raw, imgid, DT_MIPMAP_FULL, DT_MIPMAP_BLOCKING, 'r');
   dt_mipmap_cache_release(&raw);
   library_store_again(e->library, imgid);
-  if(!library_loaded(imgid)) return "the picture data could not be read";
+  if(!library_loaded(imgid))
+  {
+    library_set_open(e->library, NO_IMGID);
+    return "the picture data could not be read";
+  }
 
   dt_develop_t *dev = g_malloc0(sizeof(dt_develop_t));
   dt_dev_init(dev, TRUE);
@@ -524,15 +530,18 @@ static tt_frame *_render(tt_engine *e, const tt_view *view, const char *focus,
   if(port->pipe->status != DT_DEV_PIXELPIPE_VALID) return NULL;
 
   dt_frame_t *picture = dt_dev_pixelpipe_frame(port->pipe);
-  tt_frame *frame = _frame_new(e->pool, picture, e->shown_headroom);
+  const gboolean good = picture && dt_frame_format(picture) == DT_FRAME_FLOAT;
+  const dt_frame_geometry_t *g = good ? dt_frame_geometry(picture) : NULL;
+  tt_frame *frame = good ? _frame_new(e->pool, dt_frame_pixels(picture), g->width, g->height, e->shown_headroom) : NULL;
   if(frame)
   {
-    const dt_frame_geometry_t *g = dt_frame_geometry(picture);
     // as dt_dev_process_image_job() places it. the picture's own zoom_pos cannot be
     // turned back: turned photos round it by the scale of the picture before
     const float x = view->zoom > 0.0f ? view->center_x : 0.5f, y = view->zoom > 0.0f ? view->center_y : 0.5f;
     frame->photo = e->imgid;
     frame->original = e->has_original;
+    frame->full_width = port->pipe->processed_width;
+    frame->full_height = port->pipe->processed_height;
     frame->whole_width = (int)(g->scale * port->pipe->processed_width);
     frame->whole_height = (int)(g->scale * port->pipe->processed_height);
     frame->left = CLAMP((int)(frame->whole_width * x - frame->width / 2), 0, MAX(0, (int)frame->whole_width - frame->width));
@@ -756,7 +765,20 @@ static void _scopes_picture(struct dt_lib_module_t *module, const float *const p
                             const dt_iop_order_iccprofile_info_t *const from,
                             const dt_iop_order_iccprofile_info_t *const to)
 {
-  scopes_show_pixels(the_engine->scopes, pixels, width, height, from->type, &the_engine->scopes_about);
+  tt_engine *e = the_engine;
+  scopes_show_pixels(e->scopes, pixels, width, height, from->type, &e->scopes_about);
+  // the same picture tells the window what is next to the part it shows
+  tt_frame *frame = e->zoomed && e->callbacks.frame ? _frame_new(e->overviews, pixels, width, height, e->shown_headroom) : NULL;
+  if(!frame) return;
+  frame->photo = e->scopes_about.photo;
+  frame->change = e->scopes_about.change;
+  frame->original = e->scopes_about.original;
+  frame->overview = TRUE;
+  frame->full_width = e->dev->full.pipe->processed_width;
+  frame->full_height = e->dev->full.pipe->processed_height;
+  frame->whole_width = width;
+  frame->whole_height = height;
+  e->callbacks.frame(e->context, frame);
 }
 
 /* Render the photo as darktable does for its scopes: the whole, about 1440 x 900.
@@ -922,6 +944,7 @@ tt_engine *tt_start(const tt_config *config, const tt_callbacks *callbacks, void
   e->headroom = 1.0f;
   e->imgid = NO_IMGID;
   e->pool = _pool_new();
+  e->overviews = _pool_new();
   e->library = library_new(&e->callbacks, context);
   e->changes = g_array_new(FALSE, FALSE, sizeof(_change_t));
   e->files = g_queue_new();
@@ -980,6 +1003,7 @@ void tt_stop(tt_engine *e)
   pthread_cond_destroy(&e->wake);
   pthread_cond_destroy(&e->idle);
   _pool_unref(e->pool);
+  _pool_unref(e->overviews);
   g_free(e);
 }
 
@@ -1054,6 +1078,7 @@ uint64_t tt_set_adjust(tt_engine *e, const int32_t photo, const tt_adjust *adjus
       number = ++e->change;
       g_strlcpy(e->focus, adjust_module(e->adjust, adjust, c), sizeof(e->focus));
       e->dragged |= e->dragging;
+      library_rest(e->library);
       if(e->extra) _interrupt(e);
       pthread_cond_signal(&e->wake);
     }

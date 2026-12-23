@@ -31,6 +31,12 @@ const char *library_begin(library_t *library);
 void library_end(library_t *library);
 void library_wait(library_t *library);
 
+/* The raw data of this photo stays in memory, because it is open for editing. */
+void library_set_open(library_t *library, dt_imgid_t id);
+/* Somebody adjusts a photo right now: pictures of others wait a moment, because
+ * they need the same graphics processor. */
+void library_rest(library_t *library);
+
 /* Around several changes to the database that belong together. Both threads use
  * the same connection, so that one would end the other's transaction. */
 void library_lock_database(void);

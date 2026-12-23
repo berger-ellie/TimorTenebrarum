@@ -49,6 +49,8 @@ typedef struct tt_frame {
   int32_t shown_width, shown_height; // the size to show it at, larger if reduced
   bool reduced;            // rendered smaller to keep up with a drag
   bool original;           // without the user's changes, see tt_show_original()
+  bool overview;           // the whole photo, small, while the view shows a part of it
+  int32_t full_width, full_height; // the finished photo's own pixels
   // where it lies in the whole photo as shown_width and shown_height measure it
   float left, top, whole_width, whole_height;
   float headroom;          // the brightest value the picture may contain
