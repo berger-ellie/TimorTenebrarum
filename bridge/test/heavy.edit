@@ -1,0 +1,28 @@
+# The heavy edit of the speed tests: one line per setting, "module parameter value".
+# "module on" only turns a module on, with darktable's own values for the camera.
+denoiseprofile on
+hazeremoval strength 0.30
+toneequal deep_blacks 0.50
+toneequal blacks 0.80
+toneequal shadows 0.60
+toneequal highlights -0.50
+toneequal whites -0.80
+contrastntexture gain_coarse 0.30
+contrastntexture gain_medium 0.60
+contrastntexture gain_fine 0.50
+colorbalancergb contrast 0.15
+colorbalancergb vibrance 0.25
+colorbalancergb saturation_global 0.10
+colorbalancergb shadows_C 0.05
+colorbalancergb shadows_H 240
+colorbalancergb highlights_C 0.05
+colorbalancergb highlights_H 60
+rgbcurve curve_nodes[0][0].x 0.00
+rgbcurve curve_nodes[0][0].y 0.00
+rgbcurve curve_nodes[0][1].x 0.25
+rgbcurve curve_nodes[0][1].y 0.20
+rgbcurve curve_nodes[0][2].x 0.75
+rgbcurve curve_nodes[0][2].y 0.80
+rgbcurve curve_nodes[0][3].x 1.00
+rgbcurve curve_nodes[0][3].y 1.00
+rgbcurve curve_num_nodes[0] 4

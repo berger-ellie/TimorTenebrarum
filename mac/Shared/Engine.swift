@@ -1,0 +1,293 @@
+/*
+    Timor: the engine for the Mac apps.
+    Copyright (C) 2026 the Timor Tenebrarum contributors.
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version. See the LICENSE file.
+*/
+
+import CoreGraphics
+import Foundation
+import TimorBridge
+
+/// A finished picture from the engine. Gives its memory back when nobody uses it.
+final class Frame {
+    let raw: UnsafeMutablePointer<tt_frame>
+    var info: tt_frame { raw.pointee }
+
+    init(_ raw: UnsafeMutablePointer<tt_frame>) { self.raw = raw }
+    deinit { tt_frame_release(raw) }
+
+    func brightness() -> (highest: Float, shareAboveWhite: Double) {
+        var highest: Float = 0, share = 0.0
+        tt_frame_brightness(raw, &highest, &share)
+        return (highest, share)
+    }
+}
+
+/// A photo in the library.
+struct Photo: Identifiable {
+    struct Marks: Equatable {
+        var stars = 0
+        var label = Label.none
+        var rejected = false
+    }
+
+    enum Label: Int, CaseIterable {
+        case none, red, yellow, green, blue, purple
+    }
+
+    let id: Int32
+    let path: String, name: String, folder: String
+    let isRaw: Bool
+    /// As in EXIF: 1 is upright, from 5 on width and height change places.
+    let orientation: Int
+    let width: Int, height: Int
+    let taken: Date?
+    let exposure: Double, aperture: Double, iso: Double, focalLength: Double
+    let camera: String, lens: String
+    var marks: Marks
+
+    init(_ item: tt_item) {
+        id = item.marks.id
+        path = String(cString: item.path)
+        name = (path as NSString).lastPathComponent
+        folder = (path as NSString).deletingLastPathComponent
+        isRaw = item.raw
+        orientation = Int(item.orientation)
+        width = Int(item.width)
+        height = Int(item.height)
+        taken = item.taken == 0 ? nil : Date(timeIntervalSince1970: Double(item.taken))
+        exposure = Double(item.exposure)
+        aperture = Double(item.aperture)
+        iso = Double(item.iso)
+        focalLength = Double(item.focal_length)
+        camera = String(cString: item.camera)
+        lens = String(cString: item.lens)
+        marks = Marks(item.marks)
+    }
+}
+
+extension Photo.Marks {
+    init(_ marks: tt_marks) {
+        self.init(stars: Int(marks.stars), label: Photo.Label(rawValue: Int(marks.label)) ?? .none,
+                  rejected: marks.rejected)
+    }
+}
+
+/// What came in since the last report of an import.
+struct ImportNews {
+    var folder = ""
+    var done = 0, total = 0, added = 0, skipped = 0
+    var photos: [Photo] = []
+    var problems: [(path: String, reason: String)] = []
+    var finished = false
+}
+
+/// The bridge for Swift. Call it from the main thread; answers arrive there too.
+final class Engine {
+    struct Folders {
+        var engine: String
+        var data: String
+        var library: String
+    }
+
+    var onStarted: (String?) -> Void = { _ in }
+    var onOpened: (_ camera: String?, _ error: String?) -> Void = { _, _ in }
+    var onFrame: (Frame) -> Void = { _ in }
+    var onSaved: (_ path: String, _ error: String?) -> Void = { _, _ in }
+    var onImport: (ImportNews) -> Void = { _ in }
+    var onThumbnail: (_ photo: Int32, CGImage?) -> Void = { _, _ in }
+    var onUnsaved: (_ photo: Int32) -> Void = { _ in }
+
+    private var handle: OpaquePointer?
+    private let lock = NSLock()
+    private var news: ImportNews? // on its way to the main thread
+
+    func start(_ folders: Folders) -> Bool {
+        let config = folders.data + "/config", cache = folders.data + "/cache"
+        for folder in [config, cache] {
+            try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        }
+        var callbacks = tt_callbacks()
+        callbacks.started = { context, error in
+            let error = error.map { String(cString: $0) }
+            Engine.main(context) { $0.onStarted(error) }
+        }
+        callbacks.opened = { context, photo, error in
+            let camera = photo.map { String(cString: $0.pointee.camera) }
+            let error = error.map { String(cString: $0) }
+            Engine.main(context) { $0.onOpened(camera, error) }
+        }
+        callbacks.frame = { context, raw in
+            guard let raw else { return }
+            let frame = Frame(raw)
+            Engine.main(context) { $0.onFrame(frame) }
+        }
+        callbacks.saved = { context, path, error in
+            let path = path.map { String(cString: $0) } ?? ""
+            let error = error.map { String(cString: $0) }
+            Engine.main(context) { $0.onSaved(path, error) }
+        }
+        callbacks.importing = { context, step in
+            guard let context, let step else { return }
+            Unmanaged<Engine>.fromOpaque(context).takeUnretainedValue().gather(step.pointee)
+        }
+        callbacks.thumbnail = { context, thumbnail in
+            guard let thumbnail else { return }
+            let id = thumbnail.pointee.id, image = Engine.image(thumbnail.pointee)
+            Engine.main(context) { $0.onThumbnail(id, image) }
+        }
+        callbacks.unsaved = { context, id in
+            Engine.main(context) { $0.onUnsaved(id) }
+        }
+        handle = folders.engine.withCString { engine in
+            config.withCString { config in
+                cache.withCString { cache in
+                    folders.library.withCString { library in
+                        var settings = tt_config()
+                        settings.engine_dir = engine
+                        settings.config_dir = config
+                        settings.cache_dir = cache
+                        settings.library = library
+                        return tt_start(&settings, &callbacks, Unmanaged.passUnretained(self).toOpaque())
+                    }
+                }
+            }
+        }
+        return handle != nil
+    }
+
+    private static func main(_ context: UnsafeMutableRawPointer?, _ work: @escaping (Engine) -> Void) {
+        guard let context else { return }
+        let engine = Unmanaged<Engine>.fromOpaque(context).takeUnretainedValue()
+        DispatchQueue.main.async { work(engine) }
+    }
+
+    func stop() {
+        tt_stop(handle)
+        handle = nil
+    }
+
+    func open(_ path: String) { handle.map { tt_open($0, path) } }
+    func export(to path: String) { handle.map { tt_export($0, path) } }
+    func saveSettings(to path: String) { handle.map { tt_save_settings($0, path) } }
+    func focus(_ module: String) { handle.map { tt_focus($0, module) } }
+    func setHeadroom(_ headroom: Float) { handle.map { tt_set_headroom($0, headroom) } }
+    func dragBegan() { handle.map { tt_drag_began($0) } }
+    func dragEnded() { handle.map { tt_drag_ended($0) } }
+
+    /// Show the whole photo in this many screen pixels.
+    func fit(width: Int, height: Int) {
+        var view = tt_view(width: Int32(width), height: Int32(height), zoom: 0, center_x: 0.5, center_y: 0.5)
+        handle.map { tt_set_view($0, &view) }
+    }
+
+    @discardableResult
+    func set(_ module: String, _ parameter: String, _ value: Double) -> UInt64 {
+        handle.map { tt_set($0, module, parameter, value) } ?? 0
+    }
+
+    @discardableResult
+    func setEnabled(_ module: String, _ enabled: Bool) -> UInt64 {
+        handle.map { tt_set_enabled($0, module, enabled) } ?? 0
+    }
+
+    func get(_ module: String, _ parameter: String) -> Double? {
+        var value = 0.0
+        guard let handle, tt_get(handle, module, parameter, &value) else { return nil }
+        return value
+    }
+
+    // MARK: the library
+
+    func library() -> [Photo] {
+        var count: Int32 = 0
+        guard let handle, let items = tt_library(handle, &count) else { return [] }
+        defer { tt_items_free(items, count) }
+        return (0..<Int(count)).map { Photo(items[$0]) }
+    }
+
+    func importFolder(_ path: String) { handle.map { tt_import($0, path) } }
+    func stopImport() { handle.map { tt_import_stop($0) } }
+
+    typealias Changes = [(id: Int32, marks: Photo.Marks)]
+
+    func setStars(_ stars: Int, of photos: [Int32]) -> Changes { mark(photos, TT_STARS, stars) }
+    func setLabel(_ label: Photo.Label, of photos: [Int32]) -> Changes { mark(photos, TT_LABEL, label.rawValue) }
+    func setRejected(_ rejected: Bool, of photos: [Int32]) -> Changes { mark(photos, TT_REJECTED, rejected ? 1 : 0) }
+    func undo() -> Changes { changes { tt_undo($0, $1) } }
+    func redo() -> Changes { changes { tt_redo($0, $1) } }
+
+    private func mark(_ photos: [Int32], _ kind: tt_mark_kind, _ value: Int) -> Changes {
+        changes { tt_mark($0, photos, Int32(photos.count), kind, Int32(value), $1) }
+    }
+
+    private func changes(_ call: (OpaquePointer, UnsafeMutablePointer<Int32>) -> UnsafeMutablePointer<tt_marks>?) -> Changes {
+        var count: Int32 = 0
+        guard let handle, let marks = call(handle, &count) else { return [] }
+        defer { free(marks) }
+        return (0..<Int(count)).map { (marks[$0].id, Photo.Marks(marks[$0])) }
+    }
+
+    /// The camera's own picture in a raw file, on any thread.
+    static func preview(_ path: String, atLeast pixels: Int) -> Data? {
+        var bytes: UnsafeMutableRawPointer?, length = 0, width: Int32 = 0, height: Int32 = 0
+        guard tt_preview(path, Int32(pixels), &bytes, &length, &width, &height), let bytes else { return nil }
+        return Data(bytesNoCopy: bytes, count: length, deallocator: .free)
+    }
+
+    /// Have the engine make a picture; it comes to onThumbnail.
+    func renderThumbnail(_ photo: Int32, atLeast pixels: Int) {
+        handle.map { tt_render_thumbnail($0, photo, Int32(pixels)) }
+    }
+
+    private static func image(_ t: tt_thumbnail) -> CGImage? {
+        guard let pixels = t.pixels, t.width > 0, t.height > 0,
+              let space = CGColorSpace(name: t.adobe_rgb ? CGColorSpace.adobeRGB1998 : CGColorSpace.sRGB),
+              let data = CGDataProvider(data: Data(bytes: pixels, count: Int(t.width * t.height) * 4) as CFData)
+        else { return nil }
+        return CGImage(width: Int(t.width), height: Int(t.height), bitsPerComponent: 8, bitsPerPixel: 32,
+                       bytesPerRow: Int(t.width) * 4, space: space,
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                       provider: data, decode: nil, shouldInterpolate: true, intent: .relativeColorimetric)
+    }
+
+    /// Photos can come in faster than the screen changes: put them together.
+    private func gather(_ step: tt_import_step) {
+        lock.lock()
+        defer { lock.unlock() }
+        let waiting = news != nil
+        var all = news ?? ImportNews()
+        all.folder = String(cString: step.folder)
+        (all.done, all.total) = (Int(step.done), Int(step.total))
+        (all.added, all.skipped) = (Int(step.added), Int(step.skipped))
+        if let item = step.item { all.photos.append(Photo(item.pointee)) }
+        if let path = step.problem_path, let problem = step.problem {
+            all.problems.append((String(cString: path), String(cString: problem)))
+        }
+        all.finished = step.finished
+        news = all
+        // an end is told by itself, so that the next import does not hide it
+        if step.finished || !waiting {
+            DispatchQueue.main.asyncAfter(deadline: .now() + (step.finished ? 0 : 0.05)) { [weak self] in self?.tell() }
+        }
+        if step.finished {
+            ended.append(all)
+            news = nil
+        }
+    }
+
+    private var ended: [ImportNews] = []
+
+    private func tell() {
+        lock.lock()
+        let all = ended + (news.map { [$0] } ?? [])
+        ended = []
+        news = nil
+        lock.unlock()
+        all.forEach(onImport)
+    }
+}

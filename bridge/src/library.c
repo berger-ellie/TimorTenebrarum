@@ -1,0 +1,724 @@
+/*
+    Timor bridge: darktable's image engine as a small C library.
+    Copyright (C) 2026 the Timor Tenebrarum contributors.
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version. See the LICENSE file.
+*/
+
+
+/*
+ * The photo library: darktable's own database, used through darktable's code.
+ *
+ * Marks live in memory while the program runs. A change is made there first,
+ * so that it counts at once, and a thread of the library's own stores it. That
+ * thread also imports and renders thumbnails, one photo at a time, and always
+ * stores waiting marks first.
+ */
+
+#include "library.h"
+
+#include "common/collection.h"
+#include "common/colorlabels.h"
+#include "common/darktable.h"
+#include "common/database.h"
+#include "common/film.h"
+#include "common/image_cache.h"
+#include "common/mipmap_cache.h"
+#include "common/ratings.h"
+#include "control/conf.h"
+#include "imageio/imageio_common.h"
+
+#include <pthread.h>
+#include <sqlite3.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define LABELS 5
+#define MARK_FLAGS (DT_IMAGE_REJECTED | DT_VIEW_RATINGS_MASK)
+
+typedef struct _step_t
+{
+  int count;
+  struct { tt_marks before, after; } photos[];
+} _step_t;
+
+typedef struct _wish_t
+{
+  dt_imgid_t id;
+  int32_t at_least;
+} _wish_t;
+
+struct library_t
+{
+  const tt_callbacks *callbacks;
+  void *context;
+  pthread_t thread;
+  gboolean running;
+
+  pthread_mutex_t lock; // for the rest
+  pthread_cond_t wake, idle;
+  gboolean end, busy;
+  GHashTable *marks;    // of each photo that was listed, by id
+  GHashTable *unsaved;  // ids whose marks still have to be stored
+  GPtrArray *steps;     // for undo and redo
+  guint current;        // how many of them are in effect
+  GQueue *imports;      // folders
+  gboolean stop_import;
+  GQueue *wishes;       // thumbnails to render, the newest first
+};
+
+/* -------------------------------------------------------------- database */
+
+static sqlite3 *_db(void)
+{
+  return dt_database_get(darktable.db);
+}
+
+static sqlite3_stmt *_query(const char *sql, const int id)
+{
+  sqlite3_stmt *stmt = NULL;
+  if(sqlite3_prepare_v2(_db(), sql, -1, &stmt, NULL) != SQLITE_OK) return NULL;
+  if(id) sqlite3_bind_int(stmt, 1, id);
+  return stmt;
+}
+
+#define ITEM_COLUMNS                                                              \
+  "SELECT i.id, r.folder, i.filename, i.flags, i.orientation, i.width, i.height," \
+  " i.datetime_taken, i.exposure, i.aperture, i.iso, i.focal_length,"             \
+  " TRIM(COALESCE(c.maker, '') || ' ' || COALESCE(c.model, '')),"                 \
+  " COALESCE(l.name, ''),"                                                        \
+  " (SELECT MIN(color) + 1 FROM main.color_labels WHERE imgid = i.id)"            \
+  " FROM main.images AS i JOIN main.film_rolls AS r ON r.id = i.film_id"          \
+  " LEFT JOIN main.cameras AS c ON c.id = i.camera_id"                            \
+  " LEFT JOIN main.lens AS l ON l.id = i.lens_id"
+
+static float _number(sqlite3_stmt *stmt, const int column)
+{
+  const double v = sqlite3_column_double(stmt, column); // unknown ones can be negative
+  return v > 0.0 && v < 1e9 ? v : 0.0f;
+}
+
+static char *_text(sqlite3_stmt *stmt, const int column)
+{
+  return g_strdup((const char *)sqlite3_column_text(stmt, column) ?: "");
+}
+
+static tt_marks _marks_of_flags(const dt_imgid_t id, const int flags, const int label)
+{
+  return (tt_marks){ .id = id, .stars = MIN(5, flags & DT_VIEW_RATINGS_MASK), .label = label,
+                     .rejected = (flags & DT_IMAGE_REJECTED) != 0 };
+}
+
+static tt_item _item(sqlite3_stmt *stmt)
+{
+  const int flags = sqlite3_column_int(stmt, 3);
+  // by its name: the flags only know .dng files after the first full load
+  const char *ending = strrchr((const char *)sqlite3_column_text(stmt, 2), '.');
+  const int kind = ending ? dt_imageio_get_type_from_extension(ending) : 0;
+  tt_item item =
+    { .marks = _marks_of_flags(sqlite3_column_int(stmt, 0), flags, sqlite3_column_int(stmt, 14)),
+      .path = g_build_filename((const char *)sqlite3_column_text(stmt, 1),
+                               (const char *)sqlite3_column_text(stmt, 2), NULL),
+      .raw = !(kind & (DT_IMAGE_LDR | DT_IMAGE_HDR)),
+      .orientation = 1,
+      .width = sqlite3_column_int(stmt, 5), .height = sqlite3_column_int(stmt, 6),
+      .exposure = _number(stmt, 8), .aperture = _number(stmt, 9), .iso = _number(stmt, 10),
+      .focal_length = _number(stmt, 11),
+      .camera = _text(stmt, 12), .lens = _text(stmt, 13) };
+  for(int k = 1; k <= 8; k++)
+    if((int)dt_image_orientation_to_flip_bits(k) == sqlite3_column_int(stmt, 4)) item.orientation = k;
+  // darktable counts microseconds since the year 1
+  const int64_t taken = sqlite3_column_int64(stmt, 7);
+  if(taken > 0) item.taken = taken / G_TIME_SPAN_SECOND - 62135596800;
+  return item;
+}
+
+static void _clear_item(tt_item *item)
+{
+  g_free((void *)item->path);
+  g_free((void *)item->camera);
+  g_free((void *)item->lens);
+}
+
+/* ----------------------------------------------------------------- marks */
+
+static tt_marks *_remember(library_t *l, const tt_marks *marks)
+{
+  tt_marks *own = g_malloc(sizeof(tt_marks));
+  *own = *marks;
+  g_hash_table_insert(l->marks, GINT_TO_POINTER(marks->id), own);
+  return own;
+}
+
+/* the photo's marks, or NULL if there is no such photo; with the lock held */
+static tt_marks *_marks(library_t *l, const dt_imgid_t id)
+{
+  tt_marks *marks = g_hash_table_lookup(l->marks, GINT_TO_POINTER(id));
+  if(marks) return marks;
+  sqlite3_stmt *stmt = _query(ITEM_COLUMNS " WHERE i.id = ?1", id);
+  if(stmt && sqlite3_step(stmt) == SQLITE_ROW)
+  {
+    tt_item item = _item(stmt);
+    marks = _remember(l, &item.marks);
+    _clear_item(&item);
+  }
+  sqlite3_finalize(stmt);
+  return marks;
+}
+
+static gboolean _stored(const tt_marks *marks)
+{
+  sqlite3_stmt *stmt = _query("SELECT flags, (SELECT TOTAL(1 << color) FROM main.color_labels"
+                              " WHERE imgid = ?1) FROM main.images WHERE id = ?1", marks->id);
+  gboolean same = FALSE;
+  if(stmt && sqlite3_step(stmt) == SQLITE_ROW)
+  {
+    const tt_marks found = _marks_of_flags(marks->id, sqlite3_column_int(stmt, 0), 0);
+    same = found.stars == marks->stars && found.rejected == marks->rejected
+      && sqlite3_column_int(stmt, 1) == (marks->label ? 1 << (marks->label - 1) : 0);
+  }
+  sqlite3_finalize(stmt);
+  return same;
+}
+
+/* into darktable's database. Goes around its functions for the lighttable,
+ * which also write to the screen and to .xmp files. */
+static gboolean _store(const tt_marks *marks)
+{
+  dt_image_t *image = dt_image_cache_get(marks->id, 'w');
+  if(!image) return FALSE;
+  image->flags = (image->flags & ~MARK_FLAGS) | marks->stars
+    | (marks->rejected ? DT_IMAGE_REJECTED : 0);
+  dt_image_cache_write_release(image, DT_IMAGE_CACHE_RELAXED);
+  const int old = dt_colorlabels_get_labels(marks->id);
+  for(int k = 0; k < LABELS; k++)
+  {
+    const gboolean has = (old >> k) & 1, wanted = marks->label == k + 1;
+    if(has && !wanted) dt_colorlabels_remove_label(marks->id, k);
+    if(wanted && !has) dt_colorlabels_set_label(marks->id, k);
+  }
+  return _stored(marks);
+}
+
+void library_store_again(library_t *l, const dt_imgid_t id)
+{
+  pthread_mutex_lock(&l->lock);
+  if(g_hash_table_contains(l->marks, GINT_TO_POINTER(id)))
+  {
+    g_hash_table_add(l->unsaved, GINT_TO_POINTER(id));
+    pthread_cond_signal(&l->wake);
+  }
+  pthread_mutex_unlock(&l->lock);
+}
+
+/* put a step's marks in effect; with the lock held */
+static tt_marks *_take_step(library_t *l, const _step_t *step, const gboolean forward,
+                            int32_t *changed)
+{
+  tt_marks *result = malloc(step->count * sizeof(tt_marks));
+  for(int k = 0; k < step->count; k++)
+  {
+    result[k] = forward ? step->photos[k].after : step->photos[k].before;
+    tt_marks *marks = _marks(l, result[k].id);
+    if(marks) *marks = result[k];
+    g_hash_table_add(l->unsaved, GINT_TO_POINTER(result[k].id));
+  }
+  pthread_cond_signal(&l->wake);
+  *changed = step->count;
+  return result;
+}
+
+tt_marks *tt_mark(tt_engine *e, const int32_t *ids, const int32_t count, const tt_mark_kind kind,
+                  const int32_t value, int32_t *changed)
+{
+  library_t *l = library_of(e);
+  *changed = 0;
+  if(count <= 0 || value < 0 || value > (kind == TT_REJECTED ? 1 : 5)) return NULL;
+  _step_t *step = g_malloc(sizeof(_step_t) + count * sizeof(step->photos[0]));
+  step->count = 0;
+  tt_marks *result = NULL;
+  pthread_mutex_lock(&l->lock);
+  for(int k = 0; k < count; k++)
+  {
+    const tt_marks *marks = _marks(l, ids[k]);
+    if(!marks) continue;
+    tt_marks new = *marks;
+    if(kind == TT_STARS) new.stars = value;
+    if(kind == TT_LABEL) new.label = value;
+    if(kind == TT_REJECTED) new.rejected = value;
+    if(new.stars == marks->stars && new.label == marks->label && new.rejected == marks->rejected)
+      continue;
+    step->photos[step->count].before = *marks;
+    step->photos[step->count++].after = new;
+  }
+  if(step->count)
+  {
+    g_ptr_array_set_size(l->steps, l->current); // what was undone cannot come back now
+    g_ptr_array_add(l->steps, step);
+    l->current++;
+    result = _take_step(l, step, TRUE, changed);
+  }
+  else
+    g_free(step);
+  pthread_mutex_unlock(&l->lock);
+  return result;
+}
+
+tt_marks *tt_undo(tt_engine *e, int32_t *changed)
+{
+  library_t *l = library_of(e);
+  tt_marks *result = NULL;
+  *changed = 0;
+  pthread_mutex_lock(&l->lock);
+  if(l->current > 0)
+    result = _take_step(l, g_ptr_array_index(l->steps, --l->current), FALSE, changed);
+  pthread_mutex_unlock(&l->lock);
+  return result;
+}
+
+tt_marks *tt_redo(tt_engine *e, int32_t *changed)
+{
+  library_t *l = library_of(e);
+  tt_marks *result = NULL;
+  *changed = 0;
+  pthread_mutex_lock(&l->lock);
+  if(l->current < l->steps->len)
+    result = _take_step(l, g_ptr_array_index(l->steps, l->current++), TRUE, changed);
+  pthread_mutex_unlock(&l->lock);
+  return result;
+}
+
+/* --------------------------------------------------------------- listing */
+
+tt_item *tt_library(tt_engine *e, int32_t *count)
+{
+  library_t *l = library_of(e);
+  GArray *items = g_array_new(FALSE, FALSE, sizeof(tt_item));
+  sqlite3_stmt *stmt = _query(ITEM_COLUMNS " ORDER BY i.id", 0);
+  pthread_mutex_lock(&l->lock);
+  while(stmt && sqlite3_step(stmt) == SQLITE_ROW)
+  {
+    tt_item item = _item(stmt);
+    const tt_marks *known = g_hash_table_lookup(l->marks, GINT_TO_POINTER(item.marks.id));
+    if(known) // may be newer than what is stored
+      item.marks = *known;
+    else
+      _remember(l, &item.marks);
+    g_array_append_val(items, item);
+  }
+  pthread_mutex_unlock(&l->lock);
+  sqlite3_finalize(stmt);
+  *count = items->len;
+  return (tt_item *)g_array_free(items, FALSE);
+}
+
+void tt_items_free(tt_item *items, const int32_t count)
+{
+  for(int k = 0; k < count; k++) _clear_item(items + k);
+  g_free(items);
+}
+
+/* ---------------------------------------------------------------- import */
+
+static gboolean _supported(const char *name)
+{
+  const char *dot = strrchr(name, '.');
+  for(const char **s = dt_supported_extensions; dot && dot != name && *s; s++)
+    if(!g_ascii_strcasecmp(dot + 1, *s)) return TRUE;
+  return FALSE;
+}
+
+gboolean library_loaded(const dt_imgid_t id)
+{
+  const dt_image_t *image = dt_image_cache_get(id, 'r');
+  const gboolean loaded = image && image->load_status == DT_IMAGEIO_OK;
+  dt_image_cache_read_release(image);
+  return loaded;
+}
+
+/* a full decode, for files whose metadata cannot be read */
+static gboolean _has_picture(const dt_imgid_t id)
+{
+  dt_mipmap_buffer_t buffer;
+  dt_mipmap_cache_get(&buffer, id, DT_MIPMAP_FULL, DT_MIPMAP_BLOCKING, 'r');
+  dt_mipmap_cache_release(&buffer);
+  dt_mipmap_cache_evict_at_size(id, DT_MIPMAP_FULL);
+  return library_loaded(id);
+}
+
+dt_imgid_t library_add(const char *path, gboolean *added, const char **problem)
+{
+  static pthread_mutex_t one_at_a_time = PTHREAD_MUTEX_INITIALIZER;
+  if(added) *added = FALSE;
+  if(access(path, R_OK))
+  {
+    *problem = "the file cannot be read";
+    return NO_IMGID;
+  }
+  if(!_supported(path))
+  {
+    *problem = "this kind of file is not supported";
+    return NO_IMGID;
+  }
+  pthread_mutex_lock(&one_at_a_time);
+  dt_imgid_t id = dt_image_get_id_full_path(path);
+  if(!dt_is_valid_imgid(id))
+  {
+    gchar *folder = g_path_get_dirname(path);
+    dt_film_t film;
+    dt_film_init(&film);
+    const dt_filmid_t filmid = dt_film_new(&film, folder);
+    dt_film_cleanup(&film);
+    g_free(folder);
+    id = dt_image_import(filmid, path, TRUE, FALSE);
+    gboolean metadata = FALSE;
+    dt_image_t *image = dt_is_valid_imgid(id) ? dt_image_cache_get(id, 'w') : NULL;
+    if(image)
+    {
+      // darktable takes over ratings that a camera or a program put inside the
+      // file, and gives one star to the others
+      metadata = image->exif_inited;
+      image->flags &= ~MARK_FLAGS;
+      dt_image_cache_write_release(image, DT_IMAGE_CACHE_RELAXED);
+      dt_colorlabels_remove_all_labels(id);
+    }
+    if(!image)
+      *problem = "the file is empty or could not be added";
+    else if(!metadata && !_has_picture(id))
+    {
+      dt_image_remove(id); // from the library only
+      *problem = "the file is damaged, or not what its name says";
+    }
+    else if(added)
+      *added = TRUE;
+    if(*problem) id = NO_IMGID;
+  }
+  pthread_mutex_unlock(&one_at_a_time);
+  return id;
+}
+
+typedef struct _import_t
+{
+  char *folder;
+  GPtrArray *files; // in the order they are added
+  GPtrArray *closed; // folders that cannot be read
+  guint next;
+  tt_import_step step;
+} _import_t;
+
+/* A folder that a program shows as one document, such as a Photos library.
+ * What is in there belongs to that program. */
+static gboolean _is_document(const char *name)
+{
+  static const char *endings[] = { ".photoslibrary", ".migratedphotolibrary", ".aplibrary",
+                                   ".photolibrary", ".lrlibrary", ".lrdata", ".lrcat-data",
+                                   ".cocatalog", ".cosessiondb", ".app", ".bundle", NULL };
+  for(const char **s = endings; *s; s++)
+  {
+    const size_t length = strlen(name), end = strlen(*s);
+    if(length > end && !g_ascii_strcasecmp(name + length - end, *s)) return TRUE;
+  }
+  return FALSE;
+}
+
+typedef struct _entry_t
+{
+  char *path, *key;
+} _entry_t;
+
+static int _by_name(const void *a, const void *b)
+{
+  return strcmp(((const _entry_t *)a)->key, ((const _entry_t *)b)->key);
+}
+
+static gboolean _import_wanted(library_t *l)
+{
+  pthread_mutex_lock(&l->lock);
+  const gboolean wanted = !l->stop_import && !l->end;
+  pthread_mutex_unlock(&l->lock);
+  return wanted;
+}
+
+/* the photos of a folder by name, then those of the folders in it */
+static void _find_files(library_t *l, _import_t *import, const char *folder)
+{
+  GDir *dir = g_dir_open(folder, 0, NULL);
+  if(!dir)
+  {
+    g_ptr_array_add(import->closed, g_strdup(folder));
+    return;
+  }
+  GArray *files = g_array_new(FALSE, FALSE, sizeof(_entry_t));
+  GArray *folders = g_array_new(FALSE, FALSE, sizeof(_entry_t));
+  for(const char *name = g_dir_read_name(dir); name; name = g_dir_read_name(dir))
+  {
+    if(name[0] == '.') continue;
+    _entry_t entry = { .path = g_build_filename(folder, name, NULL) };
+    struct stat info;
+    const gboolean known = !lstat(entry.path, &info);
+    const gboolean is_folder = known && S_ISDIR(info.st_mode); // links could go in circles
+    if(is_folder ? !_is_document(name) : known && _supported(name))
+    {
+      entry.key = g_utf8_collate_key_for_filename(name, -1);
+      g_array_append_val(is_folder ? folders : files, entry);
+    }
+    else
+      g_free(entry.path);
+  }
+  g_dir_close(dir);
+  g_array_sort(files, _by_name);
+  g_array_sort(folders, _by_name);
+  for(guint k = 0; k < files->len; k++)
+  {
+    const _entry_t *entry = &g_array_index(files, _entry_t, k);
+    g_ptr_array_add(import->files, entry->path);
+    g_free(entry->key);
+  }
+  for(guint k = 0; k < folders->len; k++)
+  {
+    const _entry_t *entry = &g_array_index(folders, _entry_t, k);
+    if(_import_wanted(l)) _find_files(l, import, entry->path);
+    g_free(entry->path);
+    g_free(entry->key);
+  }
+  g_array_free(files, TRUE);
+  g_array_free(folders, TRUE);
+}
+
+static void _tell(library_t *l, _import_t *import)
+{
+  if(l->callbacks->importing) l->callbacks->importing(l->context, &import->step);
+  import->step.item = NULL;
+  import->step.problem = import->step.problem_path = NULL;
+}
+
+static _import_t *_import_begin(library_t *l, char *folder)
+{
+  _import_t *import = g_malloc0(sizeof(_import_t));
+  import->folder = folder;
+  import->files = g_ptr_array_new_with_free_func(g_free);
+  import->closed = g_ptr_array_new_with_free_func(g_free);
+  import->step.folder = folder;
+  // one name for each folder, whichever way it was chosen
+  char *real = realpath(folder, NULL);
+  _find_files(l, import, real ?: folder);
+  free(real);
+  import->step.total = import->files->len + import->closed->len;
+  _tell(l, import);
+  for(guint k = 0; k < import->closed->len; k++)
+  {
+    import->step.done++;
+    import->step.failed++;
+    import->step.problem_path = g_ptr_array_index(import->closed, k);
+    import->step.problem = "the folder cannot be opened";
+    _tell(l, import);
+  }
+  return import;
+}
+
+/* the next photo, or the end; returns the import if there is more to do */
+static _import_t *_import_next(library_t *l, _import_t *import)
+{
+  if(import->next < import->files->len && _import_wanted(l))
+  {
+    const char *path = g_ptr_array_index(import->files, import->next++);
+    gboolean added;
+    const char *problem = NULL;
+    tt_import_step *step = &import->step;
+    const dt_imgid_t id = library_add(path, &added, &problem);
+    step->done++;
+    step->added += added;
+    step->failed += problem != NULL;
+    step->skipped += !added && !problem;
+    step->problem = problem;
+    step->problem_path = problem ? path : NULL;
+    sqlite3_stmt *stmt = added ? _query(ITEM_COLUMNS " WHERE i.id = ?1", id) : NULL;
+    tt_item item = { 0 };
+    if(stmt && sqlite3_step(stmt) == SQLITE_ROW)
+    {
+      item = _item(stmt);
+      step->item = &item;
+    }
+    sqlite3_finalize(stmt);
+    _tell(l, import);
+    _clear_item(&item);
+    return import;
+  }
+  import->step.finished = TRUE;
+  _tell(l, import);
+  g_ptr_array_free(import->files, TRUE);
+  g_ptr_array_free(import->closed, TRUE);
+  g_free(import->folder);
+  g_free(import);
+  return NULL;
+}
+
+void tt_import(tt_engine *e, const char *folder)
+{
+  library_t *l = library_of(e);
+  pthread_mutex_lock(&l->lock);
+  l->stop_import = FALSE;
+  g_queue_push_tail(l->imports, g_strdup(folder));
+  pthread_cond_signal(&l->wake);
+  pthread_mutex_unlock(&l->lock);
+}
+
+void tt_import_stop(tt_engine *e)
+{
+  library_t *l = library_of(e);
+  pthread_mutex_lock(&l->lock);
+  l->stop_import = TRUE;
+  while(!g_queue_is_empty(l->imports)) g_free(g_queue_pop_head(l->imports));
+  pthread_mutex_unlock(&l->lock);
+}
+
+/* ------------------------------------------------------------ thumbnails */
+
+static void _render(library_t *l, const _wish_t *wish)
+{
+  dt_mipmap_buffer_t buffer;
+  const dt_mipmap_size_t size = dt_mipmap_cache_get_matching_size(wish->at_least, wish->at_least);
+  dt_mipmap_cache_get(&buffer, wish->id, size, DT_MIPMAP_BLOCKING, 'r');
+  tt_thumbnail thumbnail = { .id = wish->id };
+  if(buffer.buf && buffer.width > 8 && buffer.height > 8) // smaller ones stand for an error
+  {
+    thumbnail.pixels = buffer.buf;
+    thumbnail.width = buffer.width;
+    thumbnail.height = buffer.height;
+    thumbnail.adobe_rgb = buffer.color_space == DT_COLORSPACE_ADOBERGB;
+  }
+  if(l->callbacks->thumbnail) l->callbacks->thumbnail(l->context, &thumbnail);
+  dt_mipmap_cache_release(&buffer);
+  dt_mipmap_cache_evict_at_size(wish->id, DT_MIPMAP_FULL);
+}
+
+void tt_render_thumbnail(tt_engine *e, const int32_t id, const int32_t at_least)
+{
+  library_t *l = library_of(e);
+  _wish_t *wish = g_malloc(sizeof(_wish_t));
+  *wish = (_wish_t){ .id = id, .at_least = at_least };
+  pthread_mutex_lock(&l->lock);
+  g_queue_push_head(l->wishes, wish);
+  pthread_cond_signal(&l->wake);
+  pthread_mutex_unlock(&l->lock);
+}
+
+/* ---------------------------------------------------------------- thread */
+
+static void *_run(void *data)
+{
+  library_t *l = data;
+  _import_t *import = NULL;
+  pthread_setname_np("timor library");
+  pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+  pthread_mutex_lock(&l->lock);
+  while(!l->end || import || g_hash_table_size(l->unsaved))
+  {
+    GHashTableIter iter;
+    gpointer id;
+    g_hash_table_iter_init(&iter, l->unsaved);
+    if(g_hash_table_iter_next(&iter, &id, NULL))
+    {
+      g_hash_table_iter_remove(&iter);
+      const tt_marks marks = *_marks(l, GPOINTER_TO_INT(id));
+      pthread_mutex_unlock(&l->lock);
+      if(!_store(&marks) && l->callbacks->unsaved) l->callbacks->unsaved(l->context, marks.id);
+    }
+    else if(!import && !l->end && !g_queue_is_empty(l->imports))
+    {
+      char *folder = g_queue_pop_head(l->imports);
+      pthread_mutex_unlock(&l->lock);
+      import = _import_begin(l, folder);
+    }
+    else if(!l->end && !g_queue_is_empty(l->wishes))
+    {
+      _wish_t *wish = g_queue_pop_head(l->wishes);
+      pthread_mutex_unlock(&l->lock);
+      _render(l, wish);
+      g_free(wish);
+    }
+    else if(import)
+    {
+      pthread_mutex_unlock(&l->lock);
+      import = _import_next(l, import);
+    }
+    else
+    {
+      l->busy = FALSE;
+      pthread_cond_broadcast(&l->idle);
+      pthread_cond_wait(&l->wake, &l->lock);
+      l->busy = TRUE;
+      continue;
+    }
+    pthread_mutex_lock(&l->lock);
+  }
+  l->busy = FALSE;
+  pthread_cond_broadcast(&l->idle);
+  pthread_mutex_unlock(&l->lock);
+  return NULL;
+}
+
+library_t *library_new(const tt_callbacks *callbacks, void *context)
+{
+  library_t *l = g_malloc0(sizeof(library_t));
+  l->callbacks = callbacks;
+  l->context = context;
+  pthread_mutex_init(&l->lock, NULL);
+  pthread_cond_init(&l->wake, NULL);
+  pthread_cond_init(&l->idle, NULL);
+  l->marks = g_hash_table_new_full(NULL, NULL, NULL, g_free);
+  l->unsaved = g_hash_table_new(NULL, NULL);
+  l->steps = g_ptr_array_new_with_free_func(g_free);
+  l->imports = g_queue_new();
+  l->wishes = g_queue_new();
+  return l;
+}
+
+void library_free(library_t *l)
+{
+  g_hash_table_destroy(l->marks);
+  g_hash_table_destroy(l->unsaved);
+  g_ptr_array_free(l->steps, TRUE);
+  g_queue_free_full(l->imports, g_free);
+  g_queue_free_full(l->wishes, g_free);
+  pthread_mutex_destroy(&l->lock);
+  pthread_cond_destroy(&l->wake);
+  pthread_cond_destroy(&l->idle);
+  g_free(l);
+}
+
+const char *library_begin(library_t *l)
+{
+  if(dt_image_get_xmp_mode() != DT_WRITE_XMP_NEVER || !dt_image_ignore_sidecars())
+    return "darktable would use the .xmp files next to the photos";
+  // darktable's own setting can lose the whole library if the program is ended
+  // while it writes
+  sqlite3_exec(_db(), "PRAGMA main.journal_mode = WAL; PRAGMA main.synchronous = NORMAL",
+               NULL, NULL, NULL);
+  l->busy = l->running = TRUE;
+  dt_pthread_create(&l->thread, _run, l);
+  return NULL;
+}
+
+void library_end(library_t *l)
+{
+  if(!l->running) return;
+  pthread_mutex_lock(&l->lock);
+  l->end = TRUE;
+  pthread_cond_signal(&l->wake);
+  pthread_mutex_unlock(&l->lock);
+  pthread_join(l->thread, NULL);
+  l->running = FALSE;
+}
+
+void library_wait(library_t *l)
+{
+  pthread_mutex_lock(&l->lock);
+  while(l->running && (l->busy || g_hash_table_size(l->unsaved) || !g_queue_is_empty(l->imports)
+                       || !g_queue_is_empty(l->wishes)) && !l->end)
+    pthread_cond_wait(&l->idle, &l->lock);
+  pthread_mutex_unlock(&l->lock);
+}

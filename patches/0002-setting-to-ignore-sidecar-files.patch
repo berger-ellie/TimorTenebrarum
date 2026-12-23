@@ -1,0 +1,86 @@
+A setting that makes darktable ignore existing sidecar files.
+
+Why: the app shares photo folders with an installed darktable, and starts
+without its ratings and edits. darktable has a setting for not writing .xmp
+files (write_sidecar_files), but none for not reading them: it does so when it
+adds a photo, when it opens one for the first time (Lightroom's files) and when
+it writes metadata into an export. With ignore_sidecar_files=TRUE each of these
+places acts as if there were no such file.
+
+Applies on top of 0001. The setting is off by default, and then nothing changes.
+
+diff --git a/src/common/exif.cc b/src/common/exif.cc
+index dc10ef6d0..686e0194b 100644
+--- a/src/common/exif.cc
++++ b/src/common/exif.cc
+@@ -6309,7 +6309,7 @@ char *dt_exif_xmp_read_string(const dt_imgid_t imgid)
+     // stuff from the source image.
+     dt_image_path_append_version(imgid, input_filename, sizeof(input_filename));
+     g_strlcat(input_filename, ".xmp", sizeof(input_filename));
+-    if(g_file_test(input_filename, G_FILE_TEST_EXISTS))
++    if(!dt_image_ignore_sidecars() && g_file_test(input_filename, G_FILE_TEST_EXISTS))
+     {
+       Exiv2::XmpData sidecarXmpData;
+       std::string xmpPacket;
+@@ -6676,7 +6676,7 @@ gboolean dt_exif_xmp_attach_export(const dt_imgid_t imgid,
+     // stuff from the source image.
+     dt_image_path_append_version(imgid, input_filename, sizeof(input_filename));
+     g_strlcat(input_filename, ".xmp", sizeof(input_filename));
+-    if(g_file_test(input_filename, G_FILE_TEST_EXISTS))
++    if(!dt_image_ignore_sidecars() && g_file_test(input_filename, G_FILE_TEST_EXISTS))
+     {
+       Lock lock;
+       Exiv2::XmpData sidecarXmpData;
+diff --git a/src/common/image.c b/src/common/image.c
+index c5f19866e..06f9bf6b1 100644
+--- a/src/common/image.c
++++ b/src/common/image.c
+@@ -2030,8 +2030,14 @@ static gboolean _valid_glob_match(const char *const name, size_t offset)
+ }
+ #endif /* !_WIN32 */
+ 
++gboolean dt_image_ignore_sidecars(void)
++{
++  return dt_conf_get_bool("ignore_sidecar_files");
++}
++
+ GList* dt_image_find_duplicates(const char* filename)
+ {
++  if(dt_image_ignore_sidecars()) return NULL;
+   // find all duplicates of an image by looking for all possible
+   //   sidecars for the file: file.ext.xmp, file_NN.ext.xmp,
+   //   file_NNN.ext.xmp, and file_NNNN.ext.xmp because a glob() needs
+@@ -2438,7 +2444,7 @@ static dt_imgid_t _image_import_internal(const dt_filmid_t film_id,
+     // dt_image_path_append_version(id, dtfilename, sizeof(dtfilename));
+     g_strlcat(dtfilename, ".xmp", sizeof(dtfilename));
+ 
+-    res = dt_exif_xmp_read(img, dtfilename, FALSE);
++    res = dt_image_ignore_sidecars() || dt_exif_xmp_read(img, dtfilename, FALSE);
+   }
+   // write through to db, but not to xmp.
+   dt_image_cache_write_release(img, DT_IMAGE_CACHE_RELAXED);
+diff --git a/src/common/image.h b/src/common/image.h
+index 93bb2cd5d..13e52dfd2 100644
+--- a/src/common/image.h
++++ b/src/common/image.h
+@@ -567,6 +567,8 @@ int dt_image_get_xmp_rating(const dt_image_t *img);
+ int dt_image_get_xmp_rating_from_flags(const int flags);
+ /** finds all xmp duplicates for the given image in the database. */
+ GList* dt_image_find_duplicates(const char* filename);
++// TRUE if existing sidecar files are not to be read (hidden setting, off by default)
++gboolean dt_image_ignore_sidecars(void);
+ /** get image id by filename */
+ dt_imgid_t dt_image_get_id_full_path(const gchar *filename);
+ /** get image id by film_id and filename */
+diff --git a/src/develop/lightroom.c b/src/develop/lightroom.c
+index 69fbd2cbf..3e994e9a7 100644
+--- a/src/develop/lightroom.c
++++ b/src/develop/lightroom.c
+@@ -331,6 +331,7 @@ typedef struct lr2dt
+ 
+ char *dt_get_lightroom_xmp(const dt_imgid_t imgid)
+ {
++  if(dt_image_ignore_sidecars()) return NULL;
+   char pathname[DT_MAX_FILENAME_LEN];
+   gboolean from_cache = TRUE;
+ 

@@ -1,0 +1,29 @@
+#!/bin/zsh
+# Builds the bridge library and its test program.
+#   ENGINE_BUILD   the build folder of the patched darktable
+#   ENGINE_PREFIX  where it is installed
+#   DEPS_PREFIX    where its libraries are (the conda environment)
+#   BUILD_DIR      where the results go (default: build/ in this repository)
+set -e -o pipefail
+here=${0:a:h}; cd $here
+: ${ENGINE_BUILD:?set ENGINE_BUILD, see README.md} ${ENGINE_PREFIX:?set ENGINE_PREFIX, see README.md} ${DEPS_PREFIX:?set DEPS_PREFIX, see README.md}
+out=${BUILD_DIR:-../build}; mkdir -p $out; out=${out:a}
+# the same compiler settings as darktable's own code
+how=$(ninja -C $ENGINE_BUILD -t commands darktable-mcp)
+compile() { # NAME LIKE: compile src/NAME as darktable compiles its LIKE
+  local line=$(grep -- "-c .*/src/$2\$" <<< $how | head -1)
+  local flags=(${=${line%% -MD *}}) source_dir=${${line##* -c }%/$2}
+  ( cd $ENGINE_BUILD && "${flags[@]}" -I$source_dir -I$here/include -o $out/${1:r}.o -c $here/src/$1 )
+}
+compile timor_bridge.c mcp/dt_bridge.c
+compile library.c mcp/dt_bridge.c
+compile previews.cc common/exif.cc
+rpaths=(-Wl,-rpath,$ENGINE_PREFIX/lib/darktable -Wl,-rpath,$DEPS_PREFIX/lib)
+xcrun clang++ -arch arm64 -dynamiclib -install_name @rpath/libtimorbridge.dylib \
+  $out/timor_bridge.o $out/library.o $out/previews.o \
+  -o $out/libtimorbridge.dylib $ENGINE_PREFIX/lib/darktable/libdarktable.dylib \
+  -L$DEPS_PREFIX/lib -lglib-2.0 -lgobject-2.0 -lomp -lintl -lcairo -lsqlite3 -lexiv2 $rpaths
+for test in bridge_test library_test; do
+  xcrun clang -arch arm64 -O2 -Wall -Iinclude test/$test.c -o $out/$test -L$out -ltimorbridge -Wl,-rpath,$out
+done
+echo "built $out/libtimorbridge.dylib and its test programs"

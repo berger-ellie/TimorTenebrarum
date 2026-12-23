@@ -1,0 +1,67 @@
+Render without darktable's own interface attached.
+
+Why: with gui_attached set, darktable keeps the results a slider needs in its
+cache, which is what makes a preview fast, but three modules then also expect
+their darktable interface data (gui_data) to exist and crash when it is NULL.
+This patch makes them check for it first, as their other code paths already do.
+
+Applies to darktable commit bc1c87af7a22fb3920799fa7f7a2e84f5dd9af70.
+With gui_data present nothing changes, and exports are identical.
+
+diff --git a/src/iop/demosaic.c b/src/iop/demosaic.c
+index 26ac1aba6..d30826a2d 100644
+--- a/src/iop/demosaic.c
++++ b/src/iop/demosaic.c
+@@ -845,7 +845,7 @@ void process(dt_iop_module_t *self,
+   gboolean show_dual = FALSE;
+   gboolean show_capture = FALSE;
+   gboolean show_sigma = FALSE;
+-  const gboolean full_gui = self->dev->gui_attached && fullpipe;
++  const gboolean full_gui = self->dev->gui_attached && g && fullpipe;
+   if(full_gui)
+   {
+     dt_iop_gui_enter_critical_section(self);
+@@ -1174,7 +1174,7 @@ int process_cl(dt_iop_module_t *self,
+   gboolean show_dual = FALSE;
+   gboolean show_capture = FALSE;
+   gboolean show_sigma = FALSE;
+-  const gboolean full_gui = self->dev->gui_attached && fullpipe;
++  const gboolean full_gui = self->dev->gui_attached && g && fullpipe;
+   if(full_gui)
+   {
+     dt_iop_gui_enter_critical_section(self);
+diff --git a/src/iop/filmicrgb.c b/src/iop/filmicrgb.c
+index d20276682..b45aaf378 100644
+--- a/src/iop/filmicrgb.c
++++ b/src/iop/filmicrgb.c
+@@ -2122,7 +2122,7 @@ void process(dt_iop_module_t *self,
+     && mask_clipped_pixels(in, mask, data->normalize, data->reconstruct_feather, roi_out->width, roi_out->height);
+ 
+   // display mask and exit
+-  if(self->dev->gui_attached && dt_pipe_is_full(piece->pipe) && mask)
++  if(self->dev->gui_attached && self->gui_data && dt_pipe_is_full(piece->pipe) && mask)
+   {
+     const dt_iop_filmicrgb_gui_data_t *g = self->gui_data;
+ 
+@@ -2469,7 +2469,7 @@ int process_cl(dt_iop_module_t *self,
+   clipped = NULL;
+ 
+   // display mask and exit
+-  if(self->dev->gui_attached && dt_pipe_is_full(piece->pipe))
++  if(self->dev->gui_attached && self->gui_data && dt_pipe_is_full(piece->pipe))
+   {
+     const dt_iop_filmicrgb_gui_data_t *g = self->gui_data;
+     dt_iop_gui_enter_critical_section(self);
+diff --git a/src/iop/toneequal.c b/src/iop/toneequal.c
+index eccf8f1dd..016fb8004 100644
+--- a/src/iop/toneequal.c
++++ b/src/iop/toneequal.c
+@@ -1073,7 +1073,7 @@ void toneeq_process(dt_iop_module_t *self,
+   gboolean cached = FALSE;
+ 
+   gboolean mask_display = FALSE;
+-  if(self->dev->gui_attached)
++  if(self->dev->gui_attached && g)
+   {
+     /** Let's do all of this inside a gui critical section block,
+         As that is guarded with a recursive mutex we don't have to fiddle around
