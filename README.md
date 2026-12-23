@@ -2,14 +2,21 @@
 
 A photo editor for the Mac with darktable's engine and an interface of its own.
 
-This is stage 1, a proof: a bare window with one photo and one Exposure slider,
-drawn by our own bridge to the engine. It is not the real interface.
+So far it can do the first part of Culling: import a folder, show its photos in
+a grid, and mark them with stars, color labels and Reject. Adjust, Edit and
+Export come later. A separate test app shows one photo with one Exposure slider.
+
+Photos stay where they are, and nothing in their folders is changed. Marks are
+kept in the app's own library. Sidecar files (`.xmp`) are neither read nor
+written, so an installed darktable and this app do not affect each other.
 
 | Folder | What it holds |
 | --- | --- |
 | `patches/` | the changes to darktable, as small as possible |
 | `bridge/` | a C library that runs darktable's engine without its GTK interface; Swift can import it. `include/timor_bridge.h` describes it |
-| `mac/` | the test app: SwiftUI controls and a photo view drawn with Metal |
+| `mac/Timor/` | the app |
+| `mac/Test/` | the test app: one slider, and a photo view drawn with Metal |
+| `mac/Shared/` | the engine for Swift, used by both |
 
 ## Building
 
@@ -41,7 +48,7 @@ export PKG_CONFIG_LIBDIR=$DEPS_PREFIX/lib/pkgconfig:$DEPS_PREFIX/share/pkgconfig
 export CC=/usr/bin/clang CXX=/usr/bin/clang++
 ```
 
-**3. darktable, with the patch**
+**3. darktable, with the patches**
 
 ```sh
 git clone https://github.com/darktable-org/darktable.git $WORK/darktable
@@ -62,8 +69,8 @@ cd -
 
 ```sh
 bridge/build.sh
-mac/build.sh
-open "$BUILD_DIR/Timor test.app"
+mac/build.sh        # or: mac/build.sh Test
+open "$BUILD_DIR/Timor.app"
 ```
 
 The app finds the engine and the libraries where they were built, so it only
@@ -72,7 +79,25 @@ not touch an installed darktable.
 
 ## Testing
 
-Without a window: speed, memory, errors, exports. The program's own text lists
+The library, without a window: import, marks, undo, a restart, a crash, and
+that a folder with raw and `.xmp` files stays exactly as it was. It needs a
+folder with a few raw files, which it copies, and a new folder to work in.
+
+```sh
+WORK_DIR=$WORK/library-test bridge/test/library-test.sh raw-files
+```
+
+The app, in its window: it imports a folder, scrolls, presses keys that only the
+app gets, checks the marks, writes a report, and closes. Use a new `TIMOR_DATA_DIR`,
+and more than 200 photos for `--keys` and `--check`. With `--compare` and the
+`marks.txt` of an earlier run it checks that the marks are still there.
+
+```sh
+TIMOR_DATA_DIR=$WORK/test-data "$BUILD_DIR/Timor.app/Contents/MacOS/Timor" \
+  --self-test report-folder --import photo-folder --scroll --keys 48 --check
+```
+
+Editing, without a window: speed, memory, errors, exports. The program's own text lists
 its commands.
 
 ```sh
@@ -80,13 +105,22 @@ $BUILD_DIR/bridge_test $ENGINE_PREFIX $BUILD_DIR/test-data gpu view 3600 1932 0 
   open photo.nef edit bridge/test/heavy.edit drag 120 8.3 memory export out.tif
 ```
 
-In the window: it opens for about a minute, moves the slider by itself with
+Editing, in the test app: it opens for about a minute, moves the slider by itself with
 events that only the app gets, writes a report, and closes.
 
 ```sh
 "$BUILD_DIR/Timor test.app/Contents/MacOS/TimorTest" --self-test photo.nef report-folder \
   --edit bridge/test/heavy.edit --drags 6 --seconds 4
 ```
+
+## How the grid stays fast
+
+- Thumbnails are the previews that cameras put into their files. The engine
+  only draws one if there is none. They can look different from the photo once
+  it is opened for editing, which starts from the raw data.
+- A mark counts at once in memory and is written to the library behind that.
+- Only the rows on screen exist as views. Pictures load in the background, the
+  ones on screen first, and a fast scroll drops what it has passed.
 
 ## How a slider stays fast
 
@@ -101,6 +135,10 @@ events that only the app gets, writes a report, and closes.
 
 ## Known limits
 
+- A raw file and a JPEG of the same photo appear as two photos.
+- An import includes subfolders. A file that is cut off but has readable
+  camera data is imported, and only fails when it is opened.
+- Photos can't be removed from the library or searched for after a move yet.
 - Haze removal measures the haze in the part of the photo that is rendered. At
   100 % zoom it can therefore look different from the whole photo and from the
   export.
