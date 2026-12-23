@@ -11,50 +11,89 @@
 import AppKit
 import SwiftUI
 
-/// The library as the window shows it: photos, selection, marks and imports.
+/// The library as the window shows it: photos, views, selection, marks, filters
+/// and imports.
 @MainActor
 final class Library: ObservableObject {
+    enum Tab: String, CaseIterable {
+        case culling = "Culling", adjust = "Adjust", edit = "Edit", export = "Export"
+    }
+
+    enum Mode: String, CaseIterable {
+        case grid = "Grid", single = "Single", compare = "Compare", survey = "Survey"
+    }
+
     let engine = Engine()
-    let thumbnails = Thumbnails()
+    let thumbnails = Thumbnails(), pictures = Pictures(), zoom = Zoom()
 
     @Published private(set) var isReady = false
     @Published private(set) var problem: String?
+    @Published var tab = Tab.culling
+    @Published private(set) var mode = Mode.grid
     /// How many photos there are, are shown, and are selected.
-    @Published private(set) var counts = (all: 0, shown: 0, selected: 0)
+    @Published private(set) var counts = (all: 0, shown: 0, selected: 0, rejected: 0)
     /// The photo in the sidebar, where the arrow keys start.
     @Published private(set) var current: Photo?
     @Published private(set) var large: CGImage?
-    @Published var showsRejected = false { didSet { if showsRejected != oldValue { save(); filter() } } }
+    @Published private(set) var isCutOff = false
+    /// Compare: what stays, and what it is compared with.
+    @Published private(set) var favorite: Photo?
+    @Published private(set) var challenger: Photo?
+    @Published private(set) var survey: [Photo] = []
+    @Published var showsPeaking = false { didSet { pictures.showsPeaking = showsPeaking; refreshPictures() } }
     @Published var movesOn = true { didSet { if movesOn != oldValue { save() } } }
 
-    @Published var tab = AppView.Tab.culling
+    @Published var filter = Filter() { didSet { if filter != oldValue { filterChanged() } } }
+    @Published private(set) var albums = SmartAlbums()
+    /// All tags with how many photos have them, and the ones used last.
+    @Published private(set) var tags: [String: Int] = [:]
+    @Published private(set) var recentTags: [String] = []
+    /// How many photos were just removed, until something else is done.
+    @Published private(set) var removed = 0
+
+    /// Which filters are open, and requests to type into the two fields.
+    @Published var openFilter: FilterBar.Heading?
+    /// The filters are about to get a name.
+    @Published var isNaming = false
+    @Published private(set) var finding = 0
+    @Published private(set) var tagging = 0
 
     /// The import that runs or has just ended.
     @Published private(set) var importing: ImportNews?
-    @Published private(set) var unreadable: [(path: String, reason: String)] = []
+    @Published private(set) var troubles: [(path: String, reason: String, isAdded: Bool)] = []
 
     /// The grid. It is told about every change, so it does not have to compare.
     weak var grid: GridView?
     var onMarked: () -> Void = {} // for the measurements
 
     private(set) var photos: [Photo] = []     // by folder and name
-    private(set) var shown: [Int] = []        // the ones in the grid, as places in photos
+    private(set) var shown: [Int] = []        // the ones that match the filter, as places in photos
     private(set) var selection: Set<Int32> = []
+    /// If several photos were selected in the grid, the other views stay with them.
+    @Published private(set) var scope: [Int32]?
     private var places: [Int32: Int] = [:]    // where each photo is in photos
     private var shownPlaces: [Int32: Int] = [:]
     private var anchor: Int32?
+    private var direction = 1                 // of the last step, for what is prepared
+    private var matches: (Photo) -> Bool = { _ in true }
     private var steps = (undo: 0, redo: 0)
-    private var settingsFile: URL?
+    private var data: URL?
+    /// Survey shows no more than this: more would be too small to judge.
+    static let mostInSurvey = 24
 
     // MARK: start and end
 
     func start(_ folders: Engine.Folders) {
-        settingsFile = URL(fileURLWithPath: folders.data + "/app.json")
-        if let data = settingsFile.flatMap({ try? Data(contentsOf: $0) }),
-           let settings = try? JSONDecoder().decode(Settings.self, from: data) {
-            showsRejected = settings.showsRejected
+        let data = URL(fileURLWithPath: folders.data)
+        if let saved = try? Data(contentsOf: data.appendingPathComponent("app.json")),
+           let settings = try? JSONDecoder().decode(Settings.self, from: saved) {
             movesOn = settings.movesOn
+            recentTags = settings.recentTags
+            filter = settings.filter
         }
+        albums = SmartAlbums(data.appendingPathComponent("smart-albums.json"))
+        self.data = data
+        matches = filter.matcher()
         engine.onStarted = { [weak self] error in
             guard let self else { return }
             if let error { problem = "The photo library can’t be opened: \(error)."; return }
@@ -64,14 +103,21 @@ final class Library: ObservableObject {
         }
         engine.onImport = { [weak self] in self?.imported($0) }
         engine.onThumbnail = { [weak self] in self?.thumbnails.rendered($0, $1) }
+        engine.onFull = { [weak self] in self?.pictures.rendered($0, $1) }
         engine.onUnsaved = { [weak self] id in
             guard let self, let place = places[id] else { return }
             problem = "The marks of \(photos[place].name) could not be stored. Is the disk full?"
+        }
+        zoom.onChange = { [weak self] in self?.pictures.isZoomed = $0 }
+        pictures.renderFull = { [weak self] in self?.engine.renderFull($0) }
+        pictures.onChange = { [weak self] id in
+            for view in self?.zoom.all ?? [] where view.photo?.id == id { view.refresh() }
         }
         thumbnails.render = { [weak self] in self?.engine.renderThumbnail($0, atLeast: $1) }
         thumbnails.onLoaded = { [weak self] ids in
             guard let self else { return }
             grid?.refresh(ids)
+            for view in zoom.all where ids.contains(view.photo?.id ?? 0) { view.refresh() }
             // until the large picture is there, or if there is none
             if large == nil, let current, ids.contains(current.id), case .image(let small)? = thumbnails[current.id] { large = small }
         }
@@ -79,12 +125,22 @@ final class Library: ObservableObject {
     }
 
     private struct Settings: Codable {
-        var showsRejected: Bool, movesOn: Bool
+        var movesOn: Bool, recentTags: [String], filter: Filter
     }
 
     private func save() {
-        guard let settingsFile else { return }
-        try? JSONEncoder().encode(Settings(showsRejected: showsRejected, movesOn: movesOn)).write(to: settingsFile)
+        guard let data else { return }
+        try? JSONEncoder().encode(Settings(movesOn: movesOn, recentTags: recentTags, filter: filter))
+            .write(to: data.appendingPathComponent("app.json"), options: .atomic)
+    }
+
+    func find() { openFilter = .text; finding += 1 }
+    func typeTag() { if !selection.isEmpty { tagging += 1 } }
+
+    /// Keys go to the photos again, not to a text field.
+    func takeKeys() {
+        guard let grid, let window = grid.window, window.firstResponder !== grid else { return }
+        window.makeFirstResponder(grid)
     }
 
     // MARK: the list
@@ -94,13 +150,14 @@ final class Library: ObservableObject {
         return a.name.localizedStandardCompare(b.name) == .orderedAscending
     }
 
-    private func add(_ new: [Photo]) {
-        let new = new.filter { places[$0.id] == nil }
-        guard !new.isEmpty else { return }
+    private func add(_ all: [Photo]) {
+        guard !all.isEmpty else { return }
+        for photo in all { places[photo.id].map { photos[$0] = photo } } // removed ones that came back
+        let new = all.filter { places[$0.id] == nil }
         // an import adds in this order already, so this is mostly a check
         let ordered = zip(new, new.dropFirst()).allSatisfy { !isBefore($1, $0) }
         let sorted = ordered ? new : new.sorted(by: isBefore)
-        if let last = photos.last, isBefore(sorted[0], last) {
+        if let last = photos.last, let first = sorted.first, isBefore(first, last) {
             var all: [Photo] = [], rest = sorted[...]
             all.reserveCapacity(photos.count + sorted.count)
             for photo in photos {
@@ -112,40 +169,183 @@ final class Library: ObservableObject {
             photos += sorted
         }
         places = Dictionary(uniqueKeysWithValues: photos.indices.map { (photos[$0].id, $0) })
-        filter()
+        if all.contains(where: { !$0.marks.tags.isEmpty }) { countTags() }
+        arrange()
     }
 
-    private func filter() {
-        shown = photos.indices.filter { showsRejected || !photos[$0].marks.rejected }
+    private func filterChanged() {
+        matches = filter.matcher()
+        save()
+        arrange()
+    }
+
+    /// The photos that arrow keys go through, in order.
+    private var lane: [Int32] {
+        if let scope, mode != .grid { return scope.filter { shownPlaces[$0] != nil } }
+        return shown.map { photos[$0].id }
+    }
+
+    /// Apply the filter, and go on with a neighbor if the current photo is gone.
+    private func arrange() {
+        let before = lane
+        shown = photos.indices.filter { matches(photos[$0]) }
         shownPlaces = Dictionary(uniqueKeysWithValues: shown.indices.map { (photos[shown[$0]].id, $0) })
-        let left = selection.filter { shownPlaces[$0] != nil }
-        if left.count != selection.count || (current.map { shownPlaces[$0.id] == nil } ?? false) {
-            selection = left
-            if current.map({ shownPlaces[$0.id] == nil }) ?? false {
-                setCurrent(left.min { shownPlaces[$0]! < shownPlaces[$1]! })
-            }
+        func near(_ id: Int32, except other: Int32? = nil) -> Int32? {
+            let at = before.firstIndex(of: id) ?? 0
+            func isThere(_ id: Int32) -> Bool { shownPlaces[id] != nil && id != other }
+            return before[at...].first(where: isThere) ?? before[..<at].last(where: isThere)
         }
-        grid?.reload()
+        if mode == .compare {
+            if let old = favorite, shownPlaces[old.id] == nil {
+                let new = challenger.flatMap { shownPlaces[$0.id] == nil ? near($0.id) : $0.id } ?? near(old.id)
+                favorite = new.map(photo)
+                if challenger?.id == new { challenger = new.flatMap { near($0, except: $0) }.map(photo) }
+            }
+            if let old = challenger, shownPlaces[old.id] == nil { challenger = near(old.id, except: favorite?.id).map(photo) }
+        }
+        let left = selection.filter { shownPlaces[$0] != nil }
+        if let old = current, shownPlaces[old.id] == nil {
+            let next = mode == .compare ? (challenger ?? favorite)?.id : near(old.id) ?? lane.first
+            selection = next.map { [$0] } ?? []
+            anchor = next
+            setCurrent(next)
+            grid?.reload()
+            grid?.selectionChanged(reveal: next)
+        } else {
+            selection = left
+            grid?.reload()
+            if current == nil, let first = shown.first { select(photos[first].id) }
+        }
         count()
+        showPictures()
     }
 
     private func count() {
-        let new = (all: photos.count, shown: shown.count, selected: selection.count)
+        let there = photos.lazy.filter { !$0.marks.removed }
+        let new = (all: there.count, shown: shown.count, selected: selection.count, rejected: there.filter(\.marks.rejected).count)
         if new != counts { counts = new }
     }
 
     /// The photo at this place in the grid.
     func photo(at place: Int) -> Photo { photos[shown[place]] }
     func place(of id: Int32) -> Int? { shownPlaces[id] }
+    private func photo(_ id: Int32) -> Photo { photos[places[id]!] }
+    var selected: [Photo] { selection.compactMap { places[$0] }.sorted().map { photos[$0] } }
+
+    /// Where the current photo is among those the arrow keys go through.
+    var position: (place: Int, count: Int)? {
+        if scope == nil || mode == .grid { return current.flatMap { shownPlaces[$0.id] }.map { ($0 + 1, shown.count) } }
+        let lane = lane
+        return current.flatMap { lane.firstIndex(of: $0.id) }.map { ($0 + 1, lane.count) }
+    }
+
+    /// The values photos have in this field, counted once for each change.
+    func choices(_ field: Filter.Field) -> [(value: String, count: Int)] {
+        if choicesFor.filter != filter || choicesFor.revision != revision { choicesFor = (filter, revision, [:]) }
+        if let known = choicesFor.values[field] { return known }
+        let new = filter.choices(field, photos)
+        choicesFor.values[field] = new
+        return new
+    }
+    private var choicesFor: (filter: Filter, revision: Int, values: [Filter.Field: [(value: String, count: Int)]]) = (Filter(), -1, [:])
+    private var revision = 0
+
+    // MARK: views
+
+    func show(_ new: Mode) {
+        guard new != mode, isReady else { return }
+        let old = mode
+        if old == .grid, selection.count > 1 { scope = shown.map { photos[$0].id }.filter(selection.contains) }
+        if new == .grid {
+            if let scope { selection = Set(scope.filter { shownPlaces[$0] != nil }) }
+            scope = nil
+        }
+        mode = new
+        let active = current?.id
+        if new == .survey {
+            if scope == nil { scope = old == .compare ? [favorite?.id, challenger?.id].compactMap { $0 } : active.map { [$0] } ?? [] }
+        } else if new == .compare {
+            if (scope?.count ?? 2) < 2 { scope = nil }
+            let lane = lane
+            // from the grid: the first one that was selected; else what one was looking at
+            favorite = (old == .grid && scope != nil ? lane.first : active ?? lane.first).map(photo)
+            let at = favorite.flatMap { lane.firstIndex(of: $0.id) } ?? 0
+            challenger = (at + 1 < lane.count ? lane[at + 1] : at > 0 ? lane[at - 1] : nil).map(photo)
+        }
+        if new != .grid {
+            select(new == .compare ? (challenger ?? favorite)?.id : active ?? lane.first)
+        } else {
+            favorite = nil
+            challenger = nil
+            grid?.selectionChanged(reveal: active)
+            count()
+        }
+        if old == .grid { zoom.set(nil) }
+        showPictures()
+        takeKeys()
+    }
+
+    /// Single and Compare go through all photos again, not only the selected ones.
+    func leaveScope() {
+        scope = nil
+        showPictures()
+    }
+
+    func removeFromSurvey(_ id: Int32) {
+        let before = lane, at = before.firstIndex(of: id) ?? 0
+        scope?.removeAll { $0 == id }
+        if selection.contains(id) || current?.id == id {
+            let left = lane
+            select(left.isEmpty ? nil : left[min(at, left.count - 1)])
+        }
+        showPictures()
+    }
+
+    func makeFavorite() {
+        guard mode == .compare, let new = challenger, let old = favorite else { return }
+        favorite = new
+        // on with the one after it, or back to the old favorite if it was the last
+        let lane = lane, at = lane.firstIndex(of: new.id) ?? 0
+        let next: Int32 = lane[at...].dropFirst().first(where: { $0 != old.id }) ?? old.id
+        challenger = photo(next)
+        select(next)
+    }
+
+    /// Which large pictures are on screen, and which come next.
+    private func showPictures() {
+        revision += 1
+        switch mode {
+        case .grid: pictures.forgetAll()
+        case .single:
+            pictures.want(current.map { [$0] } ?? [], ahead: neighbors(current?.id, [direction, 2 * direction, -direction, 3 * direction]))
+        case .compare:
+            pictures.want([favorite, challenger].compactMap { $0 }, ahead: neighbors(challenger?.id, [direction, 2 * direction, -direction]))
+        case .survey:
+            let new = Array(lane.prefix(Self.mostInSurvey)).map(photo)
+            if new.map(\.id) != survey.map(\.id) || new.map(\.marks) != survey.map(\.marks) { survey = new }
+            pictures.want(survey, ahead: [])
+        }
+        if mode != .survey, !survey.isEmpty { survey = [] }
+    }
+
+    private func neighbors(_ id: Int32?, _ steps: [Int]) -> [Photo] {
+        let lane = lane
+        guard let at = id.flatMap({ lane.firstIndex(of: $0) }) else { return [] }
+        return steps.compactMap { lane.indices.contains(at + $0) ? photo(lane[at + $0]) : nil }.filter { $0.id != favorite?.id }
+    }
+
+    private func refreshPictures() { zoom.all.forEach { $0.refresh() } }
 
     // MARK: selection
 
     func select(_ id: Int32?, reveal: Bool = true) {
+        if mode == .compare, let id, id != favorite?.id, id != challenger?.id { challenger = photo(id) }
         selection = id.map { [$0] } ?? []
         anchor = id
         setCurrent(id)
         grid?.selectionChanged(reveal: reveal ? id : nil)
         count()
+        if mode != .grid { showPictures() }
     }
 
     /// Cmd and a click.
@@ -170,27 +370,39 @@ final class Library: ObservableObject {
     }
 
     func selectAll() {
-        guard !shown.isEmpty else { return }
-        selection = Set(shown.map { photos[$0].id })
-        if current == nil { setCurrent(photo(at: 0).id) }
+        guard !shown.isEmpty, mode == .grid || mode == .survey else { return }
+        selection = Set(lane)
+        if current == nil { setCurrent(lane.first) }
         grid?.selectionChanged(reveal: nil)
         count()
     }
 
     /// Arrow keys. Stays at the first and the last photo.
     func move(by step: Int, extending: Bool = false) {
-        guard !shown.isEmpty else { return }
-        guard let id = current?.id, let place = shownPlaces[id] else { return select(photo(at: 0).id) }
-        let target = place + step
-        // up from the first row and down from the last one do nothing
-        if !shown.indices.contains(target), abs(step) > 1 { return }
-        let next = photo(at: min(max(target, 0), shown.count - 1)).id
-        extending ? extend(to: next) : select(next)
+        guard !shown.isEmpty, step != 0 else { return }
+        direction = step > 0 ? 1 : -1
+        if mode == .grid {
+            guard let id = current?.id, let place = shownPlaces[id] else { return select(photo(at: 0).id) }
+            let target = place + step
+            // up from the first row and down from the last one do nothing
+            if !shown.indices.contains(target), abs(step) > 1 { return }
+            let next = photo(at: min(max(target, 0), shown.count - 1)).id
+            extending ? extend(to: next) : select(next)
+        } else {
+            // in Compare this is always about the challenger
+            let lane = lane.filter { mode != .compare || $0 != favorite?.id }
+            let from = mode == .compare ? challenger?.id : current?.id
+            guard let at = from.flatMap({ lane.firstIndex(of: $0) }) else { return select(lane.first) }
+            select(lane[min(max(at + direction, 0), lane.count - 1)])
+        }
     }
 
     private func setCurrent(_ id: Int32?) {
         let photo = id.flatMap { places[$0] }.map { photos[$0] }
-        if photo?.id != current?.id { loadLarge(photo) }
+        if photo?.id != current?.id {
+            loadLarge(photo)
+            isCutOff = photo.map { $0.isRaw && Engine.isCutOff($0.path) } ?? false
+        }
         current = photo
     }
 
@@ -208,14 +420,14 @@ final class Library: ObservableObject {
         apply(mark, to: Array(selection), moving: movesOn && selection.count == 1)
     }
 
-    /// A click under a photo: marks that one, or the selection it belongs to.
+    /// A click on a photo's marks: that one, or the selection it belongs to.
     func mark(_ mark: Mark, clicked id: Int32) {
         if !selection.contains(id) { select(id, reveal: false) }
         apply(mark, to: Array(selection), moving: false)
+        takeKeys()
     }
 
     private func apply(_ mark: Mark, to ids: [Int32], moving: Bool) {
-        let place = ids.compactMap { shownPlaces[$0] }.min() ?? 0
         let changes: Engine.Changes
         switch mark {
         case .stars(let stars): changes = engine.setStars(stars, of: ids)
@@ -224,15 +436,57 @@ final class Library: ObservableObject {
             let all = ids.allSatisfy { places[$0].map { photos[$0].marks.rejected } ?? true }
             changes = engine.setRejected(!all, of: ids)
         }
-        if !changes.isEmpty {
-            steps = (steps.undo + 1, 0)
-            onMarked()
+        step(changes)
+        let before = current?.id
+        direction = 1
+        take(changes) // goes on by itself if the photo is filtered out now
+        if moving, current?.id == before, mode != .compare || before != favorite?.id { move(by: 1) }
+    }
+
+    /// One more step to undo.
+    private func step(_ changes: Engine.Changes) {
+        guard !changes.isEmpty else { return }
+        steps = (steps.undo + 1, 0)
+        if removed > 0 { removed = 0 }
+        onMarked()
+    }
+
+    /// Give the selected photos a tag, or take it from them.
+    func tag(_ name: String, _ on: Bool) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !selection.isEmpty else { return }
+        // the same word in other letters is the same tag
+        let known = tags.keys.first { Filter.folded($0) == Filter.folded(name) } ?? name
+        let changes = engine.setTag(known, on, of: Array(selection))
+        step(changes)
+        take(changes)
+        if on {
+            recentTags = Array(([known] + recentTags.filter { $0 != known }).prefix(8))
+            save()
         }
-        if take(changes) { // some left the grid: go on with the one that took their place
-            select(shown.isEmpty ? nil : photo(at: min(place, shown.count - 1)).id)
-        } else if moving {
-            move(by: 1)
-        }
+    }
+
+    /// How many of the selected photos have each tag.
+    var selectedTags: [(name: String, count: Int)] {
+        var counts: [String: Int] = [:]
+        for photo in selected { for tag in photo.marks.tags { counts[tag, default: 0] += 1 } }
+        return counts.map { ($0.key, $0.value) }.sorted { $0.0.localizedStandardCompare($1.0) == .orderedAscending }
+    }
+
+    private func countTags() {
+        var new: [String: Int] = [:]
+        for photo in photos where !photo.marks.removed { for tag in photo.marks.tags { new[tag, default: 0] += 1 } }
+        if new != tags { tags = new }
+    }
+
+    /// Out of the library. Nothing happens to the files.
+    func removeSelected() {
+        guard !selection.isEmpty else { return }
+        let changes = engine.remove(Array(selection))
+        step(changes)
+        take(changes)
+        removed = changes.count
+        takeKeys()
     }
 
     var canUndo: Bool { steps.undo > 0 }
@@ -250,32 +504,61 @@ final class Library: ObservableObject {
         returnTo(engine.redo())
     }
 
+    func closeNotice() { removed = 0 }
+
     /// Show the marks that changed, and go to the photos they belong to.
     private func returnTo(_ changes: Engine.Changes) {
+        if removed > 0 { removed = 0 }
         take(changes)
         let ids = changes.map(\.id).filter { shownPlaces[$0] != nil }
         guard let first = ids.min(by: { shownPlaces[$0]! < shownPlaces[$1]! }) else { return }
+        if let scope, mode != .grid, !scope.contains(first) {
+            if mode == .survey { return } // it is not among these
+            leaveScope()
+        }
         select(first)
-        if ids.count > 1 {
-            selection = Set(ids)
+        if ids.count > 1, mode == .grid || mode == .survey {
+            selection = Set(ids.filter { mode == .grid || scope?.contains($0) ?? false })
             grid?.selectionChanged(reveal: first)
             count()
         }
     }
 
-    /// Returns whether photos came into the grid or left it.
-    @discardableResult
-    private func take(_ changes: Engine.Changes) -> Bool {
-        var moved = false
+    private func take(_ changes: Engine.Changes) {
+        guard !changes.isEmpty else { return }
+        var moved = false, tagged = false
         for (id, marks) in changes {
             guard let place = places[id] else { continue }
-            moved = moved || photos[place].marks.rejected != marks.rejected && !showsRejected
+            tagged = tagged || photos[place].marks.tags != marks.tags || photos[place].marks.removed != marks.removed
             photos[place].marks = marks
+            moved = moved || matches(photos[place]) != (shownPlaces[id] != nil)
             if current?.id == id { current = photos[place] }
+            if favorite?.id == id { favorite = photos[place] }
+            if challenger?.id == id { challenger = photos[place] }
         }
-        if moved { filter() } else { grid?.refresh(changes.map(\.id)) }
-        return moved
+        if tagged { countTags() }
+        if moved {
+            arrange()
+        } else {
+            grid?.refresh(changes.map(\.id))
+            count()
+            showPictures()
+        }
     }
+
+    // MARK: smart albums
+
+    var album: String? { albums.name(of: filter) }
+
+    func saveAlbum(_ name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        if !albums.set(name, filter) { problem = "The smart album could not be stored. Is the disk full?" }
+        takeKeys()
+    }
+
+    func openAlbum(_ name: String) { albums[name].map { filter = $0 } }
+    func deleteAlbum(_ name: String) { _ = albums.set(name, nil) }
 
     // MARK: import
 
@@ -293,24 +576,23 @@ final class Library: ObservableObject {
     func importFolder(_ path: String) {
         if importing?.finished ?? true {
             importing = ImportNews(folder: path)
-            unreadable = []
+            troubles = []
         }
         engine.importFolder(path)
     }
 
     func stopImport() { engine.stopImport() }
-    func closeImport() { importing = nil; unreadable = [] }
+    func closeImport() { importing = nil; troubles = [] }
 
     private func imported(_ news: ImportNews) {
         add(news.photos)
-        if current == nil, let first = shown.first { select(photos[first].id) }
-        unreadable += news.problems
+        troubles += news.problems
         var news = news
         news.photos = []
         importing = news
     }
 
-    // MARK: the larger picture
+    // MARK: the larger picture in the sidebar
 
     private let decoding = DispatchQueue(label: "large picture", qos: .userInteractive)
     private var ahead: [(id: Int32, image: CGImage)] = [] // the last few, and the next one
@@ -331,6 +613,7 @@ final class Library: ObservableObject {
     }
 
     private func decode(_ photo: Photo) {
+        guard mode == .grid else { return } // the others show it large anyway
         decoding.async { [weak self] in
             // skip it if the selection has gone on in the meantime
             let wanted = DispatchQueue.main.sync { () -> Bool in

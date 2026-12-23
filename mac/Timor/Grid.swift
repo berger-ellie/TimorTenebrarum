@@ -195,12 +195,14 @@ final class GridView: NSView {
 
     override func keyDown(with event: NSEvent) {
         guard library.tab == .culling else { return super.keyDown(with: event) }
-        let extending = event.modifierFlags.contains(.shift)
+        let extending = event.modifierFlags.contains(.shift), isGrid = library.mode == .grid
         switch event.specialKey {
         case .leftArrow: library.move(by: -1, extending: extending)
         case .rightArrow: library.move(by: 1, extending: extending)
-        case .upArrow: library.move(by: -columns, extending: extending)
-        case .downArrow: library.move(by: columns, extending: extending)
+        case .upArrow: library.move(by: isGrid ? -columns : -1, extending: extending)
+        case .downArrow: library.move(by: isGrid ? columns : 1, extending: extending)
+        case .carriageReturn, .enter: library.show(isGrid ? .single : .grid)
+        case .delete, .deleteForward: if !event.isARepeat { library.removeSelected() }
         default:
             // the menu shows these keys, but they are only for the grid: in a
             // dialog or a text field they are text
@@ -211,6 +213,14 @@ final class GridView: NSView {
                 if !event.isARepeat { library.mark(.stars(stars)) }
             } else if key == "x" {
                 if !event.isARepeat { library.mark(.reject) }
+            } else if key == "\u{1b}", !isGrid {
+                library.show(.grid)
+            } else if key == "z", !isGrid {
+                if !event.isARepeat { library.zoom.toggle() }
+            } else if key == "p", !isGrid {
+                if !event.isARepeat { library.showsPeaking.toggle() }
+            } else if key == "f", library.mode == .compare {
+                if !event.isARepeat { library.makeFavorite() }
             } else {
                 super.keyDown(with: event)
             }
@@ -330,6 +340,7 @@ final class Cell: NSView, NSViewToolTipOwner {
         case nil:
             if event.modifierFlags.contains(.command) { library.toggle(photo.id) }
             else if event.modifierFlags.contains(.shift) { library.extend(to: photo.id) }
+            else if event.clickCount == 2 { library.show(.single) }
             else { library.select(photo.id) }
         }
     }
