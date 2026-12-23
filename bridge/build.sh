@@ -9,14 +9,21 @@ here=${0:a:h}; cd $here
 : ${ENGINE_BUILD:?set ENGINE_BUILD, see README.md} ${ENGINE_PREFIX:?set ENGINE_PREFIX, see README.md} ${DEPS_PREFIX:?set DEPS_PREFIX, see README.md}
 out=${BUILD_DIR:-../build}; mkdir -p $out; out=${out:a}
 # the same compiler settings as darktable's own code
-line=$(ninja -C $ENGINE_BUILD -t commands darktable-mcp | grep -- '-c .*mcp/dt_bridge.c$')
-flags=(${=${line%% -MD *}})
-source_dir=${${line##* -c }%/mcp/dt_bridge.c}
-( cd $ENGINE_BUILD && "${flags[@]}" -I$source_dir -I$here/include -o $out/timor_bridge.o -c $here/src/timor_bridge.c )
+how=$(ninja -C $ENGINE_BUILD -t commands darktable-mcp)
+compile() { # NAME LIKE: compile src/NAME as darktable compiles its LIKE
+  local line=$(grep -- "-c .*/src/$2\$" <<< $how | head -1)
+  local flags=(${=${line%% -MD *}}) source_dir=${${line##* -c }%/$2}
+  ( cd $ENGINE_BUILD && "${flags[@]}" -I$source_dir -I$here/include -o $out/${1:r}.o -c $here/src/$1 )
+}
+compile timor_bridge.c mcp/dt_bridge.c
+compile library.c mcp/dt_bridge.c
+compile previews.cc common/exif.cc
 rpaths=(-Wl,-rpath,$ENGINE_PREFIX/lib/darktable -Wl,-rpath,$DEPS_PREFIX/lib)
-xcrun clang -arch arm64 -dynamiclib -install_name @rpath/libtimorbridge.dylib $out/timor_bridge.o \
+xcrun clang++ -arch arm64 -dynamiclib -install_name @rpath/libtimorbridge.dylib \
+  $out/timor_bridge.o $out/library.o $out/previews.o \
   -o $out/libtimorbridge.dylib $ENGINE_PREFIX/lib/darktable/libdarktable.dylib \
-  -L$DEPS_PREFIX/lib -lglib-2.0 -lgobject-2.0 -lomp -lintl -lcairo $rpaths
-xcrun clang -arch arm64 -O2 -Wall -Iinclude test/bridge_test.c -o $out/bridge_test \
-  -L$out -ltimorbridge -Wl,-rpath,$out
-echo "built $out/libtimorbridge.dylib and $out/bridge_test"
+  -L$DEPS_PREFIX/lib -lglib-2.0 -lgobject-2.0 -lomp -lintl -lcairo -lsqlite3 -lexiv2 $rpaths
+for test in bridge_test library_test; do
+  xcrun clang -arch arm64 -O2 -Wall -Iinclude test/$test.c -o $out/$test -L$out -ltimorbridge -Wl,-rpath,$out
+done
+echo "built $out/libtimorbridge.dylib and its test programs"

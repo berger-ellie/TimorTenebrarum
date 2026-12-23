@@ -13,6 +13,12 @@
  * except tt_wait() and tt_stop(). Results come back through the callbacks,
  * which run on the engine's thread: hand them to your main thread there.
  *
+ * The photo library has a second thread, so that marks and imports do not wait
+ * for a picture. Its callbacks run there.
+ *
+ * Nothing is ever written into a photo folder, and .xmp files found there are
+ * not read.
+ *
  * Changes replace each other: if the slider moves again before the engine
  * has started on the last value, only the newest value is rendered.
  */
@@ -51,12 +57,54 @@ typedef struct tt_photo {
   const char *camera;
 } tt_photo;
 
+/* What the user thinks of a photo. label: 0 none, 1 red, 2 yellow, 3 green,
+ * 4 blue, 5 purple. */
+typedef struct tt_marks {
+  int32_t id;
+  int32_t stars;           // 0 to 5
+  int32_t label;
+  bool rejected;           // does not change the stars
+} tt_marks;
+
+/* A photo in the library. Numbers the file does not tell are 0. */
+typedef struct tt_item {
+  tt_marks marks;          // with its id
+  const char *path;
+  bool raw;                // needs tt_preview(); others are ordinary pictures
+  int32_t orientation;     // 1 to 8, as in EXIF; previews still have to be turned
+  int32_t width, height;   // pixels in the file, before turning
+  int64_t taken;           // the camera's clock, as seconds since 1970 if it were UTC
+  float exposure, aperture, iso, focal_length; // s, f-number, ISO, mm
+  const char *camera, *lens; // "" if not known
+} tt_item;
+
+/* One step of an import. Exactly one of item and problem is set after a photo
+ * was added or could not be read; neither if it was in the library already. */
+typedef struct tt_import_step {
+  const char *folder;
+  int32_t done, total, added, skipped, failed;
+  const tt_item *item;
+  const char *problem_path, *problem;
+  bool finished;           // the last step of this import
+} tt_import_step;
+
+/* A small picture made by the engine, 8 bits, RGBX, turned the right way. */
+typedef struct tt_thumbnail {
+  int32_t id;
+  const void *pixels;      // NULL if it could not be made
+  int32_t width, height;
+  bool adobe_rgb;          // sRGB if not set
+} tt_thumbnail;
+
 /* error is NULL when it worked. Strings are only valid during the call. */
 typedef struct tt_callbacks {
   void (*started)(void *context, const char *error);
   void (*opened)(void *context, const tt_photo *photo, const char *error);
   void (*frame)(void *context, tt_frame *frame);   // yours: tt_frame_release()
   void (*saved)(void *context, const char *path, const char *error);
+  void (*importing)(void *context, const tt_import_step *step);
+  void (*thumbnail)(void *context, const tt_thumbnail *thumbnail);
+  void (*unsaved)(void *context, int32_t id); // marks could not be stored
 } tt_callbacks;
 
 /* All folders are required. The bridge refuses to start without them, so it
@@ -113,6 +161,37 @@ void tt_drag_ended(tt_engine *engine);
 void tt_export(tt_engine *engine, const char *path);
 /* Write the photo's settings as a darktable XMP file. */
 void tt_save_settings(tt_engine *engine, const char *path);
+
+/* ---- the library. Call these after started() came without an error. */
+
+/* All photos, in no special order. Give them back with tt_items_free(). */
+tt_item *tt_library(tt_engine *engine, int32_t *count);
+void tt_items_free(tt_item *items, int32_t count);
+
+/* Add the photos in a folder and the folders in it, where they are. They start
+ * without marks. Imports asked for during an import follow after it. */
+void tt_import(tt_engine *engine, const char *folder);
+/* End all imports after the current photo. What was added stays. */
+void tt_import_stop(tt_engine *engine);
+
+/* Marks count at once and are stored right after. These three return the new
+ * marks of the photos that changed, to be freed with free(), or NULL if none
+ * did. Each tt_mark() that changed something is one step for tt_undo(). */
+typedef enum tt_mark_kind { TT_STARS, TT_LABEL, TT_REJECTED } tt_mark_kind;
+tt_marks *tt_mark(tt_engine *engine, const int32_t *ids, int32_t count, tt_mark_kind kind,
+                  int32_t value, int32_t *changed);
+tt_marks *tt_undo(tt_engine *engine, int32_t *changed);
+tt_marks *tt_redo(tt_engine *engine, int32_t *changed);
+
+/* The camera's own picture inside a raw file, usually a JPEG: the smallest one
+ * whose longer side has at least this many pixels, or else the largest. Free
+ * data with free(). Runs right here, on any thread, several at a time. */
+bool tt_preview(const char *path, int32_t at_least, void **data, size_t *length,
+                int32_t *width, int32_t *height);
+
+/* For photos without a usable preview: have the engine make a picture with at
+ * least this many pixels on the longer side. It comes to thumbnail(). */
+void tt_render_thumbnail(tt_engine *engine, int32_t id, int32_t at_least);
 
 /* Wait until everything asked for so far is done. Not for the main thread. */
 void tt_wait(tt_engine *engine);

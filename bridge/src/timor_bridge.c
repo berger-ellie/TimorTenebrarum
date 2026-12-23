@@ -9,11 +9,11 @@
 */
 
 #include "timor_bridge.h"
+#include "library.h"
 
 #include "common/colorspaces.h"
 #include "common/darktable.h"
 #include "common/exif.h"
-#include "common/film.h"
 #include "common/image.h"
 #include "common/image_cache.h"
 #include "common/introspection.h"
@@ -207,6 +207,7 @@ struct tt_engine
   double budget_ms;
   pthread_t thread;
   _pool_t *pool;
+  library_t *library;
 
   pthread_mutex_t lock; // for everything down to the next comment
   pthread_cond_t wake, idle;
@@ -352,10 +353,37 @@ static void _set_display(tt_engine *e, const float headroom)
   e->shown_headroom = headroom;
 }
 
+/* write the waiting changes into the photo; called with the lock held */
+static gboolean _apply(tt_engine *e)
+{
+  const gboolean any = e->changes->len > 0;
+  for(guint i = 0; i < e->changes->len; i++)
+  {
+    const _change_t *c = &g_array_index(e->changes, _change_t, i);
+    dt_iop_module_t *m = _module(e->dev, c->module);
+    dt_introspection_type_t type;
+    if(!strcmp(c->parameter, ENABLED))
+      m->enabled = c->value != 0.0;
+    else
+    {
+      _write(_parameter(m, c->parameter, &type), type, c->value);
+      m->enabled = TRUE;
+    }
+    // one entry for all changes of a module
+    const gboolean more = i + 1 < e->changes->len
+      && !strcmp(g_array_index(e->changes, _change_t, i + 1).module, c->module);
+    if(!more) _commit(e->dev, m);
+  }
+  g_array_set_size(e->changes, 0);
+  e->applied = e->change;
+  return any;
+}
+
 /* the photo's settings without what only the view uses, into the library */
 static void _write_history(tt_engine *e)
 {
   pthread_mutex_lock(&e->lock);
+  if(_apply(e)) e->outdated = TRUE; // still to be shown
   const gboolean hdr = e->shown_headroom > 1.0f;
   if(hdr) _set_output_type(e->dev, e->output_type);
   pthread_mutex_unlock(&e->lock);
@@ -391,24 +419,16 @@ static void _close_photo(tt_engine *e)
 
 static const char *_load_photo(tt_engine *e, const char *path)
 {
-  if(access(path, R_OK)) return "the file cannot be read";
-  if(!dt_supported_image(path)) return "this kind of file is not supported";
-
-  gchar *folder = g_path_get_dirname(path);
-  dt_film_t film;
-  dt_film_init(&film);
-  const dt_filmid_t filmid = dt_film_new(&film, folder);
-  dt_film_cleanup(&film);
-  g_free(folder);
-  const dt_imgid_t imgid = dt_image_import(filmid, path, TRUE, FALSE);
-  if(!dt_is_valid_imgid(imgid)) return "the file could not be imported";
+  const char *problem = NULL;
+  const dt_imgid_t imgid = library_add(path, NULL, &problem);
+  if(problem) return problem;
 
   // load the raw data first: a develop without it cannot be used
   dt_mipmap_buffer_t raw;
   dt_mipmap_cache_get(&raw, imgid, DT_MIPMAP_FULL, DT_MIPMAP_BLOCKING, 'r');
-  const gboolean loaded = raw.buf != NULL;
   dt_mipmap_cache_release(&raw);
-  if(!loaded) return "the picture data could not be read";
+  library_store_again(e->library, imgid);
+  if(!library_loaded(imgid)) return "the picture data could not be read";
 
   dt_develop_t *dev = g_malloc0(sizeof(dt_develop_t));
   dt_dev_init(dev, TRUE);
@@ -470,6 +490,7 @@ static const char *_export(tt_engine *e, const char *path)
     dt_imageio_export(e->imgid, path, format, data, TRUE, FALSE, FALSE, 1.0, TRUE, FALSE,
                       DT_COLORSPACE_NONE, NULL, DT_INTENT_LAST, NULL, NULL, 1, 1, &metadata);
   format->free_params(format, data);
+  library_store_again(e->library, e->imgid);
   return failed ? "darktable could not write the file" : NULL;
 }
 
@@ -478,32 +499,6 @@ static const char *_save_settings(tt_engine *e, const char *path)
   if(!e->dev) return "no photo is open";
   _write_history(e);
   return dt_exif_xmp_write(e->imgid, path, TRUE) ? "the settings could not be written" : NULL;
-}
-
-/* write the waiting changes into the photo; called with the lock held */
-static gboolean _apply(tt_engine *e)
-{
-  const gboolean any = e->changes->len > 0;
-  for(guint i = 0; i < e->changes->len; i++)
-  {
-    const _change_t *c = &g_array_index(e->changes, _change_t, i);
-    dt_iop_module_t *m = _module(e->dev, c->module);
-    dt_introspection_type_t type;
-    if(!strcmp(c->parameter, ENABLED))
-      m->enabled = c->value != 0.0;
-    else
-    {
-      _write(_parameter(m, c->parameter, &type), type, c->value);
-      m->enabled = TRUE;
-    }
-    // one entry for all changes of a module
-    const gboolean more = i + 1 < e->changes->len
-      && !strcmp(g_array_index(e->changes, _change_t, i + 1).module, c->module);
-    if(!more) _commit(e->dev, m);
-  }
-  g_array_set_size(e->changes, 0);
-  e->applied = e->change;
-  return any;
 }
 
 /* one picture, or NULL if it was interrupted or failed */
@@ -674,7 +669,7 @@ static const char *_start_darktable(tt_engine *e)
     return "darktable's engine could not start";
   e->own_dev = darktable.develop;
   _set_display(e, 1.0f);
-  return NULL;
+  return library_begin(e->library);
 }
 
 static void *_run(void *data)
@@ -727,6 +722,7 @@ static void *_run(void *data)
   if(!error)
   {
     _close_photo(e);
+    library_end(e->library);
     dt_cleanup();
   }
   return NULL;
@@ -765,6 +761,7 @@ tt_engine *tt_start(const tt_config *config, const tt_callbacks *callbacks, void
   e->headroom = 1.0f;
   e->imgid = NO_IMGID;
   e->pool = _pool_new();
+  e->library = library_new(&e->callbacks, context);
   e->changes = g_array_new(FALSE, FALSE, sizeof(_change_t));
   e->files = g_queue_new();
   pthread_mutex_init(&e->lock, NULL);
@@ -783,6 +780,8 @@ tt_engine *tt_start(const tt_config *config, const tt_callbacks *callbacks, void
   _add_folder(a, "--library", config->library, NULL);
   _add(a, "--conf");
   _add(a, "write_sidecar_files=never"); // nothing is written next to the photos
+  _add(a, "--conf");
+  _add(a, "ignore_sidecar_files=TRUE"); // or read there: needs our patch 0002
   if(config->cpu_only)
     _add(a, "--disable-opencl");
   else
@@ -807,6 +806,7 @@ void tt_stop(tt_engine *e)
   pthread_mutex_unlock(&e->lock);
   pthread_join(e->thread, NULL);
 
+  library_free(e->library);
   g_free(e->open_path);
   g_queue_free_full(e->files, g_free);
   g_array_free(e->changes, TRUE);
@@ -968,4 +968,10 @@ void tt_wait(tt_engine *e)
                      || _next_render(e, &(int){ 0 }) != _NOTHING))
     pthread_cond_wait(&e->idle, &e->lock);
   pthread_mutex_unlock(&e->lock);
+  library_wait(e->library);
+}
+
+library_t *library_of(tt_engine *e)
+{
+  return e->library;
 }

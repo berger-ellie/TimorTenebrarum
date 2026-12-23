@@ -1,0 +1,45 @@
+/*
+    Timor bridge: darktable's image engine as a small C library.
+    Copyright (C) 2026 the Timor Tenebrarum contributors.
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version. See the LICENSE file.
+*/
+
+/* Between the bridge's own files; see timor_bridge.h for the interface. */
+
+#ifndef TIMOR_LIBRARY_H
+#define TIMOR_LIBRARY_H
+
+#include "timor_bridge.h"
+
+#include "common/image.h"
+
+typedef struct library_t library_t;
+
+library_t *library_of(tt_engine *engine);
+
+/* The callbacks have to stay where they are. */
+library_t *library_new(const tt_callbacks *callbacks, void *context);
+void library_free(library_t *library);
+
+/* After darktable has started, and before it is cleaned up. The first returns
+ * what went wrong, or NULL. The second stores all marks and ends an import. */
+const char *library_begin(library_t *library);
+void library_end(library_t *library);
+void library_wait(library_t *library);
+
+/* The photo's id. If it is not in the library yet it is added, without marks. */
+dt_imgid_t library_add(const char *path, gboolean *added, const char **problem);
+
+/* If the last try to load the photo's picture data worked. */
+gboolean library_loaded(dt_imgid_t id);
+
+/* While darktable loads a photo it works on a copy of the photo's entry. At the
+ * end it writes the whole copy back, and marks made meanwhile would be lost.
+ * So call this after anything that loads a photo. */
+void library_store_again(library_t *library, dt_imgid_t id);
+
+#endif
