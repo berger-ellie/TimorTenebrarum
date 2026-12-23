@@ -35,8 +35,10 @@ final class Thumbnails {
     }
 
     private var entries: [Int32: Entry] = [:]
-    private var bytes = 0, clock = 0
-    private let queue = Queue()
+    private(set) var bytes = 0, clock = 0
+    private let queue = WorkQueue()
+    // some cores stay free for the window and for an import
+    private let workers = max(2, ProcessInfo.processInfo.activeProcessorCount - 4)
     private var rendering: Set<Int32> = []
 
     subscript(id: Int32) -> Picture? {
@@ -50,7 +52,9 @@ final class Thumbnails {
     /// begun is forgotten, so a fast scroll does not leave work behind.
     func want(_ photos: [Photo]) {
         let missing = photos.filter { entries[$0.id] == nil && !rendering.contains($0.id) }
-        queue.want(missing, pixels: pixels) { [weak self] photo, result in self?.loaded(photo, result) }
+        let pixels = pixels
+        queue.want(missing, limit: workers) { Decoder.picture(of: $0, pixels: pixels) }
+            done: { [weak self] photo, result in self?.loaded(photo, result) }
     }
 
     private func loaded(_ photo: Photo, _ result: Decoder.Result) {
@@ -88,50 +92,6 @@ final class Thumbnails {
         for (id, entry) in entries.sorted(by: { $0.value.used < $1.value.used }) where bytes > limit * 9 / 10 {
             entries[id] = nil
             bytes -= entry.bytes
-        }
-    }
-
-    /// Photos waiting for a worker.
-    private final class Queue: @unchecked Sendable {
-        typealias Answer = @MainActor (Photo, Decoder.Result) -> Void
-        private let lock = NSLock()
-        private var waiting: [Photo] = [], next = 0, busy: Set<Int32> = [], workers = 0
-        private var pixels = 0
-        private var answer: Answer = { _, _ in }
-        // some cores stay free for the window and for an import
-        private let most = max(2, ProcessInfo.processInfo.activeProcessorCount - 4)
-        private let threads = DispatchQueue(label: "thumbnails", qos: .userInitiated, attributes: .concurrent)
-
-        func want(_ photos: [Photo], pixels: Int, answer: @escaping Answer) {
-            lock.withLock {
-                waiting = photos.filter { !busy.contains($0.id) }
-                next = 0
-                self.pixels = pixels
-                self.answer = answer
-                while workers < min(most, waiting.count) {
-                    workers += 1
-                    threads.async { self.work() }
-                }
-            }
-        }
-
-        private func take() -> (Photo, Int, Answer)? {
-            lock.withLock {
-                guard next < waiting.count else { workers -= 1; return nil }
-                next += 1
-                busy.insert(waiting[next - 1].id)
-                return (waiting[next - 1], pixels, answer)
-            }
-        }
-
-        private func work() {
-            while let (photo, pixels, answer) = take() {
-                let result = autoreleasepool { Decoder.picture(of: photo, pixels: pixels) }
-                DispatchQueue.main.async {
-                    self.lock.withLock { _ = self.busy.remove(photo.id) }
-                    answer(photo, result)
-                }
-            }
         }
     }
 }

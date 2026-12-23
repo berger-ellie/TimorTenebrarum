@@ -11,13 +11,9 @@
 import SwiftUI
 
 struct AppView: View {
-    enum Tab: String, CaseIterable {
-        case culling = "Culling", adjust = "Adjust", edit = "Edit", export = "Export"
-    }
-
     @ObservedObject var library: Library
     let grid: GridView
-    private var tab: Tab { library.tab }
+    private var tab: Library.Tab { library.tab }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -32,12 +28,12 @@ struct AppView: View {
         .background(Color.window)
         .foregroundStyle(Color.primaryText)
         .font(.system(size: 13))
-        .frame(minWidth: 900, minHeight: 560)
+        .frame(minWidth: 1100, minHeight: 560)
     }
 
     private var tabs: some View {
         HStack(spacing: 0) {
-            ForEach(Tab.allCases, id: \.self) { item in
+            ForEach(Library.Tab.allCases, id: \.self) { item in
                 Button { library.tab = item } label: {
                     Text(item.rawValue)
                         .fontWeight(tab == item ? .semibold : .regular)
@@ -58,7 +54,7 @@ struct AppView: View {
 }
 
 private struct Later: View {
-    let tab: AppView.Tab
+    let tab: Library.Tab
 
     var body: some View {
         VStack(spacing: 8) {
@@ -77,13 +73,27 @@ private struct CullingView: View {
         VStack(spacing: 0) {
             TopBar(library: library)
             Rectangle().fill(Color.border).frame(height: 1)
+            if library.counts.all > 0 { FilterBar(library: library) }
             if let problem = library.problem {
                 Text(problem).frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14).padding(.vertical, 8).background(Color.raised)
             }
             if let news = library.importing { ImportStrip(library: library, news: news) }
+            if library.removed > 0 { RemovedStrip(library: library) }
             HStack(spacing: 0) {
-                GridHolder(grid: grid).overlay { empty }
+                ZStack { // the grid stays where it was, and gets the keys
+                    let isGrid = library.mode == .grid
+                    GridHolder(grid: grid).opacity(isGrid ? 1 : 0).allowsHitTesting(isGrid).accessibilityHidden(!isGrid)
+                    if library.counts.shown > 0 {
+                        switch library.mode {
+                        case .grid: EmptyView()
+                        case .single: SingleView(library: library)
+                        case .compare: CompareView(library: library)
+                        case .survey: SurveyView(library: library)
+                        }
+                    }
+                }
+                .overlay { empty }
                 Rectangle().fill(Color.border).frame(width: 1)
                 Sidebar(library: library).frame(width: 330)
             }
@@ -99,8 +109,13 @@ private struct CullingView: View {
                     Text("No photos yet").font(.system(size: 20, weight: .semibold))
                     Text("Import a folder to begin. The photos stay where they are.").foregroundStyle(Color.secondaryText)
                 } else {
-                    Text("All photos are rejected").font(.system(size: 20, weight: .semibold))
-                    Text("Turn on Show rejected to see them.").foregroundStyle(Color.secondaryText)
+                    let areRejected = library.filter.isEmpty
+                    Text(areRejected ? "All photos are rejected" : "No photo matches the filters")
+                        .font(.system(size: 20, weight: .semibold))
+                    Button(areRejected ? "Show rejected" : "Clear filters") {
+                        if areRejected { library.filter.showsRejected = true } else { library.filter = Filter() }
+                    }
+                    .buttonStyle(MainButton()).focusable(false).padding(.top, 6)
                 }
             }
         }
@@ -124,22 +139,39 @@ private struct TopBar: View {
             Text(summary).foregroundStyle(Color.secondaryText).monospacedDigit()
             Spacer()
             Toggle("Move on after marking", isOn: $library.movesOn)
-            Toggle("Show rejected", isOn: $library.showsRejected)
+            HStack(spacing: 0) {
+                ForEach(Library.Mode.allCases, id: \.self) { mode in
+                    let isOn = library.mode == mode
+                    Button { library.show(mode) } label: {
+                        Text(mode.rawValue).fontWeight(isOn ? .semibold : .regular)
+                            .foregroundStyle(isOn ? Color.window : .primaryText)
+                            .frame(width: 72, height: 28)
+                            .background(isOn ? Color.secondaryText : .raised)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isOn ? .isSelected : [])
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: Look.color(0x4c4c4c))))
+            .disabled(library.counts.shown == 0)
         }
         .toggleStyle(.checkbox).tint(.accent).focusable(false)
         .padding(.horizontal, 14).frame(height: 50)
     }
 
     private var summary: String {
-        let c = library.counts, hidden = c.all - c.shown
+        let c = library.counts
         guard c.all > 0 else { return "" }
-        return [c.all == 1 ? "1 photo" : "\(c.all.formatted()) photos",
+        let hidden = library.filter.showsRejected ? 0 : c.rejected
+        return [(c.shown < c.all ? "\(c.shown.formatted()) of " : "") + (c.all == 1 ? "1 photo" : "\(c.all.formatted()) photos"),
                 hidden > 0 ? "\(hidden.formatted()) rejected and hidden" : nil,
                 c.selected > 1 ? "\(c.selected.formatted()) selected" : nil].compactMap { $0 }.joined(separator: ", ")
     }
 }
 
-private struct MainButton: ButtonStyle {
+struct MainButton: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
@@ -150,16 +182,17 @@ private struct MainButton: ButtonStyle {
     }
 }
 
-private struct SmallButton: ButtonStyle {
+struct SmallButton: ButtonStyle {
     var isOn = false
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.foregroundStyle(isOn ? Color.window : .primaryText)
+        configuration.label.lineLimit(1).foregroundStyle(isOn ? Color.window : .primaryText)
             .padding(.horizontal, 10).frame(height: 26)
             .background(RoundedRectangle(cornerRadius: 5).fill(isOn ? Color.secondaryText : .raised))
             .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color(nsColor: Look.color(0x4c4c4c))))
             .contentShape(Rectangle())
-            .opacity(configuration.isPressed ? 0.7 : 1)
+            .opacity(!isEnabled ? 0.45 : configuration.isPressed ? 0.7 : 1)
     }
 }
 
@@ -183,18 +216,18 @@ private struct ImportStrip: View {
                     Button("Stop") { library.stopImport() }.buttonStyle(SmallButton())
                 }
             }
-            if !library.unreadable.isEmpty {
+            if !library.troubles.isEmpty {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 3) {
-                        ForEach(library.unreadable.indices, id: \.self) { k in
-                            let file = library.unreadable[k]
+                        ForEach(library.troubles.indices, id: \.self) { k in
+                            let file = library.troubles[k]
                             Text("\((file.path as NSString).lastPathComponent): \(file.reason)")
                                 .foregroundStyle(Color.secondaryText).help(file.path)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(height: min(100, Double(library.unreadable.count) * 19))
+                .frame(height: min(100, Double(library.troubles.count) * 19))
             }
         }
         .focusable(false)
@@ -206,129 +239,61 @@ private struct ImportStrip: View {
 
     private var result: String {
         func photos(_ n: Int) -> String { n == 1 ? "1 photo" : "\(n.formatted()) photos" }
-        let failed = library.unreadable.count
+        let cut = library.troubles.filter(\.isAdded).count, failed = library.troubles.count - cut
         var parts = [news.done < news.total ? "Stopped after adding \(photos(news.added))."
                      : news.total == 0 ? "No photos found in “\(folder)”." : news.added == 0 ? "No new photos in “\(folder)”." : "Added \(photos(news.added))."]
         if news.skipped > 0 { parts.append("\(news.skipped.formatted()) \(news.skipped == 1 ? "was" : "were") in the library already.") }
-        if failed > 0 { parts.append("\(failed == 1 ? "1 file" : "\(failed.formatted()) files") can’t be read:") }
+        if failed > 0 { parts.append("\(failed == 1 ? "1 file" : "\(failed.formatted()) files") can’t be read.") }
+        if cut > 0 {
+            parts.append(cut == 1 ? "1 photo is cut off: a part of the file is missing. Copy it from the card again if you can."
+                         : "\(cut.formatted()) photos are cut off: a part of each file is missing. Copy them from the card again if you can.")
+        }
         return parts.joined(separator: " ")
     }
 }
 
-// MARK: the sidebar
-
-private struct Sidebar: View {
+/// After photos were removed from the library.
+private struct RemovedStrip: View {
     @ObservedObject var library: Library
 
     var body: some View {
-        ScrollView {
-            if let photo = library.current {
-                VStack(alignment: .leading, spacing: 16) {
-                    ZStack {
-                        Color.window
-                        if let large = library.large {
-                            Image(decorative: large, scale: 2).resizable().aspectRatio(contentMode: .fit)
-                                .opacity(photo.marks.rejected ? 0.35 : 1)
-                        }
-                    }
-                    .frame(height: 240).clipShape(RoundedRectangle(cornerRadius: 4))
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(photo.name).font(.system(size: 14, weight: .semibold))
-                        if library.counts.selected > 1 {
-                            Text("Marks go to all \(library.counts.selected.formatted()) selected photos.")
-                                .foregroundStyle(Color.secondaryText)
-                        }
-                    }
-                    marks(photo)
-                    Rectangle().fill(Color.border).frame(height: 1)
-                    details(photo)
-                }
-                .padding(14)
-            }
+        HStack(spacing: 12) {
+            Text(library.removed == 1 ? "Removed 1 photo from the library. The file is still in its folder."
+                 : "Removed \(library.removed.formatted()) photos from the library. The files are still in their folders.")
+            Spacer()
+            Button("Undo") { library.undo() }.buttonStyle(SmallButton())
+            Button("Close") { library.closeNotice() }.buttonStyle(SmallButton())
         }
-        .frame(maxHeight: .infinity)
-        .background(Color.sidebar)
-    }
-
-    @ViewBuilder private func marks(_ photo: Photo) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            title("Rating", photo.marks.stars == 0 ? "No stars" : photo.marks.stars == 1 ? "1 star" : "\(photo.marks.stars) stars")
-            HStack(spacing: 4) {
-                ForEach(1...5, id: \.self) { stars in
-                    Button { library.mark(.stars(photo.marks.stars == stars ? 0 : stars), clicked: photo.id) } label: {
-                        StarShape().fill(stars <= photo.marks.stars ? Color(nsColor: Look.star) : .clear)
-                            .overlay(StarShape().stroke(Color(nsColor: stars <= photo.marks.stars ? Look.star : Look.color(0x7a7a7a))))
-                            .frame(width: 20, height: 20).padding(2).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain).focusable(false)
-                    .help(stars == 1 ? "1 star" : "\(stars) stars")
-                    .accessibilityLabel(stars == 1 ? "1 star" : "\(stars) stars")
-                }
-                Spacer()
-                Button(photo.marks.rejected ? "Rejected" : "Reject") { library.mark(.reject, clicked: photo.id) }
-                    .buttonStyle(SmallButton(isOn: photo.marks.rejected)).focusable(false)
-            }
-        }
-        VStack(alignment: .leading, spacing: 7) {
-            title("Color label", photo.marks.label.name)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
-                ForEach([.red, .yellow, .green, .blue, .purple, .none] as [Photo.Label], id: \.self) { label in
-                    Button { library.mark(.label(label), clicked: photo.id) } label: {
-                        HStack(spacing: 6) {
-                            Image(nsImage: label.picture)
-                            Text(label.name)
-                            Spacer(minLength: 0)
-                        }
-                    }
-                    .buttonStyle(SmallButton()).focusable(false)
-                    .overlay {
-                        if photo.marks.label == label { RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primaryText, lineWidth: 1.5) }
-                    }
-                    .accessibilityAddTraits(photo.marks.label == label ? .isSelected : [])
-                }
-            }
-        }
-    }
-
-    private func title(_ name: String, _ value: String) -> some View {
-        HStack { Text(name); Spacer(); Text(value).foregroundStyle(Color.secondaryText) }
-    }
-
-    /// What the camera wrote; what it did not write is left out.
-    private func details(_ photo: Photo) -> some View {
-        Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 6) {
-            ForEach(facts(photo), id: \.0) { name, value in
-                GridRow {
-                    Text(name).foregroundStyle(Color.secondaryText)
-                    Text(value).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-    }
-
-    private static let date: DateFormatter = {
-        let format = DateFormatter()
-        format.dateStyle = .medium
-        format.timeStyle = .medium
-        format.timeZone = TimeZone(identifier: "UTC") // the camera's own clock, as it was
-        return format
-    }()
-
-    private func facts(_ p: Photo) -> [(String, String)] {
-        func number(_ v: Double) -> String { v.formatted(.number.precision(.fractionLength(0...1))) }
-        let turned = p.orientation >= 5
-        return [("Taken", p.taken.map(Self.date.string) ?? ""),
-                ("Camera", p.camera),
-                ("Lens", p.lens),
-                ("Shutter", p.exposure <= 0 ? "" : p.exposure < 0.3 ? "1/\(Int((1 / p.exposure).rounded())) s" : "\(number(p.exposure)) s"),
-                ("Aperture", p.aperture > 0 ? "f/\(number(p.aperture))" : ""),
-                ("ISO", p.iso > 0 ? "\(Int(p.iso))" : ""),
-                ("Focal length", p.focalLength > 0 ? "\(number(p.focalLength)) mm" : ""),
-                ("Size", p.width > 0 ? "\(turned ? p.height : p.width) × \(turned ? p.width : p.height) pixels" : ""),
-                ("Folder", p.folder)].filter { !$0.1.isEmpty }
+        .focusable(false)
+        .padding(.horizontal, 14).padding(.vertical, 9)
+        .background(Color.raised)
     }
 }
 
-private struct StarShape: Shape {
-    func path(in rect: CGRect) -> Path { Path(Star.path(in: rect).cgPath) }
+/// Lets its parts wrap like words.
+struct Flow: Layout {
+    var spacing = 6.0
+
+    private func lines(_ width: Double, _ parts: Subviews) -> (places: [CGPoint], size: CGSize) {
+        var places: [CGPoint] = [], x = 0.0, y = 0.0, height = 0.0, widest = 0.0
+        for part in parts {
+            let size = part.sizeThatFits(.init(width: width, height: nil))
+            if x > 0, x + size.width > width { x = 0; y += height + spacing; height = 0 }
+            places.append(CGPoint(x: x, y: y))
+            x += size.width + spacing
+            height = max(height, size.height)
+            widest = max(widest, x - spacing)
+        }
+        return (places, CGSize(width: widest, height: y + height))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        lines(proposal.width ?? .infinity, subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (part, place) in zip(subviews, lines(bounds.width, subviews).places) {
+            part.place(at: CGPoint(x: bounds.minX + place.x, y: bounds.minY + place.y), proposal: .init(width: bounds.width, height: nil))
+        }
+    }
 }

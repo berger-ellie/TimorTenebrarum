@@ -39,7 +39,7 @@ final class Window: NSWindow {
     private var isForwarding = false
 
     override func keyDown(with event: NSEvent) {
-        guard let grid, !isForwarding, firstResponder !== grid else { return super.keyDown(with: event) }
+        guard let grid, !isForwarding, firstResponder !== grid, !(firstResponder is NSText) else { return super.keyDown(with: event) }
         isForwarding = true
         grid.keyDown(with: event)
         isForwarding = false
@@ -120,29 +120,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         menu("File", [item("Import folder…", #selector(importFolder), "i"), .separator(),
                       item("Close window", #selector(NSWindow.performClose(_:)), "w", mine: false)])
         menu("Edit", [item("Undo", #selector(undoMark), "z"), item("Redo", #selector(redoMark), "Z"),
-                      .separator(), item("Copy", #selector(NSText.copy(_:)), "c", mine: false),
-                      item("Select all photos", #selector(selectAllPhotos), "a")])
+                      .separator(), item("Cut", #selector(NSText.cut(_:)), "x", mine: false),
+                      item("Copy", #selector(NSText.copy(_:)), "c", mine: false),
+                      item("Paste", #selector(NSText.paste(_:)), "v", mine: false),
+                      item("Select all", #selector(selectAllPhotos), "a"), .separator(),
+                      item("Search for photos", #selector(find), "f")])
         menu("Photo", (0...5).map { item($0 == 0 ? "No stars" : $0 == 1 ? "1 star" : "\($0) stars", #selector(setStars), "\($0)", [], tag: $0) }
              + [.separator(), item("Reject", #selector(reject), "x", []), .separator()]
              + Photo.Label.allCases.map { label in
                  let label = item(label == .none ? "No color label" : "\(label.name) label", #selector(setLabel), tag: label.rawValue)
                  label.image = Photo.Label(rawValue: label.tag)?.picture
                  return label
-             })
-        menu("View", [item("Show rejected", #selector(toggleRejected)), item("Move on after marking", #selector(toggleMovesOn))])
+             }
+             + [.separator(), item("Add a tag", #selector(typeTag), "t"),
+                item("Make favorite", #selector(makeFavorite), "f", []), .separator(),
+                item("Remove from library", #selector(removePhotos), "\u{8}", [])])
+        menu("View", Library.Mode.allCases.enumerated().map { k, mode in item(mode.rawValue, #selector(setMode), "\(k + 1)", tag: k) }
+             + [.separator(), item("100%", #selector(toggleZoom), "z", []), item("Focus peaking", #selector(togglePeaking), "p", []),
+                .separator(), item("Show rejected", #selector(toggleRejected)), item("Move on after marking", #selector(toggleMovesOn))])
         menu("Window", [item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m", mine: false)])
         NSApp.mainMenu = bar
     }
 
 
     @objc private func importFolder() { library.chooseFolder() }
-    @objc private func undoMark() { library.undo() }
-    @objc private func redoMark() { library.redo() }
-    @objc private func selectAllPhotos() { library.selectAll() }
+    /// While somebody types, these are about the text.
+    private var typing: NSTextView? { window?.firstResponder as? NSTextView }
+
+    @objc private func undoMark() { if let typing { typing.undoManager?.undo() } else { library.undo() } }
+    @objc private func redoMark() { if let typing { typing.undoManager?.redo() } else { library.redo() } }
+    @objc private func selectAllPhotos() { if let typing { typing.selectAll(nil) } else { library.selectAll() } }
+    @objc private func find() { library.find() }
+    @objc private func typeTag() { library.typeTag() }
+    @objc private func makeFavorite() { library.makeFavorite() }
+    @objc private func removePhotos() { library.removeSelected() }
+    @objc private func setMode(_ item: NSMenuItem) { library.show(Library.Mode.allCases[item.tag]) }
+    @objc private func toggleZoom() { library.zoom.toggle() }
+    @objc private func togglePeaking() { library.showsPeaking.toggle() }
     @objc private func setStars(_ item: NSMenuItem) { library.mark(.stars(item.tag)) }
     @objc private func reject() { library.mark(.reject) }
     @objc private func setLabel(_ item: NSMenuItem) { Photo.Label(rawValue: item.tag).map { library.mark(.label($0)) } }
-    @objc private func toggleRejected() { library.showsRejected.toggle() }
+    @objc private func toggleRejected() { library.filter.showsRejected.toggle() }
     @objc private func toggleMovesOn() { library.movesOn.toggle() }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
@@ -151,8 +169,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let culling = library.tab == .culling && NSApp.modalWindow == nil
         switch item.action {
         case #selector(importFolder): return library.isReady && NSApp.modalWindow == nil
-        case #selector(undoMark): return culling && library.canUndo
-        case #selector(redoMark): return culling && library.canRedo
+        case #selector(undoMark): return typing.map { $0.undoManager?.canUndo ?? false } ?? (culling && library.canUndo)
+        case #selector(redoMark): return typing.map { $0.undoManager?.canRedo ?? false } ?? (culling && library.canRedo)
         case #selector(setStars):
             item.state = marks?.stars == item.tag ? .on : .off
             return culling && !library.selection.isEmpty
@@ -162,8 +180,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(reject):
             item.title = marks?.rejected == true ? "Take back" : "Reject"
             return culling && !library.selection.isEmpty
-        case #selector(toggleRejected): item.state = library.showsRejected ? .on : .off
+        case #selector(toggleRejected): item.state = library.filter.showsRejected ? .on : .off
         case #selector(toggleMovesOn): item.state = library.movesOn ? .on : .off
+        case #selector(find): return culling && library.counts.all > 0
+        case #selector(typeTag), #selector(removePhotos): return culling && !library.selection.isEmpty
+        case #selector(makeFavorite): return culling && library.mode == .compare && library.challenger != nil
+        case #selector(setMode):
+            item.state = library.mode == Library.Mode.allCases[item.tag] ? .on : .off
+            return culling && library.counts.shown > 0
+        case #selector(toggleZoom):
+            item.state = library.zoom.isFit ? .off : .on
+            return culling && library.mode != .grid
+        case #selector(togglePeaking):
+            item.state = library.showsPeaking ? .on : .off
+            return culling && library.mode != .grid
         default: break
         }
         return true

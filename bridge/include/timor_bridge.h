@@ -64,6 +64,8 @@ typedef struct tt_marks {
   int32_t stars;           // 0 to 5
   int32_t label;
   bool rejected;           // does not change the stars
+  bool removed;            // from the library; the file is still there
+  const char *tags;        // one on each line, in order; valid until the program ends
 } tt_marks;
 
 /* A photo in the library. Numbers the file does not tell are 0. */
@@ -76,10 +78,15 @@ typedef struct tt_item {
   int64_t taken;           // the camera's clock, as seconds since 1970 if it were UTC
   float exposure, aperture, iso, focal_length; // s, f-number, ISO, mm
   const char *camera, *lens; // "" if not known
+  const char *title, *description; // from inside the file
+  bool edited;             // more than what the engine does by itself
+  bool exported;
+  int64_t imported;        // UTC, seconds since 1970; the same for a whole import
 } tt_item;
 
-/* One step of an import. Exactly one of item and problem is set after a photo
- * was added or could not be read; neither if it was in the library already. */
+/* One step of an import. item is set if a photo was added, problem if the file
+ * could not be read; both if it was added but a part of the file is missing.
+ * Neither if the photo was in the library already. */
 typedef struct tt_import_step {
   const char *folder;
   int32_t done, total, added, skipped, failed;
@@ -88,9 +95,10 @@ typedef struct tt_import_step {
   bool finished;           // the last step of this import
 } tt_import_step;
 
-/* A small picture made by the engine, 8 bits, RGBX, turned the right way. */
+/* A picture made by the engine, 8 bits, RGBX, turned the right way. */
 typedef struct tt_thumbnail {
   int32_t id;
+  bool full;               // asked for with tt_render_full()
   const void *pixels;      // NULL if it could not be made
   int32_t width, height;
   bool adobe_rgb;          // sRGB if not set
@@ -180,6 +188,14 @@ void tt_import_stop(tt_engine *engine);
 typedef enum tt_mark_kind { TT_STARS, TT_LABEL, TT_REJECTED } tt_mark_kind;
 tt_marks *tt_mark(tt_engine *engine, const int32_t *ids, int32_t count, tt_mark_kind kind,
                   int32_t value, int32_t *changed);
+/* Give photos a tag or take it from them. A name has no line break and does not
+ * start with "darktable|", which are the engine's own. */
+tt_marks *tt_tag(tt_engine *engine, const int32_t *ids, int32_t count, const char *tag, bool on,
+                 int32_t *changed);
+/* Take photos out of the library, never from the disk. They are only marked as
+ * removed, and gone for good at the next start. Importing them before that
+ * brings them back as they were. */
+tt_marks *tt_remove(tt_engine *engine, const int32_t *ids, int32_t count, int32_t *changed);
 tt_marks *tt_undo(tt_engine *engine, int32_t *changed);
 tt_marks *tt_redo(tt_engine *engine, int32_t *changed);
 
@@ -192,6 +208,15 @@ bool tt_preview(const char *path, int32_t at_least, void **data, size_t *length,
 /* For photos without a usable preview: have the engine make a picture with at
  * least this many pixels on the longer side. It comes to thumbnail(). */
 void tt_render_thumbnail(tt_engine *engine, int32_t id, int32_t at_least);
+
+/* The same at full size, one after the other. Takes a second or so for each, so
+ * these replace the ones asked for before that have not begun. */
+void tt_render_full(tt_engine *engine, const int32_t *ids, int32_t count);
+
+/* If the end of a raw file is missing, as after a copy that was interrupted.
+ * Looks at the file's own list of its parts, which takes no time. Some kinds of
+ * raw files do not tell; then it is false. Runs right here, on any thread. */
+bool tt_is_cut_off(const char *path);
 
 /* Wait until everything asked for so far is done. Not for the main thread. */
 void tt_wait(tt_engine *engine);

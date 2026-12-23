@@ -420,7 +420,7 @@ static void _close_photo(tt_engine *e)
 static const char *_load_photo(tt_engine *e, const char *path)
 {
   const char *problem = NULL;
-  const dt_imgid_t imgid = library_add(path, NULL, &problem);
+  const dt_imgid_t imgid = library_add(e->library, path, 0, NULL, &problem);
   if(problem) return problem;
 
   // load the raw data first: a develop without it cannot be used
@@ -490,6 +490,7 @@ static const char *_export(tt_engine *e, const char *path)
     dt_imageio_export(e->imgid, path, format, data, TRUE, FALSE, FALSE, 1.0, TRUE, FALSE,
                       DT_COLORSPACE_NONE, NULL, DT_INTENT_LAST, NULL, NULL, 1, 1, &metadata);
   format->free_params(format, data);
+  if(!failed) dt_image_cache_set_export_timestamp(e->imgid);
   library_store_again(e->library, e->imgid);
   return failed ? "darktable could not write the file" : NULL;
 }
@@ -782,6 +783,10 @@ tt_engine *tt_start(const tt_config *config, const tt_callbacks *callbacks, void
   _add(a, "write_sidecar_files=never"); // nothing is written next to the photos
   _add(a, "--conf");
   _add(a, "ignore_sidecar_files=TRUE"); // or read there: needs our patch 0002
+  _add(a, "--conf");
+  // cameras' own pictures are fine if they are large enough, but at full size
+  // only the engine will do; darktable would take a small one even then
+  _add(a, "plugins/lighttable/thumbnail_raw_min_level=8K");
   if(config->cpu_only)
     _add(a, "--disable-opencl");
   else

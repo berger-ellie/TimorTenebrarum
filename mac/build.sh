@@ -20,10 +20,13 @@ xcrun swiftc -O -swift-version 5 -target arm64-apple-macosx$system -module-cache
   -L $out -ltimorbridge -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
   -o $app/Contents/MacOS/$program
 cp $out/libtimorbridge.dylib $app/Contents/Frameworks/
+# MallocSpaceEfficient: macOS would otherwise keep the large blocks that the engine
+# gives back, up to 3 GB after a few photos at full size
 plist=$app/Contents/Info.plist; rm -f $plist
 for entry in "CFBundleIdentifier string $id" "CFBundleName string $name" "CFBundleExecutable string $program" \
   "CFBundlePackageType string APPL" "CFBundleShortVersionString string 0.1" "CFBundleVersion string 1" \
   "LSMinimumSystemVersion string $system" "NSHighResolutionCapable bool true" "NSQuitAlwaysKeepsWindows bool false" \
+  "LSEnvironment dict" "LSEnvironment:MallocSpaceEfficient string 1" \
   "TimorEngineDir string ${ENGINE_PREFIX:a}" "TimorDataDir string ${DATA_DIR:a}"; do
   /usr/libexec/PlistBuddy -c "Add :$entry" $plist > /dev/null
 done

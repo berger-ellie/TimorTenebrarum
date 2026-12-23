@@ -8,8 +8,10 @@
     (at your option) any later version. See the LICENSE file.
 */
 
+import Accelerate
 import CoreGraphics
 import Foundation
+import IOSurface
 import TimorBridge
 
 /// A finished picture from the engine. Gives its memory back when nobody uses it.
@@ -33,6 +35,9 @@ struct Photo: Identifiable {
         var stars = 0
         var label = Label.none
         var rejected = false
+        /// Not in the library any more. The file is still there.
+        var removed = false
+        var tags: [String] = []
     }
 
     enum Label: Int, CaseIterable {
@@ -48,8 +53,13 @@ struct Photo: Identifiable {
     let taken: Date?
     let exposure: Double, aperture: Double, iso: Double, focalLength: Double
     let camera: String, lens: String
+    let title: String, text: String
+    let edited: Bool, exported: Bool
+    let imported: Date
     var marks: Marks
+}
 
+extension Photo {
     init(_ item: tt_item) {
         id = item.marks.id
         path = String(cString: item.path)
@@ -66,6 +76,11 @@ struct Photo: Identifiable {
         focalLength = Double(item.focal_length)
         camera = String(cString: item.camera)
         lens = String(cString: item.lens)
+        title = String(cString: item.title)
+        text = String(cString: item.description)
+        edited = item.edited
+        exported = item.exported
+        imported = Date(timeIntervalSince1970: Double(item.imported))
         marks = Marks(item.marks)
     }
 }
@@ -73,7 +88,8 @@ struct Photo: Identifiable {
 extension Photo.Marks {
     init(_ marks: tt_marks) {
         self.init(stars: Int(marks.stars), label: Photo.Label(rawValue: Int(marks.label)) ?? .none,
-                  rejected: marks.rejected)
+                  rejected: marks.rejected, removed: marks.removed,
+                  tags: marks.tags.map { String(cString: $0).split(separator: "\n").map(String.init) } ?? [])
     }
 }
 
@@ -82,7 +98,8 @@ struct ImportNews {
     var folder = ""
     var done = 0, total = 0, added = 0, skipped = 0
     var photos: [Photo] = []
-    var problems: [(path: String, reason: String)] = []
+    /// The file could not be read, or was added although a part of it is missing.
+    var problems: [(path: String, reason: String, isAdded: Bool)] = []
     var finished = false
 }
 
@@ -100,6 +117,8 @@ final class Engine {
     var onSaved: (_ path: String, _ error: String?) -> Void = { _, _ in }
     var onImport: (ImportNews) -> Void = { _ in }
     var onThumbnail: (_ photo: Int32, CGImage?) -> Void = { _, _ in }
+    /// What renderFull() asked for.
+    var onFull: (_ photo: Int32, IOSurfaceRef?) -> Void = { _, _ in }
     var onUnsaved: (_ photo: Int32) -> Void = { _ in }
 
     private var handle: OpaquePointer?
@@ -137,8 +156,14 @@ final class Engine {
         }
         callbacks.thumbnail = { context, thumbnail in
             guard let thumbnail else { return }
-            let id = thumbnail.pointee.id, image = Engine.image(thumbnail.pointee)
-            Engine.main(context) { $0.onThumbnail(id, image) }
+            let id = thumbnail.pointee.id
+            if thumbnail.pointee.full {
+                let surface = Engine.surface(thumbnail.pointee)
+                Engine.main(context) { $0.onFull(id, surface) }
+            } else {
+                let image = Engine.image(thumbnail.pointee)
+                Engine.main(context) { $0.onThumbnail(id, image) }
+            }
         }
         callbacks.unsaved = { context, id in
             Engine.main(context) { $0.onUnsaved(id) }
@@ -218,6 +243,11 @@ final class Engine {
     func setStars(_ stars: Int, of photos: [Int32]) -> Changes { mark(photos, TT_STARS, stars) }
     func setLabel(_ label: Photo.Label, of photos: [Int32]) -> Changes { mark(photos, TT_LABEL, label.rawValue) }
     func setRejected(_ rejected: Bool, of photos: [Int32]) -> Changes { mark(photos, TT_REJECTED, rejected ? 1 : 0) }
+    func setTag(_ tag: String, _ on: Bool, of photos: [Int32]) -> Changes {
+        changes { tt_tag($0, photos, Int32(photos.count), tag, on, $1) }
+    }
+    /// From the library only, never from the disk.
+    func remove(_ photos: [Int32]) -> Changes { changes { tt_remove($0, photos, Int32(photos.count), $1) } }
     func undo() -> Changes { changes { tt_undo($0, $1) } }
     func redo() -> Changes { changes { tt_redo($0, $1) } }
 
@@ -244,6 +274,34 @@ final class Engine {
         handle.map { tt_render_thumbnail($0, photo, Int32(pixels)) }
     }
 
+    /// The same at full size, in this order. Replaces what was asked for before.
+    func renderFull(_ photos: [Int32]) { handle.map { tt_render_full($0, photos, Int32(photos.count)) } }
+
+    /// If the end of a raw file is missing. On any thread.
+    static func isCutOff(_ path: String) -> Bool { tt_is_cut_off(path) }
+
+    /// Memory that the screen can show without a copy.
+    static func surface(width: Int, height: Int, _ space: CGColorSpace) -> IOSurfaceRef? {
+        let row = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width * 4)
+        let surface = IOSurfaceCreate([kIOSurfaceWidth: width, kIOSurfaceHeight: height, kIOSurfaceBytesPerElement: 4,
+                                       kIOSurfaceBytesPerRow: row, kIOSurfacePixelFormat: 0x42475241] as CFDictionary) // BGRA
+        if let surface, let profile = space.copyPropertyList() { IOSurfaceSetValue(surface, kIOSurfaceColorSpace, profile) }
+        return surface
+    }
+
+    private static func surface(_ t: tt_thumbnail) -> IOSurfaceRef? {
+        guard let pixels = t.pixels, let space = CGColorSpace(name: t.adobe_rgb ? CGColorSpace.adobeRGB1998 : CGColorSpace.sRGB),
+              let surface = surface(width: Int(t.width), height: Int(t.height), space) else { return nil }
+        IOSurfaceLock(surface, [], nil)
+        defer { IOSurfaceUnlock(surface, [], nil) }
+        var from = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: pixels), height: vImagePixelCount(t.height),
+                                 width: vImagePixelCount(t.width), rowBytes: Int(t.width) * 4)
+        var to = vImage_Buffer(data: IOSurfaceGetBaseAddress(surface), height: from.height, width: from.width,
+                               rowBytes: IOSurfaceGetBytesPerRow(surface))
+        vImagePermuteChannels_ARGB8888(&from, &to, [2, 1, 0, 3], vImage_Flags(kvImageNoFlags))
+        return surface
+    }
+
     private static func image(_ t: tt_thumbnail) -> CGImage? {
         guard let pixels = t.pixels, t.width > 0, t.height > 0,
               let space = CGColorSpace(name: t.adobe_rgb ? CGColorSpace.adobeRGB1998 : CGColorSpace.sRGB),
@@ -266,7 +324,7 @@ final class Engine {
         (all.added, all.skipped) = (Int(step.added), Int(step.skipped))
         if let item = step.item { all.photos.append(Photo(item.pointee)) }
         if let path = step.problem_path, let problem = step.problem {
-            all.problems.append((String(cString: path), String(cString: problem)))
+            all.problems.append((String(cString: path), String(cString: problem), step.item != nil))
         }
         all.finished = step.finished
         news = all

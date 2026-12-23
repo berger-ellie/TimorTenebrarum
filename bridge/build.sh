@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds the bridge library and its test program.
+# Builds the bridge library and its test programs.
 #   ENGINE_BUILD   the build folder of the patched darktable
 #   ENGINE_PREFIX  where it is installed
 #   DEPS_PREFIX    where its libraries are (the conda environment)
@@ -17,10 +17,11 @@ compile() { # NAME LIKE: compile src/NAME as darktable compiles its LIKE
 }
 compile timor_bridge.c mcp/dt_bridge.c
 compile library.c mcp/dt_bridge.c
+compile complete.c mcp/dt_bridge.c
 compile previews.cc common/exif.cc
 rpaths=(-Wl,-rpath,$ENGINE_PREFIX/lib/darktable -Wl,-rpath,$DEPS_PREFIX/lib)
 xcrun clang++ -arch arm64 -dynamiclib -install_name @rpath/libtimorbridge.dylib \
-  $out/timor_bridge.o $out/library.o $out/previews.o \
+  $out/timor_bridge.o $out/library.o $out/complete.o $out/previews.o \
   -o $out/libtimorbridge.dylib $ENGINE_PREFIX/lib/darktable/libdarktable.dylib \
   -L$DEPS_PREFIX/lib -lglib-2.0 -lgobject-2.0 -lomp -lintl -lcairo -lsqlite3 -lexiv2 $rpaths
 for test in bridge_test library_test; do
