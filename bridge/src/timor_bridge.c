@@ -420,7 +420,7 @@ static void _close_photo(tt_engine *e)
 static const char *_load_photo(tt_engine *e, const char *path)
 {
   const char *problem = NULL;
-  const dt_imgid_t imgid = library_add(path, NULL, &problem);
+  const dt_imgid_t imgid = library_add(e->library, path, 0, NULL, &problem);
   if(problem) return problem;
 
   // load the raw data first: a develop without it cannot be used
@@ -490,6 +490,7 @@ static const char *_export(tt_engine *e, const char *path)
     dt_imageio_export(e->imgid, path, format, data, TRUE, FALSE, FALSE, 1.0, TRUE, FALSE,
                       DT_COLORSPACE_NONE, NULL, DT_INTENT_LAST, NULL, NULL, 1, 1, &metadata);
   format->free_params(format, data);
+  if(!failed) dt_image_cache_set_export_timestamp(e->imgid);
   library_store_again(e->library, e->imgid);
   return failed ? "darktable could not write the file" : NULL;
 }

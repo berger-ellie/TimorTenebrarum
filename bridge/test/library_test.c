@@ -16,6 +16,7 @@
 
 #include "timor_bridge.h"
 
+#include <dirent.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -33,9 +34,10 @@ static char trouble[1024];
 /* what the callbacks saw */
 static int32_t added[MAX];
 static char names[MAX][256];
-static int added_count, steps, finished, mark_first, stop_after, unsaved, pictures;
+static int added_count, steps, finished, mark_first, stop_after, unsaved, pictures, full_pictures, warnings;
 static tt_import_step last;
 static char problems[4096];
+static int may_have_marks;
 
 #define CHECK(what, ...)                                                \
   do {                                                                  \
@@ -84,7 +86,7 @@ static void on_importing(void *c, const tt_import_step *step)
     added[added_count] = step->item->marks.id;
     snprintf(names[added_count++], sizeof(names[0]), "%s", name_of(step->item->path));
     const tt_marks *m = &step->item->marks;
-    if(m->stars || m->label || m->rejected)
+    if(!may_have_marks && (m->stars || m->label || m->rejected || m->tags[0]))
       snprintf(trouble, sizeof(trouble), "%s has marks after the import", step->item->path);
   }
   if(step->problem)
@@ -92,6 +94,7 @@ static void on_importing(void *c, const tt_import_step *step)
     const size_t used = strlen(problems);
     snprintf(problems + used, sizeof(problems) - used, "%s: %s\n", name_of(step->problem_path), step->problem);
   }
+  warnings += step->item && step->problem;
   last = *step;
   finished += step->finished;
   const int id = step->item ? step->item->marks.id : 0, at = added_count;
@@ -106,7 +109,13 @@ static void on_importing(void *c, const tt_import_step *step)
 
 static void on_thumbnail(void *c, const tt_thumbnail *t)
 {
-  pictures += t->pixels != NULL && t->width >= 300;
+  if(t->full)
+  {
+    full_pictures += t->pixels != NULL;
+    printf("    photo %d at full size: %d x %d\n", t->id, t->width, t->height);
+  }
+  else
+    pictures += t->pixels != NULL && t->width >= 300;
 }
 
 static void on_unsaved(void *c, int32_t id)
@@ -122,7 +131,8 @@ static int ids_by_name(const void *a, const void *b)
 /* the marks photo k gets, so that a later process knows them too */
 static tt_marks expected(const int k)
 {
-  return (tt_marks){ .stars = k % 6, .label = (k + 2) % 6, .rejected = k % 3 == 0 };
+  static const char *tags[] = { "", "Sea", "Blå himmel\nPlaces|Norway\nSea" };
+  return (tt_marks){ .stars = k % 6, .label = (k + 2) % 6, .rejected = k % 3 == 0, .tags = tags[k % 3] };
 }
 
 static tt_item *library(int32_t *count)
@@ -142,6 +152,7 @@ static void check_marks(const char *when)
     CHECK(m.stars == x.stars && m.label == x.label && m.rejected == x.rejected,
           "%s, %s: %d stars, label %d, rejected %d; expected %d, %d, %d", when, name_of(items[k].path),
           m.stars, m.label, m.rejected, x.stars, x.label, x.rejected);
+    CHECK(!strcmp(m.tags, x.tags), "%s, %s: tags \"%s\"", when, name_of(items[k].path), m.tags);
   }
   tt_items_free(items, n);
 }
@@ -192,6 +203,8 @@ static void import(const char *folder)
     const int first = m->id == added[0]; // got five stars during the import
     CHECK(m->stars == (first ? 5 : 0) && !m->label && !m->rejected, "%s", items[k].path);
     CHECK(items[k].camera[0] && items[k].taken > 0, "%s: no capture data", items[k].path);
+    CHECK(!m->tags[0] && !m->removed && !items[k].edited && !items[k].exported, "%s", items[k].path);
+    CHECK(items[k].imported > 1700000000 && items[k].imported == items[0].imported);
     printf("    %-22s %-28s %5dx%-5d turn %d  1/%-6.0f f/%-4.1f ISO %-6.0f %5.1f mm  %s\n", name_of(items[k].path),
            items[k].camera, items[k].width, items[k].height, items[k].orientation,
            items[k].exposure > 0 ? 1 / items[k].exposure : 0, items[k].aperture, items[k].iso,
@@ -254,9 +267,33 @@ static void mark(const char *folder)
   CHECK(!tt_mark(engine, ids, n, TT_LABEL, -1, &changed));
   CHECK(!tt_mark(engine, &(int32_t){ 999999 }, 1, TT_STARS, 1, &changed));
 
+  // tags: for several at once, in order, in the same undo steps as marks
+  free(tt_tag(engine, ids, n, "Sea", true, &changed));
+  CHECK(changed == n);
+  CHECK(!tt_tag(engine, ids, n, "Sea", true, &changed) && !changed);
+  free(tt_tag(engine, ids, 2, "Blå himmel", true, &changed));
+  m = tt_tag(engine, ids, 1, "Places|Norway", true, &changed);
+  CHECK(changed == 1 && !strcmp(m->tags, "Blå himmel\nPlaces|Norway\nSea"), "%s", m->tags);
+  free(m);
+  m = tt_tag(engine, ids, n, "Sea", false, &changed);
+  CHECK(changed == n && !strcmp(m[0].tags, "Blå himmel\nPlaces|Norway") && !m[2].tags[0]);
+  free(m);
+  tt_wait(engine); // stored, then taken back
+  for(int k = 0; k < 4; k++)
+  {
+    m = tt_undo(engine, &changed);
+    CHECK(changed == (k == 0 || k == 3 ? n : k));
+    free(m);
+  }
+  CHECK(!tt_tag(engine, ids, n, "", true, &changed) && !tt_tag(engine, ids, n, "a\nb", true, &changed)
+        && !tt_tag(engine, ids, n, "darktable|exported", true, &changed));
+
   for(int k = 0; k < n; k++)
   {
     const tt_marks x = expected(k);
+    if(k % 3) free(tt_tag(engine, ids + k, 1, "Sea", true, &changed));
+    if(k % 3 == 2) free(tt_tag(engine, ids + k, 1, "Places|Norway", true, &changed));
+    if(k % 3 == 2) free(tt_tag(engine, ids + k, 1, "Blå himmel", true, &changed));
     free(tt_mark(engine, ids + k, 1, TT_STARS, x.stars, &changed));
     free(tt_mark(engine, ids + k, 1, TT_LABEL, x.label, &changed));
     free(tt_mark(engine, ids + k, 1, TT_REJECTED, x.rejected, &changed));
@@ -302,6 +339,11 @@ static void restarted(const char *folder)
   check_marks("after a restart");
   tt_item *items = library(&n);
   CHECK(!tt_undo(engine, &changed));
+  for(int k = 0; k < n; k++)
+  {
+    CHECK(items[k].edited, "%s", items[k].path);
+    CHECK(items[k].exported == (k == n - 1), "%s", items[k].path);
+  }
   tt_open(engine, items[0].path);
   tt_wait(engine);
   CHECK(tt_get(engine, "exposure", "exposure", &value) && value == 1.25, "exposure %.2f", value);
@@ -318,6 +360,8 @@ static void killed(const char *folder)
   free(tt_mark(engine, &items[0].marks.id, 1, TT_STARS, expected(0).stars, &changed));
   free(tt_mark(engine, &items[1].marks.id, 1, TT_LABEL, 0, &changed));
   free(tt_mark(engine, &items[1].marks.id, 1, TT_LABEL, expected(1).label, &changed));
+  free(tt_tag(engine, &items[2].marks.id, 1, "Sea", false, &changed));
+  free(tt_tag(engine, &items[2].marks.id, 1, "Sea", true, &changed));
   tt_wait(engine);
   fflush(stdout);
   kill(getpid(), SIGKILL);
@@ -338,6 +382,81 @@ static void stop_and_go_on(const char *folder)
   tt_import(engine, "/nowhere/at all");
   tt_wait(engine);
   CHECK(finished == 3 && last.failed == 1 && last.added == 0);
+}
+
+/* out of the library, and never from the disk: the script checks that */
+static void remove_some(const char *folder)
+{
+  int32_t n, left, changed;
+  tt_item *items = library(&n), *rest;
+  const int32_t ids[2] = { items[1].marks.id, items[2].marks.id };
+  tt_marks *m = tt_remove(engine, ids, 2, &changed);
+  CHECK(changed == 2 && m[0].removed && m[0].stars == expected(1).stars);
+  free(m);
+  CHECK(!tt_remove(engine, ids, 2, &changed) && !changed);
+  for(int k = 0; k < 2; k++) // before and after it is stored
+  {
+    rest = library(&left);
+    CHECK(left == n - 2, "%d of %d left", left, n);
+    tt_items_free(rest, left);
+    tt_wait(engine);
+  }
+  m = tt_undo(engine, &changed);
+  CHECK(changed == 2 && !m[0].removed);
+  free(m);
+  check_marks("removed and undone");
+  free(tt_redo(engine, &changed));
+  CHECK(changed == 2);
+
+  // an import brings them back as they were
+  may_have_marks = 1;
+  tt_import(engine, folder);
+  tt_wait(engine);
+  CHECK(last.added == 2 && last.skipped == n - 2, "%d added", last.added);
+  check_marks("removed and imported again");
+  free(tt_remove(engine, ids, 2, &changed));
+  tt_items_free(items, n);
+}
+
+static void removed(const char *folder)
+{
+  int32_t before, n;
+  tt_items_free(library(&before), 0);
+  tt_import(engine, folder);
+  tt_wait(engine);
+  tt_item *items = library(&n);
+  CHECK(last.added == 2 && n == before + 2, "%d added, %d before, %d now", last.added, before, n);
+  int new = 0;
+  for(int k = 0; k < n; k++) new += items[k].imported != items[0].imported;
+  CHECK(new == 2, "%d are of the new import", new); // and have no marks: see on_importing()
+  tt_items_free(items, n);
+}
+
+/* files named whole-… and cut-…, of every kind there is */
+static void cut_off(const char *folder)
+{
+  int found = 0, unknown = 0;
+  DIR *dir = opendir(folder);
+  for(struct dirent *entry = dir ? readdir(dir) : NULL; entry; entry = readdir(dir))
+  {
+    char path[2100];
+    snprintf(path, sizeof(path), "%s/%s", folder, entry->d_name);
+    const bool cut = tt_is_cut_off(path);
+    if(!strncmp(entry->d_name, "whole-", 6)) CHECK(!cut, "%s", entry->d_name);
+    if(strncmp(entry->d_name, "cut-", 4)) continue;
+    found += cut;
+    unknown += !cut;
+    if(!cut) printf("    cannot tell: %s\n", entry->d_name);
+    const char *ending = strrchr(entry->d_name, '.');
+    CHECK(cut || !strcasecmp(ending, ".rw2"), "%s", entry->d_name);
+  }
+  if(dir) closedir(dir);
+  CHECK(found > 10, "%d", found);
+  tt_import(engine, folder);
+  tt_wait(engine);
+  printf("    %d cut off, %d not noticed; import: %d added, %d of them with a warning, %d refused\n", found, unknown,
+         last.added, warnings, last.failed);
+  CHECK(warnings + last.failed >= found);
 }
 
 static void previews(const char *folder)
@@ -361,6 +480,10 @@ static void previews(const char *folder)
   }
   tt_wait(engine);
   CHECK(pictures == asked, "%d of %d thumbnails", pictures, asked);
+  const int32_t two[2] = { items[0].marks.id, items[n - 1].marks.id };
+  tt_render_full(engine, two, 2);
+  tt_wait(engine);
+  CHECK(full_pictures == 2, "%d", full_pictures);
   void *data;
   size_t length;
   int32_t w, h;
@@ -392,6 +515,9 @@ int main(int argc, char **argv)
     else if(!strcmp(part, "restarted")) restarted(folder);
     else if(!strcmp(part, "killed")) killed(folder);
     else if(!strcmp(part, "stop-and-go-on")) stop_and_go_on(folder);
+    else if(!strcmp(part, "remove")) remove_some(folder);
+    else if(!strcmp(part, "removed")) removed(folder);
+    else if(!strcmp(part, "cut-off")) cut_off(folder);
     else if(!strcmp(part, "previews")) previews(folder);
     else return 2;
   }

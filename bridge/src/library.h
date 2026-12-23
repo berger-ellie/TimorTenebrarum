@@ -31,8 +31,10 @@ const char *library_begin(library_t *library);
 void library_end(library_t *library);
 void library_wait(library_t *library);
 
-/* The photo's id. If it is not in the library yet it is added, without marks. */
-dt_imgid_t library_add(const char *path, gboolean *added, const char **problem);
+/* The photo's id. If it is not in the library yet it is added, without marks.
+ * Photos with the same time belong to one import; 0 stands for now. */
+dt_imgid_t library_add(library_t *library, const char *path, GTimeSpan time, gboolean *added,
+                       const char **problem);
 
 /* If the last try to load the photo's picture data worked. */
 gboolean library_loaded(dt_imgid_t id);

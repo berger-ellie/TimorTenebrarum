@@ -7,7 +7,7 @@ set -u
 : ${ENGINE_PREFIX:?set ENGINE_PREFIX, see README.md} ${WORK_DIR:?set WORK_DIR to a new folder}
 here=${0:a:h}; out=${BUILD_DIR:-$here/../../build}; out=${out:a}; source=${1:?a folder with raw files}
 [[ -e $WORK_DIR ]] && { echo "$WORK_DIR exists already"; exit 2 }
-mkdir -p $WORK_DIR/{photos/deeper,output,made,plain}; work=${WORK_DIR:a}; photos=$work/photos
+mkdir -p $WORK_DIR/{photos/deeper,output,made,plain,cut}; work=${WORK_DIR:a}; photos=$work/photos
 failed=0
 part() { # DATA PART FOLDER...: runs one part in a new process
   mkdir -p $work/$1/{config,cache}
@@ -24,6 +24,10 @@ raws=($source/*(.N)); raws=(${raws:#*.(txt|xmp|TXT)}); (( $#raws >= 6 )) || { ec
 half=$(( $#raws / 2 ))
 cp -c $raws[1,half] $photos/; cp -c $raws[half+1,-1] $photos/deeper/; cp -c $raws $work/made/
 cp -c $raws[1,3] $work/plain/
+for f in $raws; do
+  cp -c $f $work/cut/whole-${f:t}
+  for share in 50 97; do head -c $(( $(stat -f %z $f) * share / 100 )) $f > $work/cut/cut-$share-${f:t}; done
+done
 
 echo "- making darktable sidecars with four stars, a red label and an edit"
 must part maker write-sidecars $work/made
@@ -69,11 +73,17 @@ must part app restarted $photos
 echo "- ended by force, then started again"
 part app killed $photos 2>/dev/null; same "exit status" $? 137
 same "library check" "$(sqlite3 $work/app/library.db 'PRAGMA integrity_check')" ok
+same "tag names check" "$(sqlite3 $work/app/config/data.db 'PRAGMA integrity_check')" ok
 must part app restarted $photos
 echo "- stop an import, and go on"
 must part other stop-and-go-on $work/plain
+echo "- files whose end is missing"
+must part cut cut-off $work/cut
 echo "- previews"
 must part app previews $photos
+echo "- remove from the library, restart, import again"
+must part app remove $photos
+must part app removed $photos
 echo "- the photo folder afterwards"
 state $photos > $work/after.txt
 if cmp -s $work/before.txt $work/after.txt; then echo "ok     $(grep -c '|' $work/after.txt) files and folders unchanged: names, contents, sizes, permissions and times"
