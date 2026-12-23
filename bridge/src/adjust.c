@@ -350,18 +350,52 @@ static const struct { const char *hue, *strength, *brightness; float most_streng
   { "global_H", "global_C", "global_Y", 0.01f, 0.05f },
 };
 
-void tt_wheel_color(const float hue, const float strength, float rgb[3])
+static void _wheel_color(const float hue, const float chroma, dt_aligned_pixel_t rgb)
 {
   // as commit_params() in darktable's color balance rgb makes a color of it;
   // 30 degrees is its ANGLE_SHIFT
-  dt_aligned_pixel_t Ych, grading, LMS, XYZ, XYZ_D50, out;
-  make_Ych(0.35f, 0.16f * strength / 100.0f, deg2radf(hue - 30.0f), Ych);
+  dt_aligned_pixel_t Ych, grading, LMS, XYZ, XYZ_D50;
+  make_Ych(0.35f, chroma, deg2radf(hue - 30.0f), Ych);
   Ych_to_gradingRGB(Ych, grading);
   gradingRGB_to_LMS(grading, LMS);
   LMS_to_XYZ(LMS, XYZ);
   XYZ_D65_to_D50(XYZ, XYZ_D50);
-  dt_XYZ_to_sRGB(XYZ_D50, out);
-  for(int c = 0; c < 3; c++) rgb[c] = CLAMP(out[c], 0.0f, 1.0f);
+  dt_XYZ_to_sRGB(XYZ_D50, rgb);
+}
+
+/* A normal screen shows some hues much stronger than others. The edge of the wheel
+ * is what it can show of each, so that the wheel gets weaker evenly to the middle. */
+static float _wheel_most(const int hue)
+{
+  static float most[360];
+  static gsize once = 0;
+  if(g_once_init_enter(&once))
+  {
+    for(int h = 0; h < 360; h++)
+    {
+      float low = 0.0f, high = 0.16f;
+      for(int k = 0; k < 14; k++)
+      {
+        const float middle = (low + high) / 2.0f;
+        dt_aligned_pixel_t rgb;
+        _wheel_color(h, middle, rgb);
+        const gboolean fits = rgb[0] >= 0.0f && rgb[1] >= 0.0f && rgb[2] >= 0.0f && rgb[0] <= 1.0f && rgb[1] <= 1.0f && rgb[2] <= 1.0f;
+        if(fits) low = middle; else high = middle;
+      }
+      most[h] = low;
+    }
+    g_once_init_leave(&once, 1);
+  }
+  return most[(hue % 360 + 360) % 360];
+}
+
+void tt_wheel_color(const float hue, const float strength, float rgb[3])
+{
+  const float down = floorf(hue), part = hue - down;
+  const float most = _wheel_most((int)down) * (1.0f - part) + _wheel_most((int)down + 1) * part;
+  dt_aligned_pixel_t color;
+  _wheel_color(hue, most * CLAMP(strength, 0.0f, 100.0f) / 100.0f, color);
+  for(int c = 0; c < 3; c++) rgb[c] = CLAMP(color[c], 0.0f, 1.0f);
 }
 
 /* Red, Green and Blue start as bright as the eye sees them. A slider at 100 makes

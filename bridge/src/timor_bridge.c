@@ -1101,8 +1101,8 @@ void tt_focus_control(tt_engine *e, const tt_control control)
 void tt_set_scopes(tt_engine *e, const int32_t kinds)
 {
   pthread_mutex_lock(&e->lock);
-  // there may be no picture for them yet
-  if(kinds && !e->scopes_kinds && e->dev) e->outdated = TRUE;
+  // there may be no picture for them yet, and who asks wants to hear something
+  if(kinds && e->dev) e->outdated = TRUE;
   e->scopes_kinds = kinds;
   if(e->scopes) scopes_choose(e->scopes, kinds);
   if(e->extra) _interrupt(e);
