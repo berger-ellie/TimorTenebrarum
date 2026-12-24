@@ -49,6 +49,33 @@ static const char *_word(dt_iop_module_t *m, const char *name)
   return bridge_parameter(m, m->default_params, name, &type) ?: "";
 }
 
+/* With a lens that does not talk to the camera, some cameras write numbers into the file
+ * that change nothing. */
+static gboolean _is_empty(const dt_image_t *image)
+{
+  const dt_image_correction_data_t *d = &image->exif_correction_data;
+  switch(image->exif_correction_type)
+  {
+    case CORRECTION_TYPE_SONY:
+      for(int k = 0; k < MIN(d->sony.nc, 16); k++)
+        if(d->sony.distortion[k] || d->sony.ca_r[k] || d->sony.ca_b[k] || d->sony.vignetting[k]) return FALSE;
+      return TRUE;
+    case CORRECTION_TYPE_FUJI:
+      for(int k = 0; k < MIN(d->fuji.nc, 11); k++)
+        if(d->fuji.distortion[k] != 0.0f || d->fuji.ca_r[k] != 0.0f || d->fuji.ca_b[k] != 0.0f || d->fuji.vignetting[k] != 100.0f) return FALSE;
+      return TRUE;
+    case CORRECTION_TYPE_OLYMPUS:
+      for(int k = 0; d->olympus.has_dist && k < 3; k++)
+        if(d->olympus.dist[k] != 0.0f) return FALSE;
+      for(int k = 0; d->olympus.has_ca && k < 6; k++)
+        if(d->olympus.ca[k] != 0.0f) return FALSE;
+      return TRUE;
+    case CORRECTION_TYPE_PANASONIC:
+      return d->panasonic.a == 0.0f && d->panasonic.b == 0.0f && d->panasonic.c == 0.0f;
+    default: return FALSE;
+  }
+}
+
 tt_lens_state lens_find(dt_iop_module_t *m, char name[TT_NAME])
 {
   name[0] = '\0';
@@ -58,9 +85,9 @@ tt_lens_state lens_find(dt_iop_module_t *m, char name[TT_NAME])
   // some files only have a number there
   const gboolean is_name = strpbrk(lens, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") != NULL;
   if(is_name) g_strlcpy(name, lens, TT_NAME);
-  if(image->exif_correction_type != CORRECTION_TYPE_NONE) return TT_LENS_IN_FILE;
-
   tt_lens_state state = is_name ? TT_LENS_UNKNOWN : TT_LENS_NOT_TOLD;
+  if(image->exif_correction_type != CORRECTION_TYPE_NONE) return _is_empty(image) ? state : TT_LENS_IN_FILE;
+
   pthread_mutex_lock(&known.lock);
   const lfCamera **cameras = known.lenses && camera[0] ? lf_db_find_cameras_ext(known.lenses, NULL, camera, 0) : NULL;
   const lfLens **lenses = cameras && lens[0] ? lf_db_find_lenses_hd(known.lenses, cameras[0], NULL, lens, 0) : NULL;
