@@ -392,6 +392,9 @@ modules that Adjust uses, with two exceptions: Contrast is the one of `color bal
 have one tone mapping, and areas have none of Adjust's black and white, film, grain and vignette. Each area sees the
 colors of the photo and not what another area made of them, so color ranges don't depend on the others.
 
+While a range is dragged, the mask shown over the photo is made from a smaller picture, so that it keeps up with the mouse;
+the exact one follows as soon as the drag ends. The photo and the export always use the exact one.
+
 darktable gets masks as pictures that the app draws (`masks.c`, and the patch 0005 for darktable). So a mask costs the
 same however much was painted, and is the same in the export. All places are kept as parts of the picture that the camera
 recorded; areas stay on their things if the photo is cropped or straightened later. Areas and spots are lines of text in a table
@@ -687,7 +690,7 @@ objects. The program's own text lists its suites. `stored` makes up areas from a
 
 ```sh
 $BUILD_DIR/areas_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder \
-  masks ranges same photo.nef stored 1 photo.nef places photo.nef framed photo.nef alone photo.nef retouch spots photo.nef \
+  masks ranges follow photo.nef same photo.nef stored 1 photo.nef places photo.nef framed photo.nef alone photo.nef retouch spots photo.nef \
   paste photo.nef other.nef objects speed photo.nef
 ```
 
