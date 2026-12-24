@@ -55,7 +55,8 @@ struct ExportJob: Codable, Identifiable {
 /// is shown, so that nothing is lost when the app ends, whatever the reason: the next start
 /// goes on with the photo that was not finished.
 ///
-///   export/recipes.json      the recipes
+///   export/recipes.json      the recipes and the watermarks
+///   export/watermarks/       the pictures of the watermarks
 ///   export/queue.json        the jobs' order, and whether the queue is paused
 ///   export/jobs/ID.json      a job
 ///   export/edits/ID/         the edits of the photos that were added together
@@ -68,6 +69,9 @@ final class ExportQueue: ObservableObject {
     @Published private(set) var notice: String?
     /// The job whose photo is being exported.
     @Published private(set) var current: UUID?
+    /// What is open in the tab; it still is when one comes back to it.
+    struct Edited { var recipe: UUID?, isMark = false }
+    @Published var edited = Edited()
     /// Kinds of files that the engine can write.
     @Published private(set) var types = Set(Recipe.FileType.allCases)
 
@@ -189,6 +193,9 @@ final class ExportQueue: ObservableObject {
     func setRecipes(_ new: [Recipe]) {
         guard new != recipes.all else { return }
         recipes.all = new
+        saveSoon()
+    }
+    private func saveSoon() {
         guard !isUnsaved else { return }
         isUnsaved = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.saveRecipes() }
@@ -203,6 +210,22 @@ final class ExportQueue: ObservableObject {
 
     func change(_ recipe: Recipe) {
         setRecipes(recipes.all.map { $0.id == recipe.id ? recipe : $0 })
+    }
+
+    // MARK: watermarks
+
+    var watermarkFolder: String { ExportHelper.watermarks(in: folders.data) }
+
+    /// A new one, or changes to one in all recipes that have it. Jobs keep what they were added with.
+    func set(_ mark: Watermark) { recipes.set(mark); saveSoon() }
+    func remove(_ mark: Watermark) { recipes.remove(mark); saveSoon() }
+
+    /// Keeps a copy of a picture, and returns its name. Copies stay, as a job may still need one.
+    func keep(_ picture: URL) -> String? {
+        guard NSImage(contentsOf: picture)?.isValid == true else { return nil }
+        let name = UUID().uuidString + "." + picture.pathExtension.lowercased(), files = FileManager.default
+        try? files.createDirectory(atPath: watermarkFolder, withIntermediateDirectories: true)
+        return (try? files.copyItem(atPath: picture.path, toPath: watermarkFolder + "/" + name)) == nil ? nil : name
     }
 
     // MARK: jobs

@@ -16,11 +16,14 @@
  */
 
 #include "deliver.h"
+#include "adjust.h"
+#include "border.h"
 #include "library.h"
 
 #include "common/colorspaces.h"
 #include "common/darktable.h"
 #include "common/exif.h"
+#include "common/hdr-transfer.h"
 #include "common/image.h"
 #include "common/image_cache.h"
 #include "common/metadata.h"
@@ -44,7 +47,44 @@ static const char *const FORMATS[TT_FILE_TYPES] =
 
 static const dt_colorspaces_color_profile_type_t COLORS[TT_FILE_COLORS] =
   { [TT_SRGB] = DT_COLORSPACE_SRGB, [TT_DISPLAY_P3] = DT_COLORSPACE_DISPLAY_P3, [TT_ADOBE_RGB] = DT_COLORSPACE_ADOBERGB,
-    [TT_PROPHOTO_RGB] = DT_COLORSPACE_PROPHOTO_RGB };
+    [TT_PROPHOTO_RGB] = DT_COLORSPACE_FILE, [TT_HDR_COLOR] = DT_COLORSPACE_PQ_REC2020 };
+
+/* darktable's own ProPhoto RGB is linear, which other programs do not expect: with 8 bits
+ * the shadows would be in steps. This one is as Kodak made it, with a gamma of 1.8. */
+#define PROPHOTO "ProPhoto RGB.icc"
+
+void deliver_profiles(const char *config_dir)
+{
+  gchar *folder = g_build_filename(config_dir, "color", "out", NULL), *path = g_build_filename(folder, PROPHOTO, NULL);
+  if(!g_file_test(path, G_FILE_TEST_EXISTS) && !g_mkdir_with_parents(folder, 0755))
+  {
+    const cmsCIExyYTRIPLE primaries = { { 0.7347, 0.2653, 1.0 }, { 0.1596, 0.8404, 1.0 }, { 0.0366, 0.0001, 1.0 } };
+    cmsToneCurve *gamma = cmsBuildGamma(NULL, 1.8), *curves[3] = { gamma, gamma, gamma };
+    cmsHPROFILE profile = cmsCreateRGBProfile(cmsD50_xyY(), &primaries, curves);
+    cmsSetProfileVersion(profile, 2.4);
+    cmsSetHeaderFlags(profile, cmsEmbeddedProfileTrue);
+    const struct { cmsTagSignature tag; const char *text; } words[] =
+      { { cmsSigProfileDescriptionTag, "ProPhoto RGB" }, { cmsSigDeviceModelDescTag, "ProPhoto RGB" },
+        { cmsSigCopyrightTag, "Public Domain" } };
+    for(size_t k = 0; k < G_N_ELEMENTS(words); k++)
+    {
+      cmsMLU *text = cmsMLUalloc(NULL, 1);
+      cmsMLUsetASCII(text, "en", "US", words[k].text);
+      cmsWriteTag(profile, words[k].tag, text);
+      cmsMLUfree(text);
+    }
+    if(!cmsSaveProfileToFile(profile, path)) g_unlink(path);
+    cmsCloseProfile(profile);
+    cmsFreeToneCurve(gamma);
+  }
+  g_free(path);
+  g_free(folder);
+}
+
+static const char *_profile_file(const tt_file_color color)
+{
+  return color == TT_PROPHOTO_RGB ? PROPHOTO : "";
+}
 
 static dt_imageio_module_format_t *_format(const tt_file_type type)
 {
@@ -164,27 +204,131 @@ typedef struct _job_t
   void *context;
 } _job_t;
 
-/* darktable's module writes the file. This one stands before it, to give it only the
- * metadata that the recipe wants, and to see how large the picture has become. There is
- * one export at a time. */
+/* From sRGB to the file's own colors, for what does not come from the photo. */
+typedef struct _colors_t
+{
+  cmsHTRANSFORM change; // NULL if they are the same
+  gboolean hdr;
+} _colors_t;
+
+static gboolean _begin_colors(const tt_file_color color, _colors_t *c)
+{
+  *c = (_colors_t){ .hdr = color == TT_HDR_COLOR };
+  if(color == TT_SRGB) return TRUE;
+  // PQ's profile does not know where white is
+  const dt_colorspaces_color_profile_t *from = dt_colorspaces_get_profile(DT_COLORSPACE_SRGB, "", DT_PROFILE_DIRECTION_OUT),
+    *to = dt_colorspaces_get_profile(c->hdr ? DT_COLORSPACE_LIN_REC2020 : COLORS[color],
+                                     _profile_file(color), DT_PROFILE_DIRECTION_OUT);
+  if(from && to)
+    c->change = cmsCreateTransform(from->profile, TYPE_RGBA_FLT, to->profile, TYPE_RGBA_FLT, INTENT_RELATIVE_COLORIMETRIC, 0);
+  return c->change != NULL;
+}
+
+/* count pixels of 4 floats, in place */
+static void _to_file(const _colors_t *c, float *rgba, const int count)
+{
+  if(!c->change) return;
+  cmsDoTransform(c->change, rgba, rgba, count);
+  for(int k = 0; k < count; k++)
+    for(int i = 0; i < 3; i++)
+    {
+      float *v = rgba + 4 * k + i;
+      *v = CLAMP(roundf(*v * 1e4f) / 1e4f, 0.0f, 1.0f); // white is not always exactly 1
+      if(c->hdr) *v = dt_hdr_pq_encode(*v);
+    }
+}
+
+static void _end_colors(_colors_t *c)
+{
+  if(c->change) cmsDeleteTransform(c->change);
+}
+
+/* what darktable hands over: 4 numbers for each pixel, of 8 or 16 bits, or floats */
+static float _number(const void *pixels, const size_t at, const int bits)
+{
+  return bits == 8 ? ((const uint8_t *)pixels)[at] / 255.0f : bits == 16 ? ((const uint16_t *)pixels)[at] / 65535.0f
+                                                                         : ((const float *)pixels)[at];
+}
+
+static void _set_number(void *pixels, const size_t at, const int bits, const float value)
+{
+  if(bits == 8) ((uint8_t *)pixels)[at] = roundf(CLAMP(value, 0.0f, 1.0f) * 255.0f);
+  else if(bits == 16) ((uint16_t *)pixels)[at] = roundf(CLAMP(value, 0.0f, 1.0f) * 65535.0f);
+  else ((float *)pixels)[at] = value;
+}
+
+static gboolean _add_watermark(const tt_recipe *r, const _colors_t *colors, void *pixels, const int width, const int height,
+                               const int bits)
+{
+  tt_stamp stamp = { 0 };
+  r->watermark(r->watermark_context, width, height, &stamp);
+  if(!stamp.pixels) return TRUE;
+  float *row = g_try_malloc(sizeof(float) * 4 * stamp.width);
+  for(int y = MAX(0, -stamp.y); row && y < stamp.height && y + stamp.y < height; y++)
+  {
+    const uint8_t *in = (const uint8_t *)stamp.pixels + (size_t)4 * stamp.width * y;
+    for(int k = 0; k < stamp.width; k++)
+      for(int i = 0; i < 3; i++) row[4 * k + i] = in[4 * k + 3] ? MIN(1.0f, (float)in[4 * k + i] / in[4 * k + 3]) : 0.0f;
+    _to_file(colors, row, stamp.width);
+    for(int x = MAX(0, -stamp.x); x < stamp.width && x + stamp.x < width; x++)
+    {
+      const float cover = in[4 * x + 3] / 255.0f;
+      const size_t at = 4 * ((size_t)width * (y + stamp.y) + x + stamp.x);
+      for(int i = 0; i < 3 && cover > 0.0f; i++)
+        _set_number(pixels, at + i, bits, _number(pixels, at + i, bits) * (1.0f - cover) + row[4 * x + i] * cover);
+    }
+  }
+  const gboolean good = row != NULL;
+  g_free(row);
+  free(stamp.pixels);
+  return good;
+}
+
+/* darktable's module writes the file. This one stands before it, to add what is not part of
+ * the photo, and to give it only the metadata that the recipe wants. There is one export at
+ * a time. */
 static struct
 {
   dt_imageio_module_format_t own;
   const dt_imageio_module_format_t *real;
   const tt_recipe *recipe;
-  int width, height;
+  tt_layout layout;
+  int width, height; // of the finished picture, 0 if it did not get this far
 } writer;
 
 static int _write_image(dt_imageio_module_data_t *data, const char *path, const void *pixels,
                         dt_colorspaces_color_profile_type_t type, const char *profile, void *exif, int length,
                         dt_imgid_t id, int number, int total, struct dt_dev_pixelpipe_t *pipe, const gboolean masks)
 {
+  const tt_recipe *r = writer.recipe;
+  const int bits = writer.real->bpp(data);
+  void *whole = NULL;
+  if(r->watermark || r->border != TT_NO_BORDER)
+  {
+    _colors_t colors;
+    gboolean good = _begin_colors(r->color, &colors);
+    // the picture is not used for anything else after this
+    if(good && r->watermark) good = _add_watermark(r, &colors, (void *)pixels, data->width, data->height, bits);
+    if(good && r->border != TT_NO_BORDER)
+    {
+      float color[4] = { r->border_color[0], r->border_color[1], r->border_color[2], 0.0f }, one[4] = { 0.0f };
+      _to_file(&colors, color, 1);
+      for(int i = 0; i < 3; i++) _set_number(one, i, bits, color[i]);
+      whole = border_around(pixels, data->width, data->height, bits == 8 ? 4 : bits == 16 ? 8 : 16, one, &writer.layout);
+      good = whole != NULL;
+      data->width = good ? writer.layout.width : data->width;
+      data->height = good ? writer.layout.height : data->height;
+    }
+    _end_colors(&colors);
+    if(!good) return 1;
+  }
   int left = 0;
-  uint8_t *wanted = metadata_filter(exif, length, writer.recipe, &left);
+  uint8_t *wanted = metadata_filter(exif, length, r, data->width, data->height, &left);
   writer.width = data->width;
   writer.height = data->height;
-  const int failed = writer.real->write_image(data, path, pixels, type, profile, wanted, left, id, number, total, pipe, masks);
+  const int failed = writer.real->write_image(data, path, whole ? whole : pixels, type, profile, wanted, left, id, number, total, pipe, masks);
   free(wanted);
+  free(whole);
   return failed;
 }
 
@@ -230,23 +374,55 @@ static void _choose_format(const tt_recipe *r)
   }
 }
 
-/* What to multiply the picture's sides with. darktable drops what is left of a pixel, so
- * a hundredth of a pixel more makes sure that the size is the one that was asked for. */
-static double _scale(const tt_recipe *r, const int width, const int height)
+/* A tone curve ends at white in the photo's own edits, and higher up only in what the view
+ * gets while it shows HDR. So make them again, as the view does, for a file that goes above
+ * white. controls: what _write_controls() has written. */
+static const char *_edits_for_hdr(const dt_imgid_t id, const char *controls)
 {
-  const double extra = 0.01, w = r->width + extra, h = r->height + extra;
-  double scale = 1.0;
-  switch(r->size)
+  static const char *const failed = "the photo’s edits could not be read";
+  gchar *text = NULL;
+  if(!g_file_test(controls, G_FILE_TEST_EXISTS)) return NULL; // there are none
+  if(!g_file_get_contents(controls, &text, NULL, NULL)) return failed;
+  char *values = strchr(text, '\n');
+  sqlite3 *db = dt_database_get(darktable.db);
+  sqlite3_stmt *stmt = NULL;
+  gboolean good = values != NULL;
+  if(good)
   {
-    case TT_LONG_EDGE:  scale = w / MAX(width, height); break;
-    case TT_SHORT_EDGE: scale = w / MIN(width, height); break;
-    case TT_FIT_WITHIN: scale = MIN(w / width, h / height); break;
-    case TT_PERCENT:    scale = r->percent / 100.0 + extra / MAX(width, height); break;
-    default: break;
+    *values++ = '\0';
+    g_strchomp(values);
+    sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS main.timor_edits (imgid INTEGER PRIMARY KEY, basis INTEGER NOT NULL,"
+                 " controls TEXT NOT NULL)", NULL, NULL, NULL);
+    good = sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO main.timor_edits (imgid, basis, controls) VALUES (?1, ?2, ?3)",
+                              -1, &stmt, NULL) == SQLITE_OK;
   }
-  if(scale < 1.0) return scale;
-  // or it has this size already
-  return r->enlarge && scale * MAX(width, height) >= MAX(width, height) + 1 ? scale : 1.0;
+  if(good)
+  {
+    sqlite3_bind_int(stmt, 1, id);
+    sqlite3_bind_int(stmt, 2, atoi(text));
+    sqlite3_bind_text(stmt, 3, values, -1, SQLITE_STATIC);
+    good = sqlite3_step(stmt) == SQLITE_DONE;
+  }
+  sqlite3_finalize(stmt);
+  g_free(text);
+  if(!good) return failed;
+
+  // as the bridge opens a photo for the view
+  dt_develop_t *dev = g_malloc0(sizeof(dt_develop_t)), *const before = darktable.develop;
+  dt_dev_init(dev, TRUE);
+  dev->gui_attached = FALSE;
+  dev->full.dev = dev;
+  darktable.develop = dev;
+  dt_dev_load_image(dev, id);
+  adjust_t *a = adjust_begin(dev);
+  adjust_view(a, TRUE, -1);
+  adjust_apply(a, adjust_stored(a));
+  if(adjust_scale(a) != 1.0f) dt_dev_write_history_ext(dev, id);
+  darktable.develop = before;
+  adjust_end(a);
+  dt_dev_cleanup(dev);
+  g_free(dev);
+  return NULL;
 }
 
 static const char *_deliver_photo(const _job_t *job, const dt_imgid_t id)
@@ -285,11 +461,21 @@ static const char *_deliver_photo(const _job_t *job, const dt_imgid_t id)
   dt_mipmap_cache_get(&raw, id, DT_MIPMAP_FULL, DT_MIPMAP_BLOCKING, 'r');
   dt_mipmap_cache_release(&raw);
   if(!library_loaded(id)) return "the photo’s file is damaged, or can’t be read";
+  if(job->settings && r->color == TT_HDR_COLOR)
+  {
+    // ID.edit is next to ID.xmp
+    const char *ending = strrchr(job->settings, '.');
+    gchar *controls = g_strdup_printf("%.*s.edit", ending ? (int)(ending - job->settings) : (int)strlen(job->settings), job->settings);
+    const char *problem = _edits_for_hdr(id, controls);
+    g_free(controls);
+    if(problem) return problem;
+  }
 
   int width = 0, height = 0;
   dt_image_get_final_size(id, &width, &height);
   if(width < 1 || height < 1) return "the photo’s size is not known";
-  const double scale = _scale(r, width, height);
+  writer.layout = tt_lay_out(r, width, height);
+  const double scale = writer.layout.scale;
 
   _choose_format(r);
   dt_imageio_module_data_t *data = format->get_params(format);
@@ -309,9 +495,10 @@ static const char *_deliver_photo(const _job_t *job, const dt_imgid_t id)
     { .flags = at_once ? ~0 & ~DT_META_CALCULATED
              : DT_META_EXIF | DT_META_METADATA | DT_META_TAG | DT_META_HIERARCHICAL_TAG | (r->location ? DT_META_GEOTAG : 0),
       .list = NULL };
+  const tt_file_color color = CLAMP((int)r->color, 0, TT_FILE_COLORS - 1);
   const gboolean failed =
     dt_imageio_export(id, job->path, &writer.own, data, TRUE, scale > 1.0, scale != 1.0, scale, all, FALSE,
-                      COLORS[CLAMP((int)r->color, 0, TT_FILE_COLORS - 1)], NULL, DT_INTENT_LAST, NULL, NULL, 1, 1, &metadata);
+                      COLORS[color], _profile_file(color), DT_INTENT_LAST, NULL, NULL, 1, 1, &metadata);
   format->free_params(format, data);
   if(failed || !writer.width) return writer.width ? "the file could not be written" : "there is not enough memory for this photo";
   return metadata_finish(job->path, r);
