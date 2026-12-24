@@ -15,7 +15,7 @@ import QuartzCore
 ///
 ///   Timor --self-test OUT_DIR [--import FOLDER] [--scroll] [--keys N] [--check]
 ///                             [--views] [--filters] [--speed] [--cull MINUTES]
-///                             [--rename] [--stage] [--undo-rename]
+///                             [--rename] [--stage] [--undo-rename] [--resize]
 ///                             [--pictures] [--compare FILE] [--kill]
 ///                             [--adjust] [--adjust-speed] [--adjust-looks PHOTOS [--edges X/Y,X/Y]]
 ///                             [--adjust-many N] [--adjusted FILE] [--adjust-files]
@@ -244,6 +244,7 @@ final class SelfTest: NSObject {
         if options["--scroll"] != nil { await scrolling() }
         if let n = options["--keys"].flatMap({ Int($0) }) { await keys(n) }
         if options["--check"] != nil { await checks() }
+        if options["--resize"] != nil { await resizing() }
         if options["--views"] != nil { await views() }
         if options["--filters"] != nil { await filters() }
         if options["--undo-rename"] != nil { await undoAfterRestart() }
@@ -278,6 +279,7 @@ final class SelfTest: NSObject {
     }
 
     func importing(_ folder: String) async {
+        if options["--resize"] != nil { await makeSmall() }
         let start = CACurrentMediaTime(), before = library.photos.count
         frames = []; lastTime = 0; recording = true; drawn = []; onScreen = []
         library.importFolder(folder)
@@ -286,6 +288,7 @@ final class SelfTest: NSObject {
         // a full screen: more photos than fit, all with pictures
         let done = await wait(60) { library.shown.count > grid.onScreen && filled || library.importing?.finished == true && filled }
         say("import: first photo after \(text(first * 1000)) ms, first screen of \(grid.onScreen) thumbnails after \(text((CACurrentMediaTime() - start) * 1000)) ms" + (done ? "" : " (NOT ALL)"))
+        if options["--resize"] != nil { await maximize(while: library.importing?.finished == false ? "during the import" : "after the import") }
         if options["--pictures"] != nil { await picture("importing") }
         var pressed = 0
         while library.importing?.finished == false {

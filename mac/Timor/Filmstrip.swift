@@ -65,7 +65,10 @@ final class Filmstrip: NSView {
         scroll.backgroundColor = Look.bar
         scroll.documentView = self
         scroll.contentView.postsBoundsChangedNotifications = true
-        NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        scroll.contentView.postsFrameChangedNotifications = true
+        for change in [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification] { // a wider window shows more, too
+            NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: change, object: scroll.contentView)
+        }
         return scroll
     }
 
@@ -201,6 +204,7 @@ final class Filmstrip: NSView {
 
     /// For the self-test.
     var onScreen: Int { cells.count }
+    var isFilled: Bool { Set(cells.keys) == Set(places(in: visible)) }
     func image(of id: Int32) -> CGImage? { places[id].flatMap { cells[$0]?.picture.contents }.map { $0 as! CGImage } }
     func box(of id: Int32) -> NSRect? { places[id].map(box) }
 

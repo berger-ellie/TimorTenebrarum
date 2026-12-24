@@ -520,7 +520,8 @@ WORK_DIR=$WORK/shoot-test mac/Tests/shoot-test.sh raw-files
 
 The app, in its window: it imports a folder, scrolls, presses keys that only the
 app gets, checks the marks, writes a report, and closes. Use a new `TIMOR_DATA_DIR`,
-and more than 200 photos for `--keys`, `--check` and `--speed`. `--views` and
+and more than 200 photos for `--keys`, `--check` and `--speed`. `--resize` makes the window
+larger during the import, and then small, tall and narrow. `--views` and
 `--filters` test the large views, the filters, tags and removal; `--cull 10`
 works for ten minutes and watches the memory. `--rename` tries the window for new
 names, and `--stage` culls, tags, renames and undoes a whole shoot: only for copies,
