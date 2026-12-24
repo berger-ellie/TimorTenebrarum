@@ -123,6 +123,7 @@ extension SelfTest {
         // rename, undo, redo
         model.pattern = .usual; model.job = "Harbor"; _ = await ready()
         let wanted = Dictionary(uniqueKeysWithValues: model.plan.rows.compactMap { row in row.file.photo.map { ($0, row.new) } })
+        await pause(0.2) // the button is on once it is drawn
         guard let first = await done({ press("\r", .command) }) else { return check("Rename", false) }
         await pause(0.5)
         check("Rename: \(first.outcome.words)", first.outcome.failure == nil && window.attachedSheet == nil && wanted.allSatisfy { id, name in library.photos.first { $0.id == id }?.name == name })

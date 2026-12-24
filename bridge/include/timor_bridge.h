@@ -517,6 +517,56 @@ typedef struct tt_name {
  * not in the library any more do not matter. Only inside tt_between(). */
 bool tt_set_names(tt_engine *engine, const tt_name *names, int32_t count);
 
+/* ---- export. The files are made in a second process, see mac/Timor/ExportHelper.swift:
+ * the app calls tt_freeze() and tt_set_exported(), the other one tt_deliver(). */
+
+typedef enum tt_file_type { TT_JPEG, TT_TIFF, TT_PNG, TT_AVIF, TT_HEIF, TT_JPEG_XL, TT_FILE_TYPES } tt_file_type;
+/* Heights and widths are those of the finished picture; its shape stays as it is. */
+typedef enum tt_file_size { TT_FULL_SIZE, TT_LONG_EDGE, TT_SHORT_EDGE, TT_FIT_WITHIN, TT_PERCENT } tt_file_size;
+typedef enum tt_file_color { TT_SRGB, TT_DISPLAY_P3, TT_ADOBE_RGB, TT_PROPHOTO_RGB, TT_FILE_COLORS } tt_file_color;
+/* Never darktable's list of what was done to the photo. */
+typedef enum tt_metadata { TT_METADATA_ALL, TT_METADATA_COPYRIGHT, TT_METADATA_NONE } tt_metadata;
+
+typedef struct tt_recipe {
+  tt_file_type type;
+  int32_t bits;            // for each color: 8 or 16; AVIF and HEIF 8, 10 or 12. JPEG has 8
+  int32_t quality;         // 1 to 100, where 100 loses nothing except in JPEG. Not for TIFF and PNG
+  tt_file_size size;
+  int32_t width, height;   // the edges of TT_FIT_WITHIN; for one edge only width
+  float percent;
+  bool enlarge;            // photos that are smaller than that, too
+  tt_file_color color;
+  tt_metadata metadata;
+  bool location;           // where the photo was taken, with TT_METADATA_ALL
+  const char *copyright;   // in place of the photo's own; NULL or "" keeps that
+} tt_recipe;
+
+typedef struct tt_delivered {
+  const char *path;
+  const char *problem;     // NULL if the file is there
+  int32_t width, height;   // its size
+} tt_delivered;
+
+/* Whether darktable was built with what this kind of file needs. After started(). */
+bool tt_can_write(tt_engine *engine, tt_file_type type);
+
+/* Keep the photos' edits, tags and marks as they are now, also those of the last moment:
+ * ID.xmp for each photo in this folder, and ID.edit with what only the bridge knows. done
+ * is called on another thread, with how many could not be written, because the photo's file
+ * is not there or the disk is full. False if the engine is not running; then done is not
+ * called. */
+bool tt_freeze(tt_engine *engine, const int32_t *ids, int32_t count, const char *folder,
+               void (*done)(void *context, int32_t failed), void *context);
+/* The library notes that the photo has been exported now. */
+void tt_set_exported(tt_engine *engine, int32_t id);
+
+/* Make a file from a photo and what tt_freeze() has written, or without edits if settings is
+ * NULL. Replaces a file that is there. Everything is copied before this returns; done is
+ * called on the engine's thread, one file after the other. For an engine with its library in
+ * memory: the photo is taken out of the library afterwards. */
+bool tt_deliver(tt_engine *engine, const char *photo, const char *settings, const tt_recipe *recipe,
+                const char *path, void (*done)(void *context, const tt_delivered *result), void *context);
+
 /* Wait until everything asked for so far is done. Not for the main thread. */
 void tt_wait(tt_engine *engine);
 
