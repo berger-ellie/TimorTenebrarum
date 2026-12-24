@@ -1019,22 +1019,20 @@ void areas_module(const areas_t *s, const tt_area *area, const int part, char na
   snprintf(name, 64, "%s/%s", TOOL[tool].op, own);
 }
 
-gboolean areas_look_around(const areas_t *s, gboolean *far)
+float areas_around(const areas_t *s, const float side)
 {
   static const _tool_t looks[] = { TONES, NOISE, HAZE, DETAILS, SHARPEN };
-  gboolean any = FALSE;
-  *far = FALSE;
+  float most = 0.0f;
   for(int id = 1; s && id <= TT_AREAS; id++)
     for(size_t k = 0; k < G_N_ELEMENTS(looks); k++)
     {
       dt_iop_module_t *m = s->copy[id][looks[k]].module;
       if(!m || !m->enabled) continue;
-      any = TRUE;
       dt_introspection_type_t type;
       const float *large = looks[k] == DETAILS ? bridge_parameter(m, NULL, "gain_coarse", &type) : NULL;
-      if(large && *large != 0.0f) *far = TRUE;
+      most = fmaxf(most, looks[k] == TONES ? AROUND_TONES * side : large && *large != 0.0f ? AROUND_DETAILS * side : AROUND_LEAST);
     }
-  return any;
+  return most;
 }
 
 /* ------------------------------------------------------------------ photo */

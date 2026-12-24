@@ -1672,17 +1672,16 @@ void adjust_module(const adjust_t *a, const tt_adjust *values, const int part, c
 float adjust_around(const adjust_t *a)
 {
   static const _which_t looks_around[] = { TONES, NOISE, HAZE, DETAILS, DETAILS_HIGHS, DETAILS_MIDS, DETAILS_LOWS, SHARPEN };
-  float most = 0.0f;
-  gboolean far;
-  if(areas_look_around(a->areas, &far)) most = far ? 0.04f * MAX(a->dev->image_storage.width, a->dev->image_storage.height) : 40.0f;
+  const float side = MAX(a->dev->image_storage.width, a->dev->image_storage.height);
+  float most = areas_around(a->areas, side);
   for(size_t k = 0; k < G_N_ELEMENTS(looks_around); k++)
   {
     dt_iop_module_t *m = a->original[looks_around[k]].module;
     if(!m || !m->enabled) continue;
-    most = fmaxf(most, 40.0f);
-    // the largest details are found relative to the photo's size
+    most = fmaxf(most, AROUND_LEAST);
     if(!strcmp(m->op, NAMES[DETAILS].op) && _get(m, NULL, "gain_coarse") != 0.0)
-      most = 0.04f * MAX(a->dev->image_storage.width, a->dev->image_storage.height);
+      most = fmaxf(most, AROUND_DETAILS * side);
+    if(looks_around[k] == TONES) most = fmaxf(most, AROUND_TONES * side);
   }
   return most;
 }
