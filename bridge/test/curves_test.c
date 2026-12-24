@@ -906,6 +906,74 @@ static bool values_from(const char *text, tt_adjust *a)
   return good;
 }
 
+/* the settings of all masks as they would be saved now, in an order of their own */
+static int by_text(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+static int masks_saved(char *masks[64])
+{
+  char path[1200], *line = NULL;
+  size_t size = 0;
+  int count = 0;
+  snprintf(path, sizeof(path), "%s/masks.xmp", work);
+  tt_save_settings(e, path);
+  tt_wait(e);
+  FILE *f = fopen(path, "r");
+  while(f && getline(&line, &size, f) > 0)
+    if(strstr(line, "blendop_params=") && count < 64) masks[count++] = strdup(strstr(line, "blendop_params="));
+  if(f) fclose(f);
+  free(line);
+  remove(path);
+  qsort(masks, count, sizeof(*masks), by_text);
+  return count;
+}
+
+/* Small pictures in a drag leave out what can't be seen in them. Nothing of that may stay. */
+static void masks(const char *path)
+{
+  tt_set_view(e, &(tt_view){ 2400, 1600, 0, 0.5, 0.5 });
+  if(!open_photo(path)) { failures++; return; }
+  tt_adjust a = photo.start;
+  a.values[TT_TONE] = TT_FILMIC;
+  a.curves[TT_HUE_LUM] = SHAPE(0.2, 0, 0.3, -0.5, 0.4, 0);
+  for(int p = 0; p < 6; p++) a.points[p] = (tt_point){ TT_POINT_ON, 0.05f * p + 0.05f, 0.008f, 0.008f, 20, 20, 10, 60 };
+  set(&a);
+  tt_frame *before = tt_frame_retain(last);
+  char *saved[4][64];
+  int count[4];
+  count[0] = masks_saved(saved[0]);
+  tt_focus_control(e, TT_PART_POINT(0));
+  tt_wait(e);
+  count[1] = masks_saved(saved[1]); // right after a small picture was prepared
+  int reduced = 0;
+  tt_drag_began(e);
+  for(int k = 0; k < 12; k++)
+  {
+    a.points[0].turn = 20 + k % 11;
+    tt_set_adjust(e, photo.id, &a);
+    tt_wait(e);
+    reduced += last->reduced;
+  }
+  count[2] = masks_saved(saved[2]);
+  tt_drag_ended(e);
+  tt_wait(e);
+  count[3] = masks_saved(saved[3]);
+  static const char *when[] = { "", "when a drag was prepared", "in a drag", "after it" };
+  CHECK(reduced > 6, "only %d of 12 pictures in the drag were small ones: nothing to test", reduced);
+  CHECK(count[0] >= 7, "%d masks saved", count[0]);
+  for(int k = 1; k < 4; k++)
+  {
+    int other = abs(count[k] - count[0]);
+    for(int m = 0; m < count[0] && m < count[k]; m++) other += strcmp(saved[k][m], saved[0][m]) != 0;
+    // the first point color's turn is not in its mask, so all of them are the same
+    CHECK(!other, "saved %s: %d of %d masks differ", when[k], other, count[0]);
+  }
+  bool same = before && !last->reduced && before->width == last->width && before->height == last->height;
+  for(int y = 0; same && y < last->height; y++)
+    same = !memcmp((const char *)last->pixels + y * last->bytes_per_row, (const char *)before->pixels + y * before->bytes_per_row, 8 * last->width);
+  CHECK(same, "the picture after a drag is not the one before");
+  tt_frame_release(before);
+  for(int k = 0; k < 4; k++) for(int m = 0; m < count[k]; m++) free(saved[k][m]);
+}
+
 static void look_at(const char *text, const char *path, const char *out)
 {
   if(!open_photo(path)) { failures++; return; }
@@ -960,6 +1028,7 @@ int main(int argc, char **argv)
     else if(!strcmp(argv[k], "points")) points();
     else if(!strcmp(argv[k], "speed") && k + 1 < argc) speed(argv[++k]);
     else if(!strcmp(argv[k], "histograms") && k + 1 < argc) histograms(argv[++k]);
+    else if(!strcmp(argv[k], "masks") && k + 1 < argc) masks(argv[++k]);
     else if(!strcmp(argv[k], "clicks") && k + 1 < argc) clicks(argv[++k]);
     else if(!strcmp(argv[k], "gray")) last_gray();
     else if(!strcmp(argv[k], "look") && k + 3 < argc) { look_at(argv[k + 1], argv[k + 2], argv[k + 3]); k += 3; }

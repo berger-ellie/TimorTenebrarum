@@ -140,6 +140,7 @@ struct adjust_t
   gboolean hdr; // the view can be brighter than white
   float scale;  // then the curves' modules go up to this many times white, else 1
   int shown;   // the point color whose range is shown, or -1
+  gboolean coarse; // see adjust_refine()
   struct { dt_iop_module_t *module; gboolean enabled; void *params; dt_develop_blend_params_t blend; } original[MODULES];
 };
 
@@ -725,18 +726,13 @@ static void _range(dt_develop_blend_params_t *b, const int channel, const float 
   b->blendif |= 1u << channel;
 }
 
-/* In pixels of the photo: so that noise does not decide for each pixel whether it
- * belongs. A mask that follows the photo's edges (feathering) leaves a seam of the
- * old color around things, and makes a drag step take twice as long. */
-#define MASK_BLUR 4.0f
-
 /* Which colors a point color reaches: those with a hue close enough, that are not much
  * less colorful, and not much darker or brighter. A larger range is wider in all
  * three. */
-static void _reach(dt_develop_blend_params_t *b, const tt_point *p)
+static void _reach(const adjust_t *a, dt_develop_blend_params_t *b, const tt_point *p)
 {
   const float r = p->range / 100.0f;
-  b->blur_radius = MASK_BLUR;
+  b->blur_radius = a->coarse ? 0.0f : ADJUST_MASK_BLUR;
   b->mask_mode = DEVELOP_MASK_ENABLED | DEVELOP_MASK_CONDITIONAL;
   b->blend_cst = DEVELOP_BLEND_CS_RGB_SCENE;
   b->blendif = 0;
@@ -796,15 +792,15 @@ static void _blending(const adjust_t *a, const _which_t which, const tt_adjust *
     b->mask_mode = DEVELOP_MASK_ENABLED | DEVELOP_MASK_CONDITIONAL;
     b->blend_cst = DEVELOP_BLEND_CS_LAB;
     b->blendif = 0;
-    b->blur_radius = MASK_BLUR;
+    b->blur_radius = a->coarse ? 0.0f : ADJUST_MASK_BLUR;
     _range(b, DEVELOP_BLENDIF_C_in, CURVES_GRAY / whole, CURVES_COLORFUL / whole, 1.0f, 1.0f);
   }
   else if(which >= SELECT && which < SELECT + TT_POINTS)
-    _reach(b, &v->points[which - SELECT]);
+    _reach(a, b, &v->points[which - SELECT]);
   else if(which >= POINTS && which < POINTS + TT_POINTS)
   {
     if(_needs_finder(v, which - POINTS)) _same_mask(a, b, which - POINTS + SELECT, FALSE);
-    else _reach(b, &v->points[which - POINTS]);
+    else _reach(a, b, &v->points[which - POINTS]);
   }
   else if(which == SHOW)
     _same_mask(a, b, _needs_finder(v, a->shown) ? SELECT + a->shown : POINTS + a->shown, TRUE);
@@ -1026,6 +1022,38 @@ gboolean adjust_apply(adjust_t *a, const tt_adjust *values)
       changed = TRUE;
     }
     g_free(params);
+  }
+  return changed;
+}
+
+/* the ones with a mask of their own */
+static gboolean _finds(const adjust_t *a, const int k)
+{
+  const dt_iop_module_t *m = k == HUES || (k >= SELECT && k < POINTS + TT_POINTS) ? a->original[k].module : NULL;
+  return m && m->enabled && m->blend_params->mask_mode & DEVELOP_MASK_CONDITIONAL;
+}
+
+gboolean adjust_refines(const adjust_t *a)
+{
+  for(int k = 0; k < MODULES; k++)
+    if(_finds(a, k)) return TRUE;
+  return FALSE;
+}
+
+gboolean adjust_refine(adjust_t *a, const gboolean fine)
+{
+  if(a->coarse == !fine) return FALSE;
+  a->coarse = !fine;
+  gboolean changed = FALSE;
+  for(int k = 0; k < MODULES; k++)
+  {
+    if(!_finds(a, k)) continue;
+    dt_iop_module_t *m = a->original[k].module;
+    dt_develop_blend_params_t blend = *m->blend_params;
+    blend.blur_radius = fine ? ADJUST_MASK_BLUR : 0.0f;
+    dt_iop_commit_blend_params(m, &blend, NULL);
+    adjust_commit(a->dev, m, a->basis);
+    changed = TRUE;
   }
   return changed;
 }

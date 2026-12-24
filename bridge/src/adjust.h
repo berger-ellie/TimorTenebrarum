@@ -38,6 +38,15 @@ const char *adjust_store(adjust_t *a, const tt_adjust *values, gboolean *edited)
 /* Without numbers that make no sense. The two functions that follow need it so. */
 void adjust_valid(tt_adjust *values);
 
+/* Masks are blurred by this many pixels of the photo, so that noise does not decide for each
+ * pixel whether it belongs. (A mask that follows the photo's edges, "feathering", leaves a
+ * seam of the old color around things, and makes a step take twice as long.) In a picture
+ * so small that this is less than a pixel, it can be left out: fine is FALSE for that. What
+ * is saved must be fine. Returns whether that changed any module. */
+#define ADJUST_MASK_BLUR 4.0f
+gboolean adjust_refine(adjust_t *a, gboolean fine);
+gboolean adjust_refines(const adjust_t *a); // whether there is any such mask
+
 /* What only the view needs: if it can be brighter than white, and the point color whose
  * range is to be shown, or -1. Returns whether that is new; it counts from the next
  * adjust_apply() on. */

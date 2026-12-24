@@ -279,7 +279,8 @@ extension SelfTest {
         await openEverything()
         editor.scopes.restore([.histogram, .waveform])
         let start = editor.opened!.start
-        for isHeavy in [false, true] where wants(isHeavy ? "all" : "one") {
+        for state in ["one", "all", "near"] where wants(state) {
+            let isHeavy = state != "one", isNear = state == "near"
             editor.change { $0 = start }
             _ = await ready()
             if isHeavy {
@@ -291,10 +292,13 @@ extension SelfTest {
                     for curve in Curve.tones { $0[curve.raw] = [Point(0, 0), Point(0.3, 0.27), Point(0.7, 0.74), Point(1, 1)] }
                     for curve in Curve.colors { $0[curve.raw] = [Point(0.2, 0.1), Point(0.6, -0.15)] }
                     for k in 0..<3 { $0[point: k].turn = 20; $0[point: k].light = 10 }
+                    // each reaches the colors of the others, so they can't find their range themselves
+                    if isNear { for k in 1..<3 { $0[point: k].hue = ($0[point: 0].hue + 0.02 * Float(k)).truncatingRemainder(dividingBy: 1) } }
                 }
                 _ = await ready()
             }
-            say(isHeavy ? "\nall curves, three point colors, every slider and Filmic in use:" : "\nonly the curve in use:")
+            say(isNear ? "\nthe same with three point colors that overlap:"
+                : isHeavy ? "\nall curves, three point colors, every slider and Filmic in use:" : "\nonly the curve in use:")
             var every: [Double] = []
             func measure(_ name: String, _ places: [NSPoint]) async {
                 let before = Self.processorTime(), began = CACurrentMediaTime()
@@ -305,7 +309,7 @@ extension SelfTest {
                 say("      waits \(spread(queued)); engine \(spread(rendering)), modules \(spread(modules)); then to the screen \(spread(showing)); app late by \(spread(holding)); processor \(text(busy)) % of a core")
                 press("z", .command); await pause(0.1); _ = await ready(5)
             }
-            for curve in Curve.allCases where wants(curve.rawValue) {
+            for curve in Curve.allCases where wants(curve.rawValue) && (!isNear || curve.raw == TT_CURVE_RGB || curve.raw == TT_HUE_LUM) {
                 guard let graph = await show(curve) else { check("\(curve.rawValue) is there", false); continue }
                 editor.focus(.curve(curve.raw)); await pause(0.25) // as the mouse would
                 let middle: Float = curve.isDiagonal ? 0.5 : 0

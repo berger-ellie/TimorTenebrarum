@@ -156,7 +156,9 @@ balance rgb`. A wheel at 100 goes as far as darktable's own sliders show.
 
 RGB is one `rgb curve` with linked channels, Red, Green and Blue together are a second one
 right behind it: one instance can only do one or the other. "Preserve color" is that
-module's setting of the same name (luminance or none). `rgb curve` ends at white and only
+module's setting of the same name: "max RGB", the brightest of a color's three parts. By
+luminance, as in the first version, dark reds and blues glowed when the shadows were lifted;
+edits from then keep that look. `rgb curve` ends at white and only
 guesses above it. When the view is HDR, the bridge therefore makes the picture darker before
 and brighter after the curves (two instances of `exposure`), so nothing is cut off, and
 above the last point everything gets brighter or darker by the same factor. The library and exports
@@ -175,9 +177,12 @@ and keeps its height; the line in the panel is the result.
 **Point color**
 
 Each color is one `color balance rgb` with a mask on hue, colorfulness and lightness. All
-ranges look at the photo as it was before the first point color: the later ones get their
-masks from instances of `exposure` that change nothing else. So overlapping points add up,
-in any order.
+ranges look at the photo as it was before the first point color. Where an earlier point color
+reaches the hues of a later one, the later one gets its mask from an instance of `exposure` that
+changes nothing else; otherwise it finds its range itself, which is faster. So overlapping
+points add up, in any order. The masks are blurred by 4 pixels of the photo, so noise does not
+decide which pixels belong. Masks that follow the photo's edges ("feathering") were tried: they
+leave a seam of the old color around things, and double the time of a step.
 
 **Black and white**
 
@@ -311,15 +316,19 @@ measures the time from the mouse to the screen, `--adjust-many 50` edits
 50 photos in a row, `--adjust-looks NAMES` writes pictures of every slider, and
 `--adjusted edits.txt` checks after a restart, or after `--kill`, that every number is
 still there. `--curves` tries every curve, the picker, and Point color, and `--curves-speed`
-measures them, alone and with everything in use.
+measures them, alone and with everything in use; `--only "one,RGB,Chroma"` or
+`--only "all,RGB"` measures some of them.
 
 Curves and Point color, without a window, on made-up gray scales and color fields. `speed`
 and `clicks` need a photo:
 
 ```sh
 $BUILD_DIR/curves_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder \
-  tone color points gray places speed photo.nef
+  tone color points gray places masks photo.nef speed photo.nef
 ```
+
+`ONLY=0` measures only the first curve, with everything in use, and `TIMOR_TIMES=1` tells
+what each picture took and why it was made.
 
 Editing, without a window: speed, memory, errors, exports. The program's own text lists
 its commands.
@@ -367,7 +376,14 @@ events that only the app gets, writes a report, and closes.
 - If a step at full size takes more than 32 ms, a drag is shown at half or a
   third of the size. The full size follows when the drag stops. The engine tries the sizes
   while the pointer rests on a control, and remembers what the photo needed.
-- The engine doesn't wait for the GPU after every module, except in exports.
+- The engine doesn't wait for the GPU after every module, except in exports. The third
+  patch removes the waits that were left.
+- The size that a drag needs is prepared first when the pointer rests on a control, before
+  the sharp picture and the histogram. The bridge remembers what a step of each control took.
+- Thumbnails in the background wait until nothing was changed for a while.
+- Masks are not blurred in a drag's picture if it is so small that this can't be seen. What is saved
+  and exported always has it.
+- During a drag, a picture goes to the screen without waiting for its next refresh.
 - Steps that are out of date leave darktable's cache at once. Otherwise they
   fill it and push out the picture that every step starts from.
 
@@ -394,13 +410,15 @@ events that only the app gets, writes a report, and closes.
 - In black and white, Red, Green and Blue mix the three channels of the photo. Most
   real greens also have a lot of red, so Green darkens grass less than one may expect.
   Hue vs Lum and Point color can darken it.
-- With every curve, several point colors and every slider in use, about a third of the steps of
-  a drag take more than 100 ms.
+- With every curve, three point colors and every slider in use, 99 % of the steps of a drag take
+  less than 100 ms from the mouse to the screen, half of them less than 55 (Apple M4, on battery). If
+  the point colors overlap, it is 96 %. The drag then shows a third of the size.
 - Lum vs Sat only knows SDR: everything brighter than white is treated like white.
-- Strong changes to one color leave a rim of the old one where it fades into another
-  color, for example around treetops in front of a darkened sky.
-- Lifted blacks with "Preserve color" make dark, colorful things glow in their color.
-  Without it they turn gray, the usual matte look.
+- A hue curve that darkens one color strongly leaves a lighter rim where that color fades
+  into another, for example around treetops in front of the sky. Point color hardly does. A
+  softer mask would remove it, but pale skin and leaves would then follow the curve less.
+- Lifted blacks with "Preserve color" keep dark colors as strong as they were in relation to
+  their brightness. Without it they turn gray, the usual matte look.
 - Chroma and the saturation curves can shift a hue by up to 7°.
 - The same hue on a color wheel looks redder in Shadows than in Mids, which is how `color
   balance rgb` works.

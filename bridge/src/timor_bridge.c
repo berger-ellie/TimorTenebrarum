@@ -279,7 +279,7 @@ struct tt_engine
   gboolean ready[SMALLEST + 1]; // what a step needs is in the cache
   double step_ms[SMALLEST + 1]; // what a step takes, 0 if not known
   int usual_part;           // what the last drag needed, for this photo
-  struct { int order; double ms[SMALLEST + 1]; } known[32]; // see _recall_steps()
+  struct { int order, on; double ms[SMALLEST + 1]; } known[32]; // see _recall_steps()
   int steps_known;
   double busy_since, busy_until; // the last stretch of rendering without a pause
   char kept[64];            // the module whose full size input is in the cache
@@ -372,6 +372,7 @@ static void _write_history(tt_engine *e)
   const gboolean any = e->unstored || e->unwritten;
   const tt_adjust values = e->wanted;
   e->unstored = FALSE;
+  if(any && adjust_refine(e->adjust, TRUE)) memset(e->ready, 0, sizeof(e->ready));
   pthread_mutex_unlock(&e->lock);
   if(!any) return;
   gboolean edited = FALSE;
@@ -734,17 +735,26 @@ static int _drag_part(const tt_engine *e)
   return part;
 }
 
+static int _modules_on(const tt_engine *e)
+{
+  int on = 0;
+  for(const GList *l = e->dev->iop; l; l = g_list_next(l)) on += ((const dt_iop_module_t *)l->data)->enabled;
+  return on;
+}
+
 /* What is known about the steps of this module, or that can be told from others: one
  * that comes earlier takes at least as long as one that comes later, since all that
- * is behind it has to be done again. */
+ * is behind it has to be done again. What was measured with much less work on the photo,
+ * or much more, says nothing now. */
 static void _recall_steps(tt_engine *e, const dt_iop_module_t *module)
 {
+  const int on = _modules_on(e);
   for(int part = 1; module && part <= SMALLEST; part++)
   {
     double least = 0.0, most = TOO_SLOW;
     for(int k = 0; k < e->steps_known; k++)
     {
-      const double ms = e->known[k].ms[part];
+      const double ms = abs(e->known[k].on - on) > 2 ? 0.0 : e->known[k].ms[part];
       if(ms > 0.0 && e->known[k].order >= module->iop_order) least = MAX(least, ms);
       if(ms > 0.0 && e->known[k].order <= module->iop_order) most = MIN(most, ms);
     }
@@ -765,6 +775,9 @@ static void _remember_step(tt_engine *e, const dt_iop_module_t *module, const in
     e->known[k].order = module->iop_order;
     e->steps_known++;
   }
+  const int on = _modules_on(e);
+  if(abs(e->known[k].on - on) > 2) memset(e->known[k].ms, 0, sizeof(e->known[k].ms));
+  e->known[k].on = on;
   e->known[k].ms[part] = e->step_ms[part];
 }
 
@@ -792,6 +805,16 @@ static void _forget_steps(tt_engine *e, const dt_iop_module_t *next)
   _allow_larger(e);
 }
 
+/* whether a picture of this size shows that masks are blurred */
+static gboolean _is_fine(const tt_engine *e, const int part)
+{
+  const dt_dev_pixelpipe_t *pipe = e->dev->full.pipe;
+  if(part == 1 || pipe->processed_width <= 0 || pipe->processed_height <= 0) return TRUE;
+  const float scale = e->view.zoom > 0.0f ? e->view.zoom
+    : MIN((float)e->view.width / pipe->processed_width, (float)e->view.height / pipe->processed_height);
+  return ADJUST_MASK_BLUR * scale / part >= 1.0f;
+}
+
 /* why there is something to render, and at which part of the size; called with
  * the lock held */
 static _reason_t _next_render(const tt_engine *e, int *part)
@@ -812,7 +835,8 @@ static _reason_t _next_render(const tt_engine *e, int *part)
   if(e->step_ms[*part] == 0.0) return _TIME;
   // the next smaller size, in case steps get slower during the drag
   if(*part == SMALLEST || e->step_ms[*part] < 0.4 * e->budget_ms || e->ready[*part + 1]
-     || adjust_uses_masks(e->adjust)) return _NOTHING;
+     || adjust_uses_masks(e->adjust)
+     || (adjust_refines(e->adjust) && _is_fine(e, *part) != _is_fine(e, *part + 1))) return _NOTHING;
   ++*part;
   return _KEEP;
 }
@@ -838,6 +862,8 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
     _forget_steps(e, _module_of(e, focus)); // not true any more
     part = !e->outdated && (prepare || dragged) ? _drag_part(e) : 1;
   }
+  // other sizes were kept with the other masks
+  if(adjust_refine(e->adjust, _is_fine(e, part))) memset(e->ready, 0, sizeof(e->ready));
   if(e->outdated) e->full_width = e->full_height = 0;
   dt_iop_module_t *next = prepare ? _module_of(e, focus) : NULL;
   if(next) // do the work again from this module on, as a step would
