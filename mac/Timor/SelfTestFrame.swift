@@ -329,7 +329,7 @@ extension SelfTest {
         let y = track.place(of: middle).y, old = editor.adjust
         let (times, scopes, missing) = await latency { await drag((0...60).map { NSPoint(x: track.place(of: middle + reach * sin(Float($0) / 10)).x, y: y) }) }
         let released = CACurrentMediaTime(), isSharp = await ready(8)
-        say("  \(name): \(spread(times)); scopes \(spread(scopes)); sharp \(text((CACurrentMediaTime() - released) * 1000)) ms after it" + (isSharp ? "" : " (NOT)")
+        say("  \(name): \(spread(times)); engine \(spread(rendering)); scopes \(spread(scopes)); sharp \(text((CACurrentMediaTime() - released) * 1000)) ms after it" + (isSharp ? "" : " (NOT)")
             + (missing > 0 ? ", \(missing) not shown" : ""))
         editor.change { $0 = old }; _ = await ready(8)
         return times
