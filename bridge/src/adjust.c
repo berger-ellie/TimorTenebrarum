@@ -25,9 +25,11 @@
  */
 
 #include "adjust.h"
+#include "crop.h"
 #include "curves.h"
 #include "library.h"
 #include "film.h"
+#include "lens.h"
 #include "lut.h"
 
 #include "common/chromatic_adaptation.h"
@@ -113,6 +115,19 @@ static const struct { const char *name; float low, high, start; } CONTROLS[TT_CO
   [TT_PRINT_CONTRAST] = { "print-contrast", -100, 100, 0 },
   [TT_PRINT_WARMTH] = { "print-warmth", -100, 100, 0 },
   [TT_PRINT_TINT] = { "print-tint", -100, 100, 0 },
+  [TT_FRAME] = { "frame", 0, 1, 1 },
+  [TT_LENS] = { "lens", 0, 1, 0 },
+  [TT_TURN] = { "turn", 0, 7, 0 },
+  [TT_STRAIGHTEN] = { "straighten", -45, 45, 0 },
+  [TT_VERTICAL] = { "vertical", -100, 100, 0 },
+  [TT_HORIZONTAL] = { "horizontal", -100, 100, 0 },
+  [TT_CROP_SHAPE] = { "crop-shape", TT_SHAPE_ORIGINAL, TT_SHAPE_FIXED, TT_SHAPE_ORIGINAL },
+  [TT_SHAPE_WIDTH] = { "shape-width", 0.1, 1000, 1 },
+  [TT_SHAPE_HEIGHT] = { "shape-height", 0.1, 1000, 1 },
+  [TT_CROP_ASPECT] = { "crop-aspect", 0.001, 1000, 1 },
+  [TT_CROP_SIZE] = { "crop-size", 0.001, 2, 1 },
+  [TT_CROP_X] = { "crop-x", 0, 1, 0.5 },
+  [TT_CROP_Y] = { "crop-y", 0, 1, 0.5 },
 };
 
 static const char *CURVES[TT_CURVES] = {
@@ -132,6 +147,7 @@ typedef enum _which_t
 {
   EXPOSURE, TONES, WHITE, COLORS, FILMIC, SIGMOID, AGX, LUM_SAT,
   NOISE, HAZE, DETAILS, SHARPEN, GRAINS, LUT, VIGNETTE, FILM,
+  LENS, PERSPECTIVE, TURN, CROP,
   CHROMA, HUES, SATURATIONS, SELECT, POINTS = SELECT + TT_POINTS, SHOW = POINTS + TT_POINTS, LAST_GRAY,
   DARKER, CURVE, CHANNELS, BRIGHTER,
   MODULES
@@ -146,6 +162,7 @@ static const struct { const char *op, *name; } NAMES[MODULES] = {
   [NOISE] = { "denoiseprofile" }, [HAZE] = { "hazeremoval" }, [DETAILS] = { "contrastntexture" },
   [SHARPEN] = { "sharpen" }, [GRAINS] = { "grain" }, [LUT] = { "lut3d" }, [VIGNETTE] = { "vignette" },
   [FILM] = { "spektrafilm" },
+  [LENS] = { "lens" }, [PERSPECTIVE] = { "ashift" }, [TURN] = { "flip" }, [CROP] = { "crop" },
   [CHROMA] = { "satcurvergb", "chroma" },
   [HUES] = { "colorzones", "hue curves" },
   [SATURATIONS] = { "satcurvergb", "saturation curves" },
@@ -174,6 +191,8 @@ struct adjust_t
   gboolean hdr; // the view can be brighter than white
   float scale;  // then the curves' modules go up to this many times white, else 1
   int shown;   // the point color whose range is shown, or -1
+  gboolean whole; // the view shows what is around the crop, too
+  tt_sheet sheet;
   gboolean coarse; // see adjust_refine()
   struct { dt_iop_module_t *module; gboolean enabled; void *params; dt_develop_blend_params_t blend; } original[MODULES];
 };
@@ -188,7 +207,8 @@ const char *tt_control_name(const tt_control control, float *lowest, float *high
 
 static float _valid(const tt_control c, const float value)
 {
-  return isfinite(value) ? CLAMP(value, CONTROLS[c].low, CONTROLS[c].high) : CONTROLS[c].start;
+  const float valid = isfinite(value) ? CLAMP(value, CONTROLS[c].low, CONTROLS[c].high) : CONTROLS[c].start;
+  return c == TT_TURN || c == TT_CROP_SHAPE ? roundf(valid) : valid;
 }
 
 /* --------------------------------------------------------------- modules */
@@ -585,22 +605,36 @@ void adjust_valid(tt_adjust *v)
   _valid_stock(v->paper);
 }
 
+/* the panels' switches, and what else is in them */
+static const struct { tt_panel panel; tt_control power, first, last; } PANELS[] = {
+  { TT_PANEL_LIGHT, TT_LIGHT, TT_TONE, TT_BLACKS },
+  { TT_PANEL_LIGHT, TT_LIGHT, TT_GRAY_TONE, TT_GRAY_CONTRAST },
+  { TT_PANEL_WHITE_BALANCE, TT_WHITE_BALANCE, TT_WHITE_CHOSEN, TT_TINT },
+  { TT_PANEL_COLOR, TT_COLOR, TT_BLACK_AND_WHITE, TT_HIGHS_REACH },
+  { TT_PANEL_COLOR, TT_COLOR, TT_GRAY_RED, TT_GRAY_BLUE },
+  { TT_PANEL_COLOR, TT_COLOR, TT_GRAY_LAST, TT_GRAY_LAST },
+  { TT_PANEL_PRESENCE, TT_PRESENCE, TT_TEXTURE, TT_DEHAZE },
+  { TT_PANEL_FINISH, TT_FINISH, TT_NOISE, TT_PRINT_TINT },
+  { TT_PANEL_FRAME, TT_FRAME, TT_LENS, TT_CROP_Y } };
+
+/* -1 for what only changes the view */
+static int _panel_of(const tt_control c)
+{
+  for(size_t p = 0; p < G_N_ELEMENTS(PANELS); p++)
+    if(c == PANELS[p].power || (c >= PANELS[p].first && c <= PANELS[p].last)) return PANELS[p].panel;
+  return c == TT_TONE_CURVES || c == TT_PRESERVE_COLOR ? TT_PANEL_TONE_CURVES
+    : c == TT_COLOR_CURVES || c == TT_SOFTNESS ? TT_PANEL_COLOR_CURVES
+    : c == TT_POINT_COLOR ? TT_PANEL_POINT_COLOR : -1;
+}
+
 /* What there is to do: panels that are switched off do nothing, and neither do curves
  * that black and white does not show. */
 static void _effective(const adjust_t *a, const tt_adjust *from, tt_adjust *to)
 {
   *to = *from;
   float *v = to->values;
-  static const tt_control panels[][3] = { { TT_LIGHT, TT_TONE, TT_BLACKS },
-                                          { TT_LIGHT, TT_GRAY_TONE, TT_GRAY_CONTRAST },
-                                          { TT_WHITE_BALANCE, TT_WHITE_CHOSEN, TT_TINT },
-                                          { TT_COLOR, TT_BLACK_AND_WHITE, TT_HIGHS_REACH },
-                                          { TT_COLOR, TT_GRAY_RED, TT_GRAY_BLUE },
-                                          { TT_COLOR, TT_GRAY_LAST, TT_GRAY_LAST },
-                                          { TT_PRESENCE, TT_TEXTURE, TT_DEHAZE },
-                                          { TT_FINISH, TT_NOISE, TT_PRINT_TINT } };
-  for(size_t p = 0; p < G_N_ELEMENTS(panels); p++)
-    for(int c = panels[p][1]; v[panels[p][0]] == 0.0f && c <= (int)panels[p][2]; c++)
+  for(size_t p = 0; p < G_N_ELEMENTS(PANELS); p++)
+    for(int c = PANELS[p].first; v[PANELS[p].power] == 0.0f && c <= (int)PANELS[p].last; c++)
       v[c] = a->start.values[c];
   if(v[TT_BLACK_AND_WHITE] != 0.0f && v[TT_GRAY_TONE] != 0.0f)
   {
@@ -715,6 +749,44 @@ static void _put_exposure(dt_iop_module_t *m, void *params, const float stops)
   _put(m, params, "exposure", stops);
   _put(m, params, "compensate_exposure_bias", FALSE);
   _put(m, params, "compensate_hilite_pres", FALSE);
+}
+
+/* ----------------------------------------------------------------- frame */
+
+static gboolean _put_perspective(const adjust_t *a, dt_iop_module_t *m, void *params, const tt_adjust *all)
+{
+  double rotation, vertical, horizontal;
+  crop_straighten(&a->sheet, all, &rotation, &vertical, &horizontal);
+  if(rotation == 0.0 && vertical == 0.0 && horizontal == 0.0) return FALSE;
+  _put(m, params, "rotation", rotation);
+  _put(m, params, "lensshift_v", vertical);
+  _put(m, params, "lensshift_h", horizontal);
+  _put(m, params, "cropmode", 0); // the crop is a module of its own here
+  return TRUE;
+}
+
+static gboolean _put_crop(const adjust_t *a, dt_iop_module_t *m, void *params, const tt_adjust *all)
+{
+  tt_outline o;
+  tt_outline_of(&a->sheet, all, &o);
+  if(o.width >= o.whole_width && o.height >= o.whole_height) return FALSE;
+  // it counts whole pixels from these, and cuts off the rest
+  _put(m, params, "cx", o.left ? (o.left + 0.25) / o.whole_width : 0.0);
+  _put(m, params, "cy", o.top ? (o.top + 0.25) / o.whole_height : 0.0);
+  _put(m, params, "cw", fmin(1.0, (o.left + o.width + 0.5) / o.whole_width));
+  _put(m, params, "ch", fmin(1.0, (o.top + o.height + 0.5) / o.whole_height));
+  // with a shape it would make the size a little smaller, but only in exports
+  _put(m, params, "ratio_n", 0);
+  _put(m, params, "ratio_d", 0);
+  return TRUE;
+}
+
+/* if the crop is the one that the photo came with, from a camera set to 16:9 for example */
+static gboolean _is_own_crop(const adjust_t *a, const float *v)
+{
+  for(int c = TT_TURN; c <= TT_CROP_Y; c++)
+    if(v[c] != a->start.values[c]) return FALSE;
+  return TRUE;
 }
 
 /* -------------------------------------------- presence, detail and finish */
@@ -1146,7 +1218,16 @@ static gboolean _settings(const adjust_t *a, const _which_t which, const tt_adju
     case DETAILS: return _put_details(m, params, v) || on;
     case SHARPEN: return _put_sharpness(m, params, v) || on;
     case GRAINS: return _put_grain(m, params, v) || on;
-    case VIGNETTE: return _put_vignette(m, params, v) || on;
+    case VIGNETTE: return !a->whole && (_put_vignette(m, params, v) || on);
+
+    case LENS: return v[TT_LENS] != 0.0f;
+    case PERSPECTIVE: return _put_perspective(a, m, params, all) || on;
+    case TURN:
+      if(v[TT_TURN] != 0.0f) _put(m, params, "orientation", crop_turned(a->sheet.turned, v[TT_TURN]));
+      return on || v[TT_TURN] != 0.0f;
+    case CROP:
+      if(a->whole) return FALSE;
+      return _is_own_crop(a, v) ? on : _put_crop(a, m, params, all);
 
     case LUT:
     {
@@ -1178,12 +1259,31 @@ static gboolean _settings(const adjust_t *a, const _which_t which, const tt_adju
   }
 }
 
-gboolean adjust_view(adjust_t *a, const gboolean hdr, const int shown)
+gboolean adjust_view(adjust_t *a, const gboolean hdr, const int shown, const gboolean whole)
 {
-  const gboolean changed = hdr != a->hdr || shown != a->shown;
+  const gboolean changed = hdr != a->hdr || shown != a->shown || whole != a->whole;
+  a->whole = whole;
   a->hdr = hdr;
   a->shown = shown;
   return changed;
+}
+
+const tt_sheet *adjust_sheet(const adjust_t *a)
+{
+  return &a->sheet;
+}
+
+uint64_t adjust_geometry(const adjust_t *a)
+{
+  dt_hash_t hash = DT_INITHASH;
+  for(int k = LENS; k <= CROP; k++)
+  {
+    const dt_iop_module_t *m = a->original[k].module;
+    if(!m || !m->enabled) continue;
+    hash = dt_hash(hash, &k, sizeof(k));
+    hash = dt_hash(hash, m->params, m->params_size);
+  }
+  return hash;
 }
 
 float adjust_scale(const adjust_t *a)
@@ -1308,6 +1408,11 @@ static _which_t _which(const adjust_t *a, const tt_adjust *values, const int par
     case TT_VIGNETTE: case TT_VIGNETTE_SIZE: case TT_VIGNETTE_SOFTNESS: return VIGNETTE;
     case TT_FILM_EXPOSURE: case TT_FILM_PUSH: case TT_FILM_GLOW: case TT_FILM_GRAIN:
     case TT_PRINT_BRIGHTNESS: case TT_PRINT_CONTRAST: case TT_PRINT_WARMTH: case TT_PRINT_TINT: return FILM;
+    case TT_FRAME: case TT_LENS: return LENS;
+    case TT_STRAIGHTEN: case TT_VERTICAL: case TT_HORIZONTAL: return PERSPECTIVE;
+    case TT_TURN: return TURN;
+    case TT_CROP_SHAPE: case TT_SHAPE_WIDTH: case TT_SHAPE_HEIGHT: case TT_CROP_ASPECT: case TT_CROP_SIZE:
+    case TT_CROP_X: case TT_CROP_Y: return CROP;
     default: return COLORS;
   }
 }
@@ -1398,6 +1503,8 @@ static void _add_number(GString *text, const char *before, const float value)
   g_ascii_formatd(number, sizeof(number), "%.9g", value);
   g_string_append_printf(text, "%s%s", before, number);
 }
+
+static char *_stored_text(const dt_imgid_t id, int *basis);
 
 static char *_as_text(const adjust_t *a, const tt_adjust *values)
 {
@@ -1502,6 +1609,81 @@ static void _from_text(const char *text, tt_adjust *values)
   g_strfreev(parts);
 }
 
+void adjust_from_look(const adjust_t *a, const char *look, tt_adjust *values)
+{
+  *values = a->start;
+  // one that does not say how is from the first version with curves
+  if(strstr(look, "rgb-curve=")) values->values[TT_PRESERVE_COLOR] = TT_PRESERVE_BY_LOOKS;
+  _from_text(look, values);
+}
+
+char *adjust_look(const adjust_t *a, const tt_adjust *values)
+{
+  return _as_text(a, values);
+}
+
+uint32_t tt_look_panels(const char *look)
+{
+  uint32_t panels = 0;
+  char **parts = g_strsplit(look, " ", -1);
+  for(char **p = parts; *p; p++)
+  {
+    char *is = strchr(*p, '=');
+    if(!is) continue;
+    *is = '\0';
+    // these two only count if they are chosen, which has a name of its own
+    if(!strcmp(*p, CONTROLS[TT_TEMPERATURE].name) || !strcmp(*p, CONTROLS[TT_TINT].name)) continue;
+    int panel = -1;
+    for(int c = 0; c < TT_CONTROLS && panel < 0; c++)
+      if(!strcmp(*p, CONTROLS[c].name)) panel = _panel_of(c);
+    for(int c = 0; c < TT_CURVES; c++)
+      if(!strcmp(*p, CURVES[c])) panel = c <= TT_CURVE_CHROMA ? TT_PANEL_TONE_CURVES : TT_PANEL_COLOR_CURVES;
+    if(g_str_has_prefix(*p, POINT) && g_ascii_isdigit((*p)[strlen(POINT)])) panel = TT_PANEL_POINT_COLOR;
+    if(!strcmp(*p, LUT_NAME) || !strcmp(*p, FILM_NAME) || !strcmp(*p, PAPER_NAME)) panel = TT_PANEL_FINISH;
+    if(panel >= 0) panels |= 1u << panel;
+  }
+  g_strfreev(parts);
+  return panels;
+}
+
+void adjust_paste(const adjust_t *a, const tt_adjust *now, const char *look, const uint32_t panels, tt_adjust *to)
+{
+#define PASTES(panel) (panels >> (panel) & 1)
+  tt_adjust from;
+  adjust_from_look(a, look, &from);
+  // a finished picture can be without a tone mapping, but not a raw file
+  if(a->raw && from.values[TT_TONE] == TT_AS_IN_FILE) from.values[TT_TONE] = a->start.values[TT_TONE];
+  if(a->monochrome) from.values[TT_WHITE_CHOSEN] = a->start.values[TT_WHITE_CHOSEN];
+  char name[TT_NAME];
+  if(lens_find(a->original[LENS].module, name) < TT_LENS_KNOWN) from.values[TT_LENS] = a->start.values[TT_LENS];
+  *to = *now;
+  for(int c = 0; c < TT_CONTROLS; c++)
+  {
+    const int panel = _panel_of(c);
+    if(panel >= 0 && PASTES(panel)) to->values[c] = from.values[c];
+  }
+  for(int c = 0; c < TT_CURVES; c++)
+    if(PASTES(c <= TT_CURVE_CHROMA ? TT_PANEL_TONE_CURVES : TT_PANEL_COLOR_CURVES)) to->curves[c] = from.curves[c];
+  if(PASTES(TT_PANEL_POINT_COLOR)) memcpy(to->points, from.points, sizeof(to->points));
+  if(PASTES(TT_PANEL_FINISH))
+  {
+    memcpy(to->lut, from.lut, sizeof(to->lut));
+    memcpy(to->film, from.film, sizeof(to->film));
+    memcpy(to->paper, from.paper, sizeof(to->paper));
+  }
+  // color curves and point color need colors that are still there, see TT_GRAY_LAST
+  if((tt_look_panels(look) & panels & (1u << TT_PANEL_COLOR_CURVES | 1u << TT_PANEL_POINT_COLOR)) && to->values[TT_BLACK_AND_WHITE] != 0.0f)
+    to->values[TT_GRAY_LAST] = 1.0f;
+  adjust_valid(to);
+#undef PASTES
+}
+
+char *adjust_stored_look(const dt_imgid_t id)
+{
+  int basis;
+  return _stored_text(id, &basis);
+}
+
 static char *_stored_text(const dt_imgid_t id, int *basis)
 {
   sqlite3_stmt *stmt = _query("SELECT basis, controls FROM " TABLE " WHERE imgid = ?1", id);
@@ -1513,6 +1695,37 @@ static char *_stored_text(const dt_imgid_t id, int *basis)
   }
   sqlite3_finalize(stmt);
   return text;
+}
+
+/* The size and the way up that Frame starts from, and the crop if the photo came with one. */
+static void _begin_frame(adjust_t *a)
+{
+  const dt_image_t *image = &a->dev->image_storage;
+  dt_introspection_type_t type;
+  a->sheet = (tt_sheet){ .width = image->p_width, .height = image->p_height };
+  const int *turned = a->original[TURN].enabled
+    ? bridge_parameter(a->original[TURN].module, a->original[TURN].params, "orientation", &type) : NULL;
+  if(turned) a->sheet.turned = *turned == ORIENTATION_NULL ? dt_image_orientation(image) : *turned;
+  float *start = a->start.values;
+  start[TT_LENS] = a->original[LENS].enabled ? 1.0f : 0.0f;
+  dt_iop_module_t *crop = a->original[CROP].module;
+  if(!crop || !a->original[CROP].enabled) return;
+  void *params = a->original[CROP].params;
+  const gboolean swap = (a->sheet.turned & ORIENTATION_SWAP_XY) != 0;
+  const double width = swap ? a->sheet.height : a->sheet.width, height = swap ? a->sheet.width : a->sheet.height;
+  const int *n = bridge_parameter(crop, params, "ratio_n", &type), *d = bridge_parameter(crop, params, "ratio_d", &type);
+  start[TT_CROP_SHAPE] = TT_SHAPE_FIXED;
+  if(n && d && *n > 0 && *d > 0)
+  {
+    start[TT_SHAPE_WIDTH] = swap ? *n : *d;
+    start[TT_SHAPE_HEIGHT] = swap ? *d : *n;
+  }
+  else
+  {
+    start[TT_SHAPE_WIDTH] = (_get(crop, params, "cw") - _get(crop, params, "cx")) * width
+      / ((_get(crop, params, "ch") - _get(crop, params, "cy")) * height);
+    start[TT_SHAPE_HEIGHT] = 1.0f;
+  }
 }
 
 /* What the first white balance step multiplies the camera's colors with, by the
@@ -1532,11 +1745,15 @@ static gboolean _camera_white(dt_develop_t *dev, dt_aligned_pixel_t white)
   return TRUE;
 }
 
-adjust_t *adjust_begin(dt_develop_t *dev)
+void adjust_begin_library(void)
 {
   sqlite3_exec(dt_database_get(darktable.db), "CREATE TABLE IF NOT EXISTS " TABLE
                " (imgid INTEGER PRIMARY KEY REFERENCES images (id) ON DELETE CASCADE ON UPDATE CASCADE,"
                " basis INTEGER NOT NULL, controls TEXT NOT NULL)", NULL, NULL, NULL);
+}
+
+adjust_t *adjust_begin(dt_develop_t *dev)
+{
   adjust_t *a = g_malloc0(sizeof(adjust_t));
   a->dev = dev;
   a->scale = 1.0f;
@@ -1594,10 +1811,9 @@ adjust_t *adjust_begin(dt_develop_t *dev)
   a->start.values[TT_TEMPERATURE] = _valid(TT_TEMPERATURE, temperature);
   a->start.values[TT_TINT] = _valid(TT_TINT, tint);
 
-  a->stored = a->start;
-  // one that does not say how is from the first version with curves
-  if(text && strstr(text, "rgb-curve=")) a->stored.values[TT_PRESERVE_COLOR] = TT_PRESERVE_BY_LOOKS;
-  if(text) _from_text(text, &a->stored);
+  _begin_frame(a);
+
+  adjust_from_look(a, text ? text : "", &a->stored);
   g_free(text);
   return a;
 }

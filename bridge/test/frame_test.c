@@ -1,0 +1,443 @@
+/*
+    Test program for Frame and for the look of many photos. Uses only the bridge's public header.
+    Copyright (C) 2026 the Timor Tenebrarum contributors.
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version. See the LICENSE file.
+*/
+/* frame_test ENGINE_DIR DATA_DIR WORK_DIR [-v] suite...
+ *
+ *   numbers       only the numbers: crops, handles, shapes, turning and level lines, many at random
+ *   sizes PHOTO   whether the engine's pictures have the size that the numbers say, and show that part
+ *   lens PHOTO... what is known about each photo's lens, and if correcting it changes anything
+ *   paste PHOTO...  the look of the first one for the others, back, again, stopped, and reset
+ */
+
+#include "helpers.h"
+
+static double any(const double low, const double high)
+{
+  return low + (high - low) * drand48();
+}
+
+static tt_adjust anything(const tt_adjust *start, const bool perspective)
+{
+  tt_adjust a = *start;
+  float *v = a.values;
+  v[TT_FRAME] = 1;
+  if(drand48() < 0.7) v[TT_STRAIGHTEN] = drand48() < 0.2 ? any(-45, 45) : any(-8, 8);
+  if(perspective && drand48() < 0.5) v[TT_VERTICAL] = any(-60, 60);
+  if(perspective && drand48() < 0.5) v[TT_HORIZONTAL] = any(-60, 60);
+  for(int k = lrand48() % 4; k > 0; k--) tt_turn(&a, lrand48() % 4);
+  v[TT_CROP_SHAPE] = lrand48() % 4;
+  static const float shapes[][2] = { { 1, 1 }, { 4, 5 }, { 5, 4 }, { 3, 2 }, { 2, 3 }, { 16, 9 }, { 9, 16 }, { 2.35, 1 }, { 21, 9 } };
+  const int s = lrand48() % 9;
+  v[TT_SHAPE_WIDTH] = shapes[s][0];
+  v[TT_SHAPE_HEIGHT] = shapes[s][1];
+  v[TT_CROP_ASPECT] = exp(any(-1.5, 1.5));
+  v[TT_CROP_SIZE] = drand48() < 0.3 ? 1 : any(0.1, 1.2);
+  v[TT_CROP_X] = any(0, 1);
+  v[TT_CROP_Y] = any(0, 1);
+  return a;
+}
+
+/* how far the crop's corners are out of the photo, in pixels */
+static double outside(const tt_outline *o)
+{
+  double most = -INFINITY, area = 0;
+  for(int k = 0; k < 4; k++)
+  {
+    const float *p = o->corners[k], *q = o->corners[(k + 1) % 4];
+    area += (double)p[0] * q[1] - (double)q[0] * p[1];
+  }
+  const double way = area > 0 ? 1 : -1;
+  for(int k = 0; k < 4; k++)
+  {
+    const float *p = o->corners[k], *q = o->corners[(k + 1) % 4];
+    const double x = q[0] - p[0], y = q[1] - p[1], length = hypot(x, y);
+    for(int c = 0; c < 4; c++)
+    {
+      const double at_x = o->left + (c & 1 ? o->width : 0), at_y = o->top + (c & 2 ? o->height : 0);
+      most = fmax(most, way * -(x * (at_y - p[1]) - y * (at_x - p[0])) / length);
+    }
+  }
+  return most;
+}
+
+static tt_adjust nothing(void)
+{
+  tt_adjust a = { 0 };
+  a.values[TT_FRAME] = 1;
+  a.values[TT_SHAPE_WIDTH] = a.values[TT_SHAPE_HEIGHT] = a.values[TT_CROP_ASPECT] = a.values[TT_CROP_SIZE] = 1;
+  a.values[TT_CROP_X] = a.values[TT_CROP_Y] = 0.5;
+  return a;
+}
+
+static bool same_box(const tt_outline *a, const tt_outline *b, const int apart)
+{
+  return abs(a->left - b->left) <= apart && abs(a->top - b->top) <= apart && abs(a->width - b->width) <= apart
+    && abs(a->height - b->height) <= apart;
+}
+#define BOX(o) (o).left, (o).top, (o).width, (o).height
+#define BOX_IS "%d %d %d x %d"
+
+static void numbers(void)
+{
+  static const int turns[] = { 0, 3, 5, 6, 1, 2, 4, 7 };
+  const tt_adjust start = nothing();
+  double worst = -INFINITY;
+  int moved = 0, grown = 0;
+  for(int k = 0; k < 20000; k++)
+  {
+    const tt_sheet sheet = { any(600, 9000), any(600, 7000), turns[lrand48() % 8] };
+    tt_adjust a = anything(&start, true);
+    float *v = a.values;
+    tt_outline o, p;
+    tt_outline_of(&sheet, &a, &o);
+    const bool upright = v[TT_STRAIGHTEN] == 0 && v[TT_VERTICAL] == 0 && v[TT_HORIZONTAL] == 0;
+    const double out = outside(&o);
+    worst = fmax(worst, out);
+    if(out > 0.76) CHECK(false, "%d: " BOX_IS " is %.2f outside of the photo", k, BOX(o), out);
+    if(o.left < 0 || o.top < 0 || o.left + o.width > o.whole_width || o.top + o.height > o.whole_height || o.width < 1 || o.height < 1)
+      CHECK(false, "%d: " BOX_IS " of %d x %d", k, BOX(o), o.whole_width, o.whole_height);
+    if(v[TT_CROP_SHAPE] == TT_SHAPE_FIXED && v[TT_SHAPE_WIDTH] == roundf(v[TT_SHAPE_WIDTH]) && o.width > 32)
+      if(o.width * (int)v[TT_SHAPE_HEIGHT] != o.height * (int)v[TT_SHAPE_WIDTH])
+        CHECK(false, "%d: %d x %d is not %g:%g", k, o.width, o.height, v[TT_SHAPE_WIDTH], v[TT_SHAPE_HEIGHT]);
+
+    // the handles: only what is dragged moves, and it stays inside
+    static const int handles[] = { 0, TT_LEFT, TT_RIGHT, TT_TOP, TT_BOTTOM, TT_LEFT | TT_TOP, TT_RIGHT | TT_TOP, TT_LEFT | TT_BOTTOM, TT_RIGHT | TT_BOTTOM };
+    const int handle = handles[lrand48() % 9];
+    tt_adjust b;
+    tt_drag_crop(&sheet, &a, handle, 0, 0, &b);
+    tt_outline_of(&sheet, &b, &p);
+    if(!same_box(&o, &p, 1)) CHECK(false, "%d: handle %d not moved makes " BOX_IS " to " BOX_IS, k, handle, BOX(o), BOX(p));
+    tt_drag_crop(&sheet, &a, handle, any(-1500, 1500), any(-1500, 1500), &b);
+    tt_outline_of(&sheet, &b, &p);
+    if(outside(&p) > 0.76) CHECK(false, "%d: dragged, it is %.2f outside", k, outside(&p));
+    const bool free = v[TT_CROP_SHAPE] == TT_SHAPE_FREE;
+    const int right = p.left + p.width - o.left - o.width, bottom = p.top + p.height - o.top - o.height;
+    // the least size may have to push a side that was closer
+    if(p.width > 40 && p.height > 40 && o.width > 40 && o.height > 40)
+    {
+      if(!handle && (abs(p.width - o.width) > 1 || abs(p.height - o.height) > 1)) moved++;
+      if((handle & TT_LEFT && abs(right) > 1) || (handle & TT_RIGHT && abs(p.left - o.left) > 1)
+         || (handle & TT_TOP && abs(bottom) > 1) || (handle & TT_BOTTOM && abs(p.top - o.top) > 1)
+         || (free && handle && !(handle & (TT_LEFT | TT_RIGHT)) && (abs(p.left - o.left) > 1 || abs(right) > 1))
+         || (free && handle && !(handle & (TT_TOP | TT_BOTTOM)) && (abs(p.top - o.top) > 1 || abs(bottom) > 1)))
+      {
+        if(++moved < 4) printf("  %d: handle %d, shape %g: " BOX_IS " to " BOX_IS "\n", k, handle, v[TT_CROP_SHAPE], BOX(o), BOX(p));
+      }
+    }
+
+    // to free and nothing else changes
+    b = a;
+    tt_shape_crop(&sheet, &b, TT_SHAPE_FREE, 0, 0);
+    tt_outline_of(&sheet, &b, &p);
+    if(!same_box(&o, &p, 1)) CHECK(false, "%d: free makes " BOX_IS " to " BOX_IS, k, BOX(o), BOX(p));
+
+    // all the way round, and there and back
+    const tt_turning how = lrand48() % 4;
+    b = a;
+    tt_turn(&b, how);
+    tt_outline_of(&sheet, &b, &p);
+    tt_outline q = o;
+    if(how == TT_TURN_LEFT) q = (tt_outline){ .left = o.top, .top = o.whole_width - o.left - o.width, .width = o.height, .height = o.width };
+    if(how == TT_TURN_RIGHT) q = (tt_outline){ .left = o.whole_height - o.top - o.height, .top = o.left, .width = o.height, .height = o.width };
+    if(how == TT_FLIP_ACROSS) q.left = o.whole_width - o.left - o.width;
+    if(how == TT_FLIP_DOWN) q.top = o.whole_height - o.top - o.height;
+    if(!same_box(&p, &q, 2)) CHECK(false, "%d: turning %d makes " BOX_IS " to " BOX_IS ", not " BOX_IS, k, how, BOX(o), BOX(p), BOX(q));
+    for(int t = 1; t < (how < TT_FLIP_ACROSS ? 4 : 2); t++) tt_turn(&b, how);
+    for(int c = TT_FRAME; c <= TT_CROP_Y; c++)
+      if(fabsf(b.values[c] - v[c]) > 1e-5) CHECK(false, "%d: after a full turn %s is %g, not %g", k, tt_control_name(c, NULL, NULL), b.values[c], v[c]);
+
+    // a level line, only if 45 degrees are enough
+    const float from[2] = { any(0.2, 0.8) * o.whole_width, any(0.2, 0.8) * o.whole_height };
+    const double angle = any(-15, 15) * M_PI / 180, length = any(100, 0.4 * o.whole_width);
+    const bool vertical = drand48() < 0.5;
+    const float to[2] = { from[0] + length * (vertical ? sin(angle) : cos(angle)), from[1] + length * (vertical ? cos(angle) : sin(angle)) };
+    const float level = tt_level(&sheet, &a, from, to);
+    if(upright && fabs(level - (vertical ? angle : -angle) * 180 / M_PI) > 0.02 && fabsf(level) < 45)
+      CHECK(false, "%d: a line at %.2f degrees asks for %.2f", k, angle * 180 / M_PI, level);
+
+    // straightened further and back
+    b = a;
+    b.values[TT_STRAIGHTEN] = any(-45, 45);
+    tt_outline_of(&sheet, &b, &p);
+    b.values[TT_STRAIGHTEN] = v[TT_STRAIGHTEN];
+    tt_outline_of(&sheet, &b, &p);
+    if(!same_box(&o, &p, 0)) CHECK(false, "%d: it does not come back", k);
+
+    // nothing larger fits: a crop at full size can't be made larger by its corner
+    if(v[TT_CROP_SIZE] >= 1 && upright && v[TT_CROP_SHAPE] != TT_SHAPE_FREE)
+    {
+      const double aspect = (double)o.width / o.height, widest = fmin(o.whole_width, o.whole_height * aspect);
+      if(widest - o.width > 17) grown++;
+    }
+  }
+  CHECK(moved <= 2, "%d drags moved what should stay", moved);
+  CHECK(grown == 0, "%d crops could be larger", grown);
+  printf("  at most %.2f pixels outside\n", worst);
+}
+
+static void sizes(const char *path)
+{
+  if(!open_photo(path)) { failures++; return; }
+  const tt_adjust start = photo.start;
+  // the turns by name: each place of the picture before is where it should be after
+  tt_set_view(e, &(tt_view){ 600, 600, 0, 0.5, 0.5 });
+  tt_wait(e);
+  tt_adjust turned = start;
+  for(int k = 0; k < 9; k++)
+  {
+    const int how = k < 4 ? TT_TURN_RIGHT : k < 6 ? TT_FLIP_ACROSS : k == 6 ? TT_FLIP_DOWN : k == 7 ? TT_TURN_LEFT : TT_FLIP_ACROSS;
+    tt_frame *was = tt_frame_retain(last);
+    tt_turn(&turned, how);
+    set(&turned);
+    double apart = 0, wrong = 0;
+    for(int n = 0; n < 400; n++)
+    {
+      const double x = any(0.1, 0.9), y = any(0.1, 0.9);
+      const double to[4][2] = { [TT_TURN_LEFT] = { y, 1 - x }, [TT_TURN_RIGHT] = { 1 - y, x }, [TT_FLIP_ACROSS] = { 1 - x, y }, [TT_FLIP_DOWN] = { x, 1 - y } };
+      float before[3], after[3], other[3];
+      look(to[how][0], to[how][1], after);
+      look(to[(how + 1) % 4][0], to[(how + 1) % 4][1], other);
+      tt_frame *now = last;
+      last = was;
+      look(x, y, before);
+      last = now;
+      apart += fabsf(before[1] - after[1]);
+      wrong += fabsf(before[1] - other[1]);
+    }
+    CHECK(apart < 0.35 * wrong, "turning %d: %.4f apart, and %.4f for another turn", how, apart / 400, wrong / 400);
+    tt_frame_release(was);
+  }
+  for(int k = 0; k < 24; k++)
+  {
+    tt_adjust a = k ? anything(&start, k % 2) : start;
+    if(k) a.values[TT_LENS] = k % 3 ? start.values[TT_LENS] : 0;
+    tt_outline o;
+    tt_outline_of(&photo.sheet, &a, &o);
+    tt_set_view(e, &(tt_view){ 1200, 900, 0, 0.5, 0.5 });
+    set(&a);
+    CHECK(last->full_width == o.width && last->full_height == o.height, "%d: %d x %d instead of %d x %d (straighten %g, vertical %g, horizontal %g, turn %g)",
+          k, last->full_width, last->full_height, o.width, o.height, a.values[TT_STRAIGHTEN], a.values[TT_VERTICAL], a.values[TT_HORIZONTAL], a.values[TT_TURN]);
+    // the whole one, and the same part in both
+    tt_set_view(e, &(tt_view){ 300, 300, 1, 0.5, 0.5 });
+    tt_wait(e);
+    tt_frame *part = tt_frame_retain(last);
+    tt_set_view(e, &(tt_view){ 1200, 900, 0, 0.5, 0.5 });
+    tt_show_whole(e, true);
+    tt_wait(e);
+    CHECK(last->uncropped, "%d: the whole one does not show", k);
+    CHECK(last->full_width == o.whole_width && last->full_height == o.whole_height, "%d: the whole is %d x %d instead of %d x %d", k,
+          last->full_width, last->full_height, o.whole_width, o.whole_height);
+    // average brightness of the same part, seen from both
+    const double scale = last->whole_width / last->full_width;
+    double sum[2] = { 0, 0 }, n[2] = { 0, 0 };
+    for(int y = 0; y < part->height; y++)
+    {
+      const __fp16 *p = (const __fp16 *)((const char *)part->pixels + y * part->bytes_per_row);
+      for(int x = 0; x < part->width; x++, n[0]++) sum[0] += p[4 * x + 1];
+    }
+    const double x0 = (o.left + part->left) * scale, y0 = (o.top + part->top) * scale;
+    for(int y = 0; y < last->height; y++)
+      for(int x = 0; x < last->width; x++)
+        if(x + 0.5 >= x0 && y + 0.5 >= y0 && x + 0.5 < x0 + part->width * scale && y + 0.5 < y0 + part->height * scale)
+        {
+          sum[1] += ((const __fp16 *)((const char *)last->pixels + y * last->bytes_per_row))[4 * x + 1];
+          n[1]++;
+        }
+    CHECK(n[1] > 20 && fabs(sum[0] / n[0] - sum[1] / n[1]) < 0.02 + 0.05 * sum[0] / n[0], "%d: %.4f in the crop, %.4f in the whole (%g places)",
+          k, sum[0] / n[0], sum[1] / n[1], n[1]);
+    tt_frame_release(part);
+    tt_show_whole(e, false);
+    tt_wait(e);
+    CHECK(!last->uncropped && last->full_width == o.width, "%d: the crop does not come back", k);
+  }
+}
+
+static void lens(const char *path)
+{
+  static const char *states[] = { "not told", "unknown", "known", "in the file" };
+  if(!open_photo(path)) { failures++; return; }
+  tt_adjust a = photo.start;
+  tt_set_view(e, &(tt_view){ 1200, 900, 0, 0.5, 0.5 });
+  tt_wait(e);
+  tt_frame *first = tt_frame_retain(last);
+  a.values[TT_LENS] = !a.values[TT_LENS];
+  set(&a);
+  double mean = 0;
+  difference(first, last, &mean);
+  printf("  %-24s %-11s starts %-3s  the other way changes %.4f  “%s”, %s\n", strrchr(path, '/') + 1, states[photo.lens],
+         photo.start.values[TT_LENS] ? "on" : "off", mean, photo.lens_name, photo.raw ? "raw" : "finished picture");
+  CHECK((mean > 1e-5) == (photo.lens >= TT_LENS_KNOWN), "correcting it changes %g", mean);
+  CHECK(photo.raw && photo.lens >= TT_LENS_KNOWN ? photo.start.values[TT_LENS] == 1 : photo.start.values[TT_LENS] == 0, "the start");
+  tt_frame_release(first);
+}
+
+/* ----------------------------------------------------------- many photos */
+
+static struct { int step, calls, done, total, changed, failed, open; bool over; tt_adjust now; } news;
+static int stop_after;
+
+static void on_pasting(void *c, const tt_pasting *p)
+{
+  news.step = p->step;
+  news.calls++;
+  news.done = p->done;
+  news.total = p->total;
+  news.changed = p->photos_changed;
+  news.failed = p->failed;
+  news.over = p->finished;
+  if(p->open) { news.open++; news.now = *p->open; }
+  if(p->problem) printf("  photo %d: %s\n", p->photo, p->problem);
+  if(stop_after && p->done == stop_after) { stop_after = 0; tt_stop_pasting(e); }
+}
+
+static int32_t ids[2000];
+
+static bool as_before(char **before, const int count, const char *what)
+{
+  int other = 0;
+  for(int k = 0; k < count; k++)
+  {
+    char *now = tt_copy_look(e, ids[k]);
+    if(strcmp(now, before[k])) { if(!other++) printf("  %d: “%s” instead of “%s”\n", ids[k], now, before[k]); }
+    free(now);
+  }
+  CHECK(!other, "%s: %d of %d are different", what, other, count);
+  return !other;
+}
+
+static void paste(char **paths, const int count)
+{
+  const uint32_t all = (1u << TT_PANELS) - 1, usual = all & ~(1u << TT_PANEL_FRAME | 1u << TT_PANEL_WHITE_BALANCE);
+  char *before[2000];
+  for(int k = 0; k < count; k++)
+  {
+    if(!open_photo(paths[k])) { failures++; return; }
+    ids[k] = photo.id;
+    tt_adjust a = photo.start;
+    a.values[TT_EXPOSURE] = k % 3 ? 0 : 0.1 * k;       // some have been changed already
+    a.values[TT_CROP_SIZE] = k % 4 ? 1 : 0.8;
+    a.values[TT_HDR] = k % 5 == 4;
+    set(&a);
+    before[k] = tt_copy_look(e, ids[k]);
+  }
+  // the first one's look
+  open_photo(paths[0]);
+  tt_adjust a = photo.adjust;
+  a.values[TT_CONTRAST] += 0.3;
+  a.values[TT_CLARITY] = 25;
+  a.values[TT_VIBRANCE] = 40;
+  a.values[TT_GRAIN] = 30;
+  a.values[TT_STRAIGHTEN] = 3;
+  a.values[TT_WHITE_CHOSEN] = 1;
+  a.values[TT_TEMPERATURE] = 6100;
+  a.points[0] = (tt_point){ TT_POINT_ON, 40, 60, 60, 20, -30, 10, 50 };
+  set(&a);
+  free(before[0]);
+  before[0] = tt_copy_look(e, ids[0]);
+  char *look = strdup(before[0]);
+  printf("  the look: %s\n", look);
+  const uint32_t has = tt_look_panels(look);
+  CHECK(has == (1u << TT_PANEL_FRAME | 1u << TT_PANEL_WHITE_BALANCE | 1u << TT_PANEL_LIGHT | 1u << TT_PANEL_PRESENCE
+                | 1u << TT_PANEL_COLOR | 1u << TT_PANEL_POINT_COLOR | 1u << TT_PANEL_FINISH), "its panels are %x", has);
+
+  open_photo(paths[count - 1]); // one of the others is open
+  const double began = now_ms();
+  int step = tt_paste_look(e, ids, count, look, usual);
+  tt_wait(e);
+  printf("  %d photos in %.1f s\n", count, (now_ms() - began) / 1000);
+  CHECK(news.step == step && news.over && news.done == count && !news.failed, "%d of %d, %d failed", news.done, count, news.failed);
+  CHECK(news.open == 1 && news.now.values[TT_CLARITY] == 25, "the open one was told %d times", news.open);
+  char *after[2000];
+  for(int k = 0; k < count; k++) after[k] = tt_copy_look(e, ids[k]);
+  for(int k = 1; k < count; k++)
+  {
+    if(!open_photo(paths[k])) continue;
+    const float *v = photo.adjust.values, *s = photo.start.values;
+    CHECK(v[TT_CLARITY] == 25 && v[TT_VIBRANCE] == 40 && v[TT_GRAIN] == 30 && photo.adjust.points[0].hue == 40, "%d has the look", k);
+    CHECK(v[TT_STRAIGHTEN] == 0 && fabs(v[TT_CROP_SIZE] - (k % 4 ? 1 : 0.8)) < 1e-6 && v[TT_WHITE_CHOSEN] == s[TT_WHITE_CHOSEN],
+          "%d keeps its frame and white balance", k);
+    CHECK(v[TT_HDR] == (k % 5 == 4), "%d keeps its view", k);
+    CHECK(fabsf(v[TT_EXPOSURE] - a.values[TT_EXPOSURE]) < 1e-6, "%d has the exposure too", k);
+  }
+  const double back = now_ms();
+  tt_restore_looks(e, step, false);
+  tt_wait(e);
+  printf("  back in %.0f ms\n", now_ms() - back);
+  as_before(before, count, "undone");
+  tt_restore_looks(e, step, true);
+  tt_wait(e);
+  as_before(after, count, "done again");
+  // and it is what the photo really has, not only the text
+  if(open_photo(paths[1])) CHECK(photo.adjust.values[TT_CLARITY] == 25, "the photo has it");
+  tt_restore_looks(e, step, false);
+  tt_wait(e);
+  as_before(before, count, "undone once more");
+  if(count > 3)
+  {
+    stop_after = 2;
+    step = tt_paste_look(e, ids, count, look, all);
+    tt_wait(e);
+    CHECK(news.over && news.done == 2, "stopped after %d", news.done);
+    tt_restore_looks(e, step, false);
+    tt_wait(e);
+    as_before(before, count, "a stopped one undone");
+  }
+  // reset
+  step = tt_paste_look(e, ids, count, "", all);
+  tt_wait(e);
+  for(int k = 0; k < count; k++)
+  {
+    char *now = tt_copy_look(e, ids[k]);
+    CHECK(!*now || !strcmp(now, "hdr=1"), "%d reset is “%s”", k, now);
+    free(now);
+  }
+  CHECK(edited == 0 || count == 1, "a reset one is not edited");
+  tt_restore_looks(e, step, false);
+  tt_wait(e);
+  as_before(before, count, "reset undone");
+  tt_forget_looks(e, step);
+  for(int k = 0; k < count; k++) { free(before[k]); free(after[k]); }
+  free(look);
+}
+
+int main(int count, char **words)
+{
+  if(count < 5) { printf("frame_test ENGINE_DIR DATA_DIR WORK_DIR [-v] suite..., see the source\n"); return 2; }
+  setlinebuf(stdout);
+  int k = 4;
+  if(!strcmp(words[k], "-v")) { verbose = true; k++; }
+  srand48(getenv("SEED") ? atoi(getenv("SEED")) : 1);
+  const char *suite = words[k++];
+  snprintf(work, sizeof(work), "%s", words[3]);
+  if(!strcmp(suite, "numbers")) numbers();
+  else
+  {
+    char config[1100], cache[1100], library[1100];
+    snprintf(config, sizeof(config), "%s/config", words[2]);
+    snprintf(cache, sizeof(cache), "%s/cache", words[2]);
+    snprintf(library, sizeof(library), "%s/library.db", words[2]);
+    const tt_config where = { .engine_dir = words[1], .config_dir = config, .cache_dir = cache, .library = library };
+    const tt_callbacks callbacks = { .started = on_started, .opened = on_opened, .frame = on_frame, .adjusted = on_adjusted,
+                                     .white = on_white, .pasting = on_pasting };
+    e = tt_start(&where, &callbacks, NULL);
+    if(!e) { printf("no engine\n"); return 2; }
+    tt_set_view(e, &(tt_view){ 1200, 900, 0, 0.5, 0.5 });
+    tt_wait(e);
+    if(!strcmp(suite, "paste")) paste(words + k, count - k);
+    else for(; k < count; k++)
+    {
+      if(!strcmp(suite, "sizes")) { printf("%s\n", strrchr(words[k], '/') + 1); sizes(words[k]); }
+      else if(!strcmp(suite, "lens")) lens(words[k]);
+      else { printf("what is %s?\n", suite); return 2; }
+    }
+    tt_stop(e);
+  }
+  printf("%s: %d of %d wrong\n", suite, failures, checks);
+  return failures != 0;
+}
