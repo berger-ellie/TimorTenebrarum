@@ -72,7 +72,7 @@ final class ScopesWindow: NSObject, NSWindowDelegate {
     private func keepFrame() {
         keeping?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated { if let self, let window, window.isVisible { scopes.frame = window.frame } }
+            MainActor.assumeIsolated { if let self, let window = self.window, window.isVisible { self.scopes.frame = window.frame } }
         }
         keeping = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)

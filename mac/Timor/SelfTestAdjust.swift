@@ -378,8 +378,8 @@ extension SelfTest {
         await pictureIfAsked("scopes-window", of: apart)
         await pictureIfAsked("scopes-sidebar")
         apart?.performClose(nil)
-        let isBack = await wait(5) { apart == nil && !self.editor.scopes.isApart }
-        check("closing it brings back the ones that were on", isBack && editor.scopes.shown == one && editor.scopes.kinds == kinds)
+        let areBack = await wait(5) { apart == nil && !self.editor.scopes.isApart }
+        check("closing it brings back the ones that were on", areBack && editor.scopes.shown == one && editor.scopes.kinds == kinds)
 
         // the other photos
         let next = library.photo(at: 3), mine = editor.adjust
