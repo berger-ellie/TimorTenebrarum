@@ -926,7 +926,7 @@ gboolean areas_apply(areas_t *s, const areas_list_t *list, const tt_adjust *effe
       if(!m) continue;
       void *params = bridge_copy(c->params, m->params_size);
       dt_develop_blend_params_t blend = c->blend;
-      const gboolean enabled = on[id] & (1u << t);
+      const gboolean enabled = (on[id] & (1u << t)) != 0; // compared with darktable's below, which is 1
       const gboolean ready = enabled || (t == FINDER && area[id] && areas_has_range(area[id]));
       if(ready)
       {

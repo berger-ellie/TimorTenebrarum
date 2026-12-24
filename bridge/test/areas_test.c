@@ -2012,6 +2012,62 @@ static void objects(void)
   for(int k = 0; k < 4; k++) tt_frame_release(frames[k]);
 }
 
+/* Between two changes most of the work is kept. After a few steps of a drag the picture still has to be the one that the photo
+ * has when it is opened again, whatever was changed: nothing may be left of what was there before. */
+static void steps(const char *path)
+{
+  static const tt_control ANY[] = { TT_EXPOSURE, TT_HIGHLIGHTS, TT_SHADOWS, TT_WHITES, TT_BLACKS, TT_CONTRAST, TT_TINT, TT_SATURATION,
+                                    TT_VIBRANCE, TT_CLARITY, TT_TEXTURE };
+  if(!open_photo(path)) { failures++; return; }
+  printf("%s: what is kept between two steps\n", path);
+  tt_area a[3] = { area(1), area(2), area(3) };
+  a[0].masks[0] = linear(0.5, 0.05, 0.5, 0.6);
+  a[1].masks[0] = (tt_mask){ .kind = TT_BRIGHTNESS_RANGE, .values = { 0.35, 0.7 } };
+  a[2].masks[0] = radial(0.4, 0.5, 0.3, 0.2, 20);
+  a[2].masks[1] = (tt_mask){ .kind = TT_BRIGHTNESS_RANGE, .use = TT_INTERSECT, .values = { 0.1, 0.6 } };
+  for(int k = 0; k < 3; k++)
+  {
+    a[k].mask_count = 1 + k / 2;
+    a[k].feather = 30;
+    a[k].adjust.values[TT_EXPOSURE] = 0.4 * (k - 1);
+    a[k].adjust.values[TT_WHITE_CHOSEN] = 1;
+  }
+  tt_adjust whole = photo.start;
+  set(&whole);
+  set_areas(a, 3);
+  srand(5);
+  for(int k = 0; k < 36; k++)
+  {
+    tt_set_view(e, &(tt_view){ 1200, 800, k / 6 % 2, 0.5, 0.5 });
+    const int id = rand() % 4; // 0 is the whole photo
+    const tt_control c = ANY[rand() % (sizeof(ANY) / sizeof(ANY[0]))];
+    const bool moves = id && rand() % 5 == 0;
+    if(id) tt_focus_area(e, id, moves ? -1 : (int)c); else tt_focus_control(e, c);
+    tt_wait(e);
+    tt_drag_began(e);
+    for(int step = 0; step < 4; step++)
+    {
+      const float value = c == TT_EXPOSURE ? chance() * 2 - 1 : 120 * chance() - 60;
+      if(moves) a[id - 1].masks[0].values[1] = 0.05f + 0.4f * chance();
+      else if(id) a[id - 1].adjust.values[c] = value;
+      else whole.values[c] = value;
+      if(id) tt_set_areas(e, photo.id, a, 3); else tt_set_adjust(e, photo.id, &whole);
+      if(rand() % 2) tt_wait(e);
+    }
+    tt_drag_ended(e);
+    tt_wait(e);
+    tt_frame *kept = shot();
+    tt_close(e);
+    tt_wait(e);
+    if(!open_photo(path)) { failures++; tt_frame_release(kept); return; }
+    double mean;
+    const double most = difference(kept, last, &mean);
+    CHECK(kept != last && most < 1e-4, "%s of %s%d: at most %.5f from the photo opened again, mean %.6f", moves ? "the mask" : tt_control_name(c, NULL, NULL),
+          id ? "area " : "the photo ", id, most, mean);
+    tt_frame_release(kept);
+  }
+}
+
 int main(int argc, char **argv)
 {
   if(argc < 5) return 2;
@@ -2047,6 +2103,7 @@ int main(int argc, char **argv)
     else if(!strcmp(argv[k], "retouch")) retouch();
     else if(!strcmp(argv[k], "spots") && k + 1 < argc) many_spots(argv[++k]);
     else if(!strcmp(argv[k], "objects")) objects();
+    else if(!strcmp(argv[k], "steps") && k + 1 < argc) steps(argv[++k]);
     else if(!strcmp(argv[k], "speed") && k + 1 < argc)
     {
       tt_set_headroom(e, 1);
