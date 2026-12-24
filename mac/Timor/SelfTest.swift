@@ -261,7 +261,8 @@ final class SelfTest: NSObject {
         if let n = options["--adjust-many"].flatMap({ Int($0) }) { await many(n) }
         if options["--speed"] != nil { await speed() }
         if let minutes = options["--cull"].flatMap({ Double($0) }) { await culling(minutes) }
-        if options["--kill"] != nil { await lastChanges() }
+        // the export's own shoot is too small for these
+        if options["--kill"] != nil, options["--export-leave"] == nil { await lastChanges() }
         say("memory at the end: \(memory())")
     }
 
