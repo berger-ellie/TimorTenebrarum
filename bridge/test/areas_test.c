@@ -601,7 +601,11 @@ static void same(const char *path)
   static const struct { const char *what; float values[12]; } SLIDERS[] = {
     { "exposure", { TT_EXPOSURE, 1.3, -1 } },
     { "highlights", { TT_HIGHLIGHTS, -80, -1 } },
-    { "shadows and blacks", { TT_SHADOWS, 60, TT_BLACKS, -40, -1 } },
+    { "shadows", { TT_SHADOWS, 60, -1 } },
+    { "lifted blacks", { TT_BLACKS, 60, -1 } },
+    { "deeper blacks", { TT_BLACKS, -40, -1 } },
+    { "whites", { TT_WHITES, 60, -1 } },
+    { "darker whites", { TT_WHITES, -80, -1 } },
     { "white balance", { TT_WHITE_CHOSEN, 1, TT_TEMPERATURE, 7000, TT_TINT, 20, -1 } },
     { "saturation", { TT_SATURATION, 50, -1 } },
     { "vibrance and a wheel", { TT_VIBRANCE, -70, TT_SHADOWS_HUE, 200, TT_SHADOWS_STRENGTH, 60, -1 } },
@@ -617,8 +621,8 @@ static void same(const char *path)
     { "saturation by hue", { -1 } },
     { "a brightness curve", { -1 } },
   };
-  static const int CURVES[][2] = { { 11, TT_CURVE_RGB }, { 12, TT_CURVE_RED }, { 13, TT_CURVE_CHROMA }, { 14, TT_HUE_HUE },
-                                   { 15, TT_HUE_SAT }, { 16, TT_LUM_SAT } };
+  static const int CURVES[][2] = { { 15, TT_CURVE_RGB }, { 16, TT_CURVE_RED }, { 17, TT_CURVE_CHROMA }, { 18, TT_HUE_HUE },
+                                   { 19, TT_HUE_SAT }, { 20, TT_LUM_SAT } };
   if(!open_photo(path)) { failures++; return; }
   printf("%s: areas and the whole photo\n", path);
   tt_set_headroom(e, 1);
@@ -668,7 +672,7 @@ static void same(const char *path)
     difference(whole, before, &did);
     // these three go by brightness and by the haze's color, and what an area gets is corrected
     // for the photo's light already
-    const bool light = photo.raw && (!strcmp(what, "highlights") || !strcmp(what, "shadows and blacks") || !strcmp(what, "dehaze"));
+    const bool light = photo.raw && (!strcmp(what, "highlights") || !strcmp(what, "shadows") || !strcmp(what, "dehaze"));
     const double allowed = fmax((light ? 0.35 : 0.02) * did, 1e-4);
     CHECK(did > 0.0001 && mean < allowed, "%s: an area over everything as the photo: at most %.4f, mean %.5f of %.5f",
           what, most, mean, did);
