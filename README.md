@@ -412,7 +412,7 @@ events that only the app gets, writes a report, and closes.
   Hue vs Lum and Point color can darken it.
 - With every curve, three point colors and every slider in use, 99 % of the steps of a drag take
   less than 100 ms from the mouse to the screen, half of them less than 55 (Apple M4, on battery). If
-  the point colors overlap, it is 96 %. The drag then shows a third of the size.
+  the point colors overlap, it is 96 to 98 %. The drag then shows a third of the size.
 - Lum vs Sat only knows SDR: everything brighter than white is treated like white.
 - A hue curve that darkens one color strongly leaves a lighter rim where that color fades
   into another, for example around treetops in front of the sky. Point color hardly does. A
