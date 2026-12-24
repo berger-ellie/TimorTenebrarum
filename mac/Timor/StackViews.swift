@@ -9,7 +9,7 @@
 */
 
 import SwiftUI
-import Vision
+@preconcurrency import Vision // its pictures of pictures never change
 
 /// Looks for shots that were taken one after the other and look alike. Nothing changes before somebody agrees.
 @MainActor
