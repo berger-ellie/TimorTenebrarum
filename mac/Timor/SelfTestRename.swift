@@ -89,16 +89,19 @@ extension SelfTest {
                                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1).map { NSApp.postEvent($0, atStart: false) }
                 await pause(0.03)
             }
-            model.pattern = .usual; await pause(0.2)
+            // fewer blocks make the window smaller, which takes a moment, or longer on a busy Mac
+            model.pattern = .usual
+            var size = NSRect.zero
+            for _ in 0..<20 where size != sheet.frame { size = sheet.frame; await pause(0.3) }
             if let from = at(.sequence), let to = at(.date) {
                 await mouse(.leftMouseDown, from)
                 for k in 1...8 { let t = Double(k) / 8; await mouse(.leftMouseDragged, NSPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)) }
                 await pictureIfAsked("rename-drag")
-                await mouse(.leftMouseUp, to); await pause(0.2)
+                await mouse(.leftMouseUp, to); _ = await wait(3) { model.pattern.blocks.first?.kind == .sequence }
                 check("a block can be dragged to another place: \(model.pattern.blocks.map(\.kind.title))", model.pattern.blocks.map(\.kind) == [.sequence, .date, .job])
             }
             if let place = at(.date) {
-                await mouse(.leftMouseDown, place); await mouse(.leftMouseUp, place); await pause(0.2)
+                await mouse(.leftMouseDown, place); await mouse(.leftMouseUp, place); _ = await wait(3) { model.pattern.blocks.count == 2 }
                 check("a click takes a block out", model.pattern.blocks.map(\.kind) == [.sequence, .job])
             }
         }

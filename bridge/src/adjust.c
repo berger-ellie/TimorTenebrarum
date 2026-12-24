@@ -1898,3 +1898,14 @@ const char *adjust_store(adjust_t *a, const tt_adjust *values, const areas_list_
   if(good) a->stored = *values;
   return good ? NULL : "the library could not be written";
 }
+
+void adjust_write_as_shown(adjust_t *a)
+{
+  dt_develop_t *dev = a->dev;
+  // with the masks, as in adjust_store()
+  dt_dev_history_item_t *last = dev->history ? g_list_last(dev->history)->data : NULL;
+  GList *own_forms = last ? last->forms : NULL;
+  if(last && areas_use_forms(a->areas)) last->forms = dev->forms;
+  dt_dev_write_history_ext(dev, dev->image_storage.id);
+  if(last) last->forms = own_forms;
+}

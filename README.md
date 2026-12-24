@@ -7,7 +7,8 @@ one, two side by side, or several at once; mark them with stars, color labels,
 tags and Reject; filter them; and rename them. And it can do Adjust: white balance,
 light, presence, curves, color, black and white, noise, sharpness, film looks, LUTs, grain,
 a vignette, and scopes. Edit does the same for a part of the photo, and removes what should not be there. And
-it can export, with recipes and a queue that works in the background. Frame, and copy and paste come later. A separate test app shows one photo with one Exposure slider.
+it can export, with recipes and a queue that works in the background. Frame, and copy and paste come later. A
+separate test app shows one photo with one Exposure slider.
 
 Photos stay where they are. Nothing in their folders is changed, with one
 exception: Rename changes the names of files, and only when it is asked to. (Export can be told to put
@@ -323,6 +324,11 @@ makes one file of every photo, and "Add to queue" makes one job for each recipe.
   the recipe says what happens; a photo from the library is never replaced.
 - Purpose fills in the other settings. Color is sRGB for the web, Adobe RGB for prints, and ProPhoto RGB for
   TIFFs with 16 bits, unless the recipe says otherwise; the profile is in the file.
+- A border is even, or fills the photo up to a shape such as 4:5. The size that a recipe asks for is the size with
+  the border; at full size the photo keeps every pixel and the border is added around it.
+- A watermark is a text or a picture. It is saved once and can be in many recipes; its size follows the photo's.
+- HDR files (AVIF, HEIF, JPEG XL) hold highlights that are brighter than white, in Rec. 2020 with the PQ curve and white
+  at 203 nits. They are made with the tone mapping of the HDR view.
 - "Copyright only" keeps the creator and copyright, and "None" nothing at all. Where a photo was taken is left out
   unless the recipe asks for it. darktable's list of edits is never in a file.
 
@@ -331,7 +337,7 @@ The files are made by a second process, which is the same program, started with 
 a photo brings it down, or takes longer than ten minutes, the queue starts it once more for this photo, and
 then goes on with the next one and says so. When there is nothing left to do it ends, and its memory is free again.
 `deliver.c` in the bridge makes the file with darktable's own export, so the pixels are the same;
-`metadata.cc` takes out what a recipe does not want.
+`border.c` works out the sizes, and `metadata.cc` takes out what a recipe does not want.
 
 | File | What it does |
 | --- | --- |
@@ -339,6 +345,8 @@ then goes on with the next one and says so. When there is nothing left to do it 
 | `ExportQueue.swift` | the jobs, on the disk and one photo after the other |
 | `ExportHelper.swift` | the second process, and the app's end of it |
 | `ExportView.swift` | the tab |
+| `RecipeLook.swift` | the preview, and the settings for borders and watermarks |
+| `Watermark.swift` | draws a watermark, for the preview and for the files |
 
 ## Building
 
@@ -512,16 +520,16 @@ $BUILD_DIR/areas_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder \
 In the app, `--edit` makes areas and spots with the mouse and the keys, in the first photo of an import. It needs a second photo
 to open in between.
 
-Export, without a window: sizes, colors and metadata of all kinds of files, that the pixels are those of the
+Export, without a window: sizes, colors, borders, watermarks, HDR and metadata of all kinds of files, that the pixels are those of the
 engine's own export, and what is said when something is wrong:
 
 ```sh
 WORK_DIR=$WORK/deliver-test bridge/test/deliver-test.sh photo.nef
 ```
 
-In the app, `--export` tries recipes, names, pausing, trying again, edits that change meanwhile, a second process that
-is killed, and a photo whose file is gone, with the first photos of an import. `--export-leave 6 --kill` ends the app in the middle of
-a batch, and a start with `--exported 6` and the same report folder checks that every file is there once.
+In the app, `--export` tries recipes, borders, a watermark, HDR, names, pausing, trying again, edits that change meanwhile, a second process that
+is killed, and a photo whose file is gone, with the first photos of an import. `--export-leave 6 --kill` pauses a batch with one photo missing and ends the app in the
+middle, and a start with `--exported 6` and the same report folder checks that every file is there once.
 
 Editing, without a window: speed, memory, errors, exports. The program's own text lists
 its commands.
@@ -643,7 +651,7 @@ events that only the app gets, writes a report, and closes.
 - An object's edge is as fine as a picture of 2048 pixels, which is a quarter of a 46 megapixel photo's. Hair and twigs
   are selected only roughly.
 - A click selects one thing. For a sky behind branches it may take a few, or a box over all of it.
-- HDR is for the view only. Exports do not go above white yet.
+- HDR files are AVIF, HEIF and JPEG XL. There is no JPEG with a gain map, which older programs could open too.
 - AVIF, HEIF and JPEG XL files don't get a city or country that is written in the photo, because darktable
   puts only what it knows itself into these. Where it was taken as a position is in all of them.
 
