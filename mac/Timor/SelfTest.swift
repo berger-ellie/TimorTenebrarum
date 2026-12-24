@@ -129,6 +129,8 @@ final class SelfTest: NSObject {
         try? log.write(toFile: out + "/report.txt", atomically: true, encoding: .utf8)
         try? marks().write(toFile: out + "/marks.txt", atomically: true, encoding: .utf8)
         if options["--kill"] != nil { kill(getpid(), SIGKILL) }
+        // a check that gave up can leave a sheet open, and macOS does not quit under one
+        window.attachedSheet?.preventsApplicationTerminationWhenModal = false
         NSApp.terminate(nil)
     }
 
