@@ -18,8 +18,8 @@ written.
 | `patches/` | the changes to darktable, as small as possible |
 | `bridge/` | a C library that runs darktable's engine without its GTK interface; Swift can import it. `include/timor_bridge.h` describes it |
 | `mac/Timor/` | the app |
-| `mac/Test/` | the test app: one slider, and a photo view drawn with Metal |
-| `mac/Shared/` | the engine for Swift, used by both |
+| `mac/Test/` | the test app: one slider |
+| `mac/Shared/` | used by both: the engine for Swift, and the photo view, drawn with Metal |
 
 ## Culling
 
