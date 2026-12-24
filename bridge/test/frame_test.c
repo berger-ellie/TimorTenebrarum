@@ -725,6 +725,20 @@ static void paste(char **paths, const int count)
     tt_wait(e);
     as_before(before, count, "a stopped one undone");
   }
+  // the numbers of the first version for these four are read as what looks the same now
+  const char *first = "highlights=-60 shadows=40 whites=50 blacks=-50";
+  CHECK(tt_look_panels(first) == 1u << TT_PANEL_LIGHT, "the first version's names belong to Light");
+  step = tt_paste_look(e, ids, count, first, 1u << TT_PANEL_LIGHT);
+  tt_wait(e);
+  if(open_photo(paths[0]))
+  {
+    const float *v = photo.adjust.values;
+    CHECK(v[TT_HIGHLIGHTS] == -41 && v[TT_SHADOWS] == 30 && v[TT_WHITES] == 18 && v[TT_BLACKS] == -9, "%s became %+.0f %+.0f %+.0f %+.0f",
+          first, v[TT_HIGHLIGHTS], v[TT_SHADOWS], v[TT_WHITES], v[TT_BLACKS]);
+  }
+  tt_restore_looks(e, step, false);
+  tt_wait(e);
+  as_before(before, count, "the first version's undone");
   // reset
   step = tt_paste_look(e, ids, count, "", all);
   tt_wait(e);

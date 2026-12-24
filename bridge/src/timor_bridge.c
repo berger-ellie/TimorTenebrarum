@@ -166,10 +166,18 @@ void tt_frame_release(tt_frame *frame)
   g_free(f);
 }
 
-/* darktable's float picture as half floats, clipped to what may be shown */
-/* row: how many pixels there are from one row of in to the next */
+/* Where darktable's own warning begins as it comes (src/iop/overexposed.c): one of the colors at
+ * 99.99 %, or all of them 12.69 stops under white. It counts in sRGB's curve; this is
+ * the light that they stand for. */
+#define TOO_BRIGHT 0.9997725f
+#define TOO_DARK 1.1713e-5f
+
+/* darktable's float picture as half floats, clipped to what may be shown, with a note of what the
+ * photo itself has lost.
+ * row: how many pixels there are from one row of in to the next
+ * most: the brightest that a color can get in the photo, or 0 if this is no picture of it */
 static tt_frame *_frame_new(_pool_t *pool, const float *in, const size_t row, const size_t width, const size_t height,
-                            const float headroom)
+                            const float headroom, const float most)
 {
   const size_t page = sysconf(_SC_PAGESIZE);
   // Metal reads rows that start on multiples of 256 bytes on every GPU
@@ -179,6 +187,13 @@ static tt_frame *_frame_new(_pool_t *pool, const float *in, const size_t row, co
   if(!out) return NULL;
 
   const float32x4_t low = vdupq_n_f32(0.0f), high = vdupq_n_f32(headroom);
+  // the photo's colors are sRGB, or in HDR those of the picture
+  static const float srgb[3][4] = { { 1.660491f, -0.124550f, -0.018151f }, { -0.587641f, 1.132900f, -0.100579f },
+                                    { -0.072850f, -0.008349f, 1.118730f } },
+                     same[3][4] = { { 1.0f }, { 0.0f, 1.0f }, { 0.0f, 0.0f, 1.0f } };
+  const float (*const to)[4] = headroom > 1.0f ? same : srgb;
+  const float32x4_t red = vld1q_f32(to[0]), green = vld1q_f32(to[1]), blue = vld1q_f32(to[2]);
+  const float bright = most > 0.0f ? TOO_BRIGHT * most : FLT_MAX, dark = most > 0.0f ? TOO_DARK : -FLT_MAX;
   DT_OMP_FOR()
   for(size_t y = 0; y < height; y++)
   {
@@ -186,8 +201,9 @@ static tt_frame *_frame_new(_pool_t *pool, const float *in, const size_t row, co
     __fp16 *dst = (__fp16 *)(out + stride * y);
     for(size_t x = 0; x < width; x++, src += 4, dst += 4)
     {
-      const float32x4_t v = vminnmq_f32(vmaxnmq_f32(vld1q_f32(src), low), high);
-      vst1_f16(dst, vcvt_f16_f32(vsetq_lane_f32(1.0f, v, 3)));
+      const float32x4_t p = vld1q_f32(src), v = vminnmq_f32(vmaxnmq_f32(p, low), high);
+      const float strongest = vmaxnmvq_f32(vfmaq_laneq_f32(vfmaq_laneq_f32(vmulq_laneq_f32(red, p, 0), green, p, 1), blue, p, 2));
+      vst1_f16(dst, vcvt_f16_f32(vsetq_lane_f32(strongest >= bright ? 2.0f : strongest <= dark ? 0.0f : 1.0f, v, 3)));
     }
   }
 
@@ -220,6 +236,23 @@ void tt_frame_brightness(const tt_frame *frame, float *highest, double *share_ab
   }
   if(highest) *highest = top;
   if(share_above_white) *share_above_white = above / ((double)frame->width * frame->height);
+}
+
+void tt_frame_clipped(const tt_frame *frame, double *bright, double *dark)
+{
+  size_t high = 0, low = 0;
+  for(int y = 0; y < frame->height; y++)
+  {
+    const __fp16 *p = (const __fp16 *)((const uint8_t *)frame->pixels + frame->bytes_per_row * y);
+    for(int x = 0; x < frame->width; x++, p += 4)
+    {
+      high += p[3] > 1.5f;
+      low += p[3] < 0.5f;
+    }
+  }
+  const double all = (double)frame->width * frame->height;
+  if(bright) *bright = high / all;
+  if(dark) *dark = low / all;
 }
 
 /* ----------------------------------------------------------------- engine */
@@ -552,6 +585,12 @@ static dt_develop_t *_load_dev(tt_engine *e, const dt_imgid_t imgid)
   dev->full.dev = dev;
   darktable.develop = dev;
   dt_dev_load_image(dev, imgid);
+  if(getenv("TIMOR_CLIPPING")) // for a test: darktable's own warning in the view, by the same rule as ours
+  {
+    dev->overexposed.enabled = TRUE;
+    dev->overexposed.mode = DT_CLIPPING_PREVIEW_ANYRGB;
+    dev->overexposed.colorscheme = DT_DEV_OVEREXPOSED_REDBLUE;
+  }
   return dev;
 }
 
@@ -699,7 +738,7 @@ static const char *_export(tt_engine *e, const char *path)
   format->free_params(format, data);
   if(!failed) dt_image_cache_set_export_timestamp(e->imgid);
   library_store_again(e->library, e->imgid);
-  return failed ? "darktable could not write the file" : NULL;
+  return failed ? "The file could not be written." : NULL;
 }
 
 static const char *_save_settings(tt_engine *e, const char *path)
@@ -756,6 +795,19 @@ static void _to_file(tt_engine *e, float place[2])
   }
 }
 
+/* The brightest that a color can get in a picture from here, or 0 if it does not show the photo.
+ * In HDR, Smooth and AgX end where the screen does, and a brighter screen moves both, so there it
+ * is that. Filmic, a film and a LUT only know white. Without any of these the colors are those of
+ * the file, and it is the brightest that one can have. */
+static float _brightest(const tt_engine *e, const dt_dev_pixelpipe_t *pipe)
+{
+  if(e->shown_range >= 0) return 0.0f;
+  const tt_adjust *a = &e->shown;
+  if(e->shown_headroom <= 1.0f || a->values[TT_TONE] == TT_FILMIC || a->film[0]
+     || (a->lut[0] && a->values[TT_LUT_STRENGTH] == 100.0f)) return 1.0f;
+  return a->values[TT_TONE] == TT_AS_IN_FILE ? dt_ioppr_profile_headroom(DT_COLORSPACE_PQ_REC2020) : pipe->output_headroom;
+}
+
 /* one picture, or NULL if it was interrupted or failed */
 static tt_frame *_render(tt_engine *e, const tt_view *view, const gboolean whole, const char *focus,
                          const int part)
@@ -777,7 +829,11 @@ static tt_frame *_render(tt_engine *e, const tt_view *view, const gboolean whole
   port->zoom_scale = view->zoom * scale;
   // the last changes may have made it another picture, with another size
   if(view->zoom > 0.0f && port->pipe->changed != DT_DEV_PIPE_UNCHANGED && port->pipe->processed_width)
+  {
+    dev->gui_attached = dev->overexposed.enabled; // only in a test, and else its warning would stay off
     dt_dev_pixelpipe_change(port->pipe, dev);
+    dev->gui_attached = FALSE;
+  }
   // darktable wants the center as a place in the file's picture, which may be
   // turned another way
   const float middle_x = _middle_of_pixel(view->center_x, view->zoom * scale * port->pipe->processed_width),
@@ -823,7 +879,7 @@ static tt_frame *_render(tt_engine *e, const tt_view *view, const gboolean whole
     const int skip = CLAMP(left - FROM(whole_width, x, g->width), 0, (int)g->width - width);
     const int skip_rows = CLAMP(top - FROM(whole_height, y, g->height), 0, (int)g->height - height);
     frame = _frame_new(e->pool, (const float *)dt_frame_pixels(picture) + 4 * ((size_t)skip_rows * g->width + skip),
-                       g->width, width, height, e->shown_headroom);
+                       g->width, width, height, e->shown_headroom, _brightest(e, port->pipe));
     if(!frame) return dt_frame_unref(picture), NULL;
     frame->modules_ms = end - start;
     frame->photo = e->imgid;
@@ -1233,8 +1289,9 @@ static const tt_area *_area(const areas_list_t *list, const int id)
   return NULL;
 }
 
-/* An area's mask over the photo as shown, a byte for each pixel, for g_free(); or NULL. */
-static uint8_t *_mask_of(tt_engine *e, const tt_area *area, const int size, int *width, int *height)
+/* An area's mask over the photo as shown, a byte for each pixel, for g_free(); or NULL.
+ * rough as in _picture_with(), for ranges. */
+static uint8_t *_mask_of(tt_engine *e, const tt_area *area, const int size, const gboolean rough, int *width, int *height)
 {
   const areas_t *areas = adjust_areas(e->adjust);
   uint8_t *pixels = NULL;
@@ -1250,7 +1307,7 @@ static uint8_t *_mask_of(tt_engine *e, const tt_area *area, const int size, int 
   }
   dt_iop_module_t *finder = areas_mask_of(areas, area->id);
   if(!finder) return NULL;
-  picture_t found = _picture_before(e, finder->iop_order + 1, TRUE, size, finder);
+  picture_t found = _picture_with(e, finder->iop_order + 1, TRUE, size, finder, NULL, rough);
   *width = found.width;
   *height = found.height;
   if(found.pixels) pixels = g_malloc((size_t)*width * *height);
@@ -1280,7 +1337,7 @@ static void _tell_mask(tt_engine *e, const int id, const gboolean small)
 
   const double start = _now_ms();
   int width = 0, height = 0;
-  uint8_t *pixels = _mask_of(e, &copy->area[0], size, &width, &height);
+  uint8_t *pixels = _mask_of(e, &copy->area[0], size, FALSE, &width, &height);
   if(e->tells_times) fprintf(stderr, "%.0f mask: area %d, %d x %d, %.1f ms\n", _now_ms(), id, width, height, _now_ms() - start);
   if(pixels && e->callbacks.mask)
     e->callbacks.mask(e->context, &(tt_mask_picture){ .photo = e->imgid, .area = id, .change = change, .small = small,
@@ -1296,6 +1353,19 @@ static void _tell_mask(tt_engine *e, const int id, const gboolean small)
   }
 }
 
+/* The mask with as many pixels as the picture it belongs to. Both show the same, but their sizes
+ * are not rounded in the same way, and a rough picture can have less than was asked for. */
+static uint8_t *_mask_for(uint8_t *mask, const int width, const int height, const picture_t *p)
+{
+  if(!mask || (width == p->width && height == p->height)) return mask;
+  uint8_t *fitting = g_malloc((size_t)p->width * p->height);
+  for(int y = 0; y < p->height; y++)
+    for(int x = 0; x < p->width; x++)
+      fitting[(size_t)y * p->width + x] = mask[(size_t)((y + 0.5) * height / p->height) * width + (int)((x + 0.5) * width / p->width)];
+  g_free(mask);
+  return fitting;
+}
+
 /* called with the lock held, which it gives up in between */
 static void _tell_curve(tt_engine *e, const tt_curve curve)
 {
@@ -1305,16 +1375,20 @@ static void _tell_curve(tt_engine *e, const tt_curve curve)
   const int order = area ? areas_order(adjust_areas(e->adjust), area, curve) : adjust_order(e->adjust, curve);
   pthread_mutex_unlock(&e->lock);
 
-  // an X-Trans sensor's whole picture keeps the GPU busy for 0.3 seconds, and a drag that begins then has to wait
-  const gboolean rough = e->dev->image_storage.buf_dsc.filters == 9u;
+  // An X-Trans sensor's whole picture keeps the GPU busy for 0.3 seconds, and a drag that begins then
+  // has to wait. The small one is enough unless little of it is left, which does not take long.
+  tt_outline o;
+  tt_outline_of(adjust_sheet(e->adjust), &e->shown, &o);
+  const gboolean rough = e->dev->image_storage.buf_dsc.filters == 9u
+                         && 2 * MAX(o.width, o.height) >= MAX(o.whole_width, o.whole_height);
   picture_t p = _picture_with(e, order, TRUE, CURVE_SIZE, NULL, NULL, rough);
   if(p.pixels)
   {
     // only what is in the area counts for its histogram
     int width = p.width, height = p.height;
     uint8_t *mask = copy->count && copy->area[0].mask_count && e->places.photo == e->imgid
-      ? _mask_of(e, &copy->area[0], CURVE_SIZE, &width, &height) : NULL;
-    if(width != p.width || height != p.height) g_clear_pointer(&mask, g_free);
+      ? _mask_of(e, &copy->area[0], CURVE_SIZE, rough, &width, &height) : NULL;
+    mask = _mask_for(mask, width, height, &p);
     const float top = curve > TT_CURVE_BLUE ? 1.0f : e->shown_headroom > 1.0f ? TT_CURVE_TOP : 1.0f;
     const float scale = curve <= TT_CURVE_BLUE ? adjust_scale(e->adjust) : 1.0f;
     float *places = g_malloc(sizeof(float) * p.width * p.height), histogram[TT_CURVE_STEPS];
@@ -1656,7 +1730,8 @@ static void _scopes_picture(struct dt_lib_module_t *module, const float *const p
   tt_engine *e = the_engine;
   scopes_show_pixels(e->scopes, pixels, width, height, from->type, &e->scopes_about);
   // the same picture tells the window what is next to the part it shows
-  tt_frame *frame = e->zoomed && e->callbacks.frame ? _frame_new(e->overviews, pixels, width, width, height, e->shown_headroom) : NULL;
+  tt_frame *frame = e->zoomed && e->callbacks.frame ? _frame_new(e->overviews, pixels, width, width, height, e->shown_headroom,
+                                                                     _brightest(e, e->dev->preview_pipe)) : NULL;
   if(!frame) return;
   frame->photo = e->scopes_about.photo;
   frame->change = e->scopes_about.change;
@@ -1910,7 +1985,7 @@ static void _paste_next(tt_engine *e)
 static const char *_start_darktable(tt_engine *e)
 {
   if(dt_init(e->arguments->len - 1, (char **)e->arguments->pdata, FALSE, TRUE, NULL))
-    return "darktable's engine could not start";
+    return "The part that develops photos could not start.";
   // darktable's own option not to wait for the GPU after every module: with many
   // modules most of a small picture's time is waiting. Exports always wait.
   dt_opencl_t *cl = darktable.opencl;

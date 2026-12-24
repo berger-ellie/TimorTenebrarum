@@ -30,7 +30,7 @@ struct EditSidebar: View {
     var body: some View {
         GeometryReader { space in
             VStack(spacing: 0) {
-                ScopesView(scopes: editor.scopes, height: min(max(space.size.height * 0.16, 80), 140))
+                ScopesView(scopes: editor.scopes, clipping: editor.clipping, height: min(max(space.size.height * 0.16, 80), 140))
                 line
                 ScrollView {
                     VStack(spacing: 0) {

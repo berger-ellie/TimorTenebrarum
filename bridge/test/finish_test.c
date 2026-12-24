@@ -340,9 +340,9 @@ static void luts(const char *path)
   const int all = 17 * 17 * 17;
   refused(file_in_work("not there.cube"), "can't be opened");
   refused(write_file("notes.txt", "hello", 5), "Only .cube and .png");
-  refused(write_file("words.cube", "hello\nworld\n", 12), "not a 3D LUT");
+  refused(write_file("words.cube", "hello\nworld\n", 12), "as a 3D LUT");
   refused(write_file("binary.cube", "LUT_3D_SIZE 2\n\0\0", 17), "not a text file");
-  refused(cube("one.cube", "LUT_1D_SIZE 17\n", 17, 17, "\n"), "1D");
+  refused(cube("one.cube", "LUT_1D_SIZE 17\n", 17, 17, "\n"), "as a 3D LUT");
   refused(cube("huge.cube", "LUT_3D_SIZE 300\n", 17, 10, "\n"), "too large");
   refused(cube("short.cube", "LUT_3D_SIZE 17\n", 17, all - 5, "\n"), "not complete: it has 4908 colors, but should have 4913");
   refused(cube("log.cube", "LUT_3D_SIZE 17\nDOMAIN_MAX 4 4 4\n", 17, all, "\n"), "other brightnesses");
@@ -528,6 +528,11 @@ static void films(const char *path)
   snprintf(a.paper, sizeof(a.paper), "%s", tt_film(e, count)->id);
   set(&a);
   tt_frame *with = tt_frame_retain(last);
+  a.values[TT_GRAIN] = 60;
+  set(&a);
+  CHECK(difference(with, last, NULL) == 0, "Grain does nothing on top of a film's own");
+  a.values[TT_GRAIN] = 0;
+  set(&a);
   tt_close(e);
   tt_wait(e);
   open_photo(path);

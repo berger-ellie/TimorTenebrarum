@@ -68,6 +68,21 @@ static void measure(double stops[FIELDS])
   }
 }
 
+/* as the eye sees it, 0 for black and 1 for white */
+static double seen(const double stops)
+{
+  return tt_curve_from_light(GRAY * exp2(stops));
+}
+
+/* the same between the fields, by straight lines */
+static double seen_at(const double *values, const double x)
+{
+  int k = 1;
+  while(k < FIELDS - 1 && seen(stops_of(k)) < x) k++;
+  const double from = seen(stops_of(k - 1)), to = seen(stops_of(k));
+  return values[k - 1] + (x - from) / (to - from) * (values[k] - values[k - 1]);
+}
+
 static void curves(void)
 {
   tt_adjust a = { 0 };
@@ -87,16 +102,17 @@ static void curves(void)
     b.values[sliders[s / 2]] = s % 2 ? 100 : -100;
     set(&b);
     measure(now);
-    for(int k = 0; k < FIELDS; k++) alone[s][k] = now[k] - plain[k];
+    // Highlights and Shadows in stops, Whites and Blacks as they are seen
+    for(int k = 0; k < FIELDS; k++) alone[s][k] = s < 4 ? now[k] - plain[k] : seen(now[k]) - seen(plain[k]);
   }
   if(verbose)
   {
-    printf("   stops   highlights       shadows        whites        blacks   at -100 and 100\n");
+    printf("   stops   highlights       shadows       seen    whites        blacks   at -100 and 100\n");
     for(int k = 0; k < FIELDS; k++)
-      printf("  %+5.2f  %+6.2f %+6.2f  %+6.2f %+6.2f  %+6.2f %+6.2f  %+6.2f %+6.2f\n", stops_of(k),
-             alone[0][k], alone[1][k], alone[2][k], alone[3][k], alone[4][k], alone[5][k], alone[6][k], alone[7][k]);
+      printf("  %+5.2f  %+6.2f %+6.2f  %+6.2f %+6.2f  %6.3f  %+6.3f %+6.3f  %+6.3f %+6.3f\n", stops_of(k),
+             alone[0][k], alone[1][k], alone[2][k], alone[3][k], seen(plain[k]), alone[4][k], alone[5][k], alone[6][k], alone[7][k]);
   }
-  // each in its own part of the range, middle gray does not move
+  // each in its own part of the range, and middle gray stays
   for(int k = 0; k < FIELDS; k++)
   {
     const double x = stops_of(k);
@@ -104,11 +120,25 @@ static void curves(void)
     {
       const bool bright = s < 2 || (s >= 4 && s < 6);
       if(bright ? x < -0.6 : x > 0.6)
-        CHECK(fabs(alone[s][k]) < 0.06, "slider %d leaves %+.2f stops alone: %+.3f", s / 2, x, alone[s][k]);
-      if(fabs(x) < 0.18) CHECK(fabs(alone[s][k]) < 0.05, "slider %d leaves middle gray alone: %+.3f", s / 2, alone[s][k]);
+        CHECK(fabs(alone[s][k]) < (s < 4 ? 0.06 : 0.004), "slider %d leaves %+.2f stops alone: %+.3f", s / 2, x, alone[s][k]);
+      if(fabs(x) < 0.18) CHECK(fabs(alone[s][k]) < (s < 4 ? 0.15 : 0.004), "slider %d hardly moves middle gray: %+.3f", s / 2, alone[s][k]);
     }
   }
-  // all 81 combinations of -100, 0 and 100: what is brighter stays brighter
+  // what all of it does: 1.9 stops, and see curves.c
+  for(int s = 0; s < 4; s++)
+  {
+    double most = 0;
+    for(int k = 0; k < FIELDS; k++) most = fmax(most, fabs(alone[s][k]));
+    CHECK(most > 1.8 && most < 2.0, "slider %d does %.2f stops", s / 2, most);
+  }
+  static const struct { int slider; double x, change; } ends[] = {
+    { 4, 1.0, -0.18 }, { 5, 1.0, 0.22 }, { 5, 0.86, 0.134 }, { 6, 0.1, -0.1 }, { 6, 0.25, -0.0566 }, { 7, 0.125, 0.14 } };
+  for(size_t k = 0; k < sizeof(ends) / sizeof(ends[0]); k++)
+  {
+    const double is = seen_at(alone[ends[k].slider], ends[k].x);
+    CHECK(fabs(is - ends[k].change) < 0.012, "slider %d changes %.3f by %+.3f, not %+.3f", ends[k].slider / 2, ends[k].x, ends[k].change, is);
+  }
+  // all 81 combinations of -100, 0 and 100: what is brighter stays brighter, but what is all black
   double flattest = INFINITY, steepest = 0;
   int flat[4] = { 0 }, steep[4] = { 0 };
   for(int n = 0; n < 81; n++)
@@ -121,8 +151,9 @@ static void curves(void)
     double least = INFINITY, most = 0;
     for(int k = 1; k < FIELDS; k++)
     {
+      if(seen(now[k - 1]) < 0.008) continue; // 2 of 255, less than darktable's curve tells apart
       least = fmin(least, (now[k] - now[k - 1]) / EACH);
-      most = fmax(most, (now[k] - now[k - 1]) / EACH);
+      if(seen(now[k - 1]) > 0.02) most = fmax(most, (now[k] - now[k - 1]) / EACH);
     }
     if(least < flattest) { flattest = least; memcpy(flat, v, sizeof(v)); }
     if(most > steepest) { steepest = most; memcpy(steep, v, sizeof(v)); }

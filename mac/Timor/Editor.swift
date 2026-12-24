@@ -35,6 +35,7 @@ final class Editor: ObservableObject {
     private let engine: Engine
     let view: PhotoView?
     let scopes: Scopes
+    let clipping = Clipping()
     let headroom = Headroom()
     private(set) lazy var areas = Areas(editor: self, engine: engine)
     private(set) lazy var retouching = Retouching(editor: self)
@@ -125,6 +126,7 @@ final class Editor: ObservableObject {
         }
         view?.isInteractive = true
         view?.usesHDR = false
+        clipping.onChange.append { [weak self] in self?.view?.showsClipping = $0 }
         view?.onSize = { [weak self] _, _ in self?.look() }
         view?.onMove = { [weak self] center in
             guard let self else { return }

@@ -37,8 +37,8 @@ written.
 
 Keys in all views: 0 to 5 for stars, X to reject, Delete to remove from the
 library (never from the disk), Cmd+T to add a tag, Cmd+F to search, Cmd+Z to
-undo. In the large views also Z or a click for 100 %, and P for focus peaking;
-in Compare, F makes the challenger the favorite.
+undo. In the large views also Z or a click for 100 %, P for focus peaking and J for
+"Show clipping"; in Compare, F makes the challenger the favorite.
 
 With several photos selected in the grid, Single and Compare go through those
 only. Zoom and position are the same for all photos on screen, and stay when
@@ -88,6 +88,7 @@ several. Every change is stored at once.
 | ← → | the photo before, the next one |
 | Z, or a click on the photo | 100 % and back; drag or scroll to move it |
 | O | the original and back |
+| J | show clipping |
 | C, and Return when done | crop |
 | Shift+Cmd+C, Shift+Cmd+V, Shift+Cmd+R | copy the look, paste it, reset all |
 | Cmd+Z, Shift+Cmd+Z | undo and redo; one drag is one step |
@@ -122,6 +123,9 @@ curve more room. The gray shape behind it is the photo's own histogram on the sa
 **Point color.** "Pick a color", then a click in the photo, makes a swatch with the color's name.
 There can be eight. While the pointer is over Range, everything it leaves alone is gray.
 
+**Show clipping** paints red what is too bright and blue what is too dark to have any detail left, in Culling, Adjust and Edit. It goes by the
+finished picture, with everything that was changed, and never gets into a file or a small picture.
+
 **LUTs.** "Choose a file…" takes a `.cube` file, or a `.png` that is a Hald CLUT. The app
 keeps a copy of its own in the data folder (`config/luts/`), so the look stays if the file is moved.
 
@@ -151,21 +155,34 @@ numbers. `lens.c` looks a lens up, and `looks.c` does the pasting.
 | Tone mapping | Smooth: sigmoid; Filmic: filmic rgb; AgX: agx. Exactly one is on |
 | Exposure | exposure, added to what darktable gives a raw photo |
 | Contrast | the contrast setting of the chosen tone mapping. At 100 it is 1.87 times (sigmoid), 1.72 times (filmic rgb) or 1.79 times (agx) its default, which makes the slope at middle gray 1.7 times as steep in all three. At -100 it is that much smaller, but filmic rgb has a least contrast, which is reached there |
-| Highlights, Shadows, Whites, Blacks | tone equalizer, all four together |
+| Highlights, Shadows | tone equalizer, both together |
+| Whites, Blacks | a `rgb curve` of its own, right after the tone mapping or the film |
 
-Each of the four is a curve in stops from middle gray, which itself never moves:
+Highlights and Shadows are curves in stops from middle gray, which hardly moves (a tenth of a stop at most):
 
 | Slider | begins at | all of it from | change at 100 |
 | --- | --- | --- | --- |
-| Highlights | 0 | +3.2 | 1.3 stops |
-| Shadows | 0 | -3.2, and up to 40 % less from there to -6.2 | 1.4 stops |
-| Whites | +0.7 | +3.2 | 0.9 stops |
-| Blacks | -1.5 | -4.8 | 1.0 stop |
+| Highlights | -0.3 | +3.3 | 1.9 stops |
+| Shadows | +0.3 | -3.3, and up to 40 % less from there to -6.3 | 1.9 stops |
 
-In between, the effect grows with a smooth step. Whites and Blacks come first, and
-Highlights and Shadows work on their result. Each curve rises everywhere, so every
-combination does: what is brighter stays brighter. The tone equalizer gets the
-result at its nine points and follows edges, so there are no halos.
+The tone equalizer can't do more than 2. It gets the result at its nine points and follows edges, so there are no halos.
+
+Whites and Blacks move the ends of the finished picture, here from 0 for black to 1 for white in even steps as
+the eye sees them. Middle gray, everything on the other side of it, and the colors stay as they are:
+
+| Slider | at -100 | at 100 |
+| --- | --- | --- |
+| Whites | white becomes 0.82 | 0.86 becomes white |
+| Blacks | everything below 0.11 becomes black | 0.125 becomes 0.265, but black stays black |
+
+In HDR what is brighter than white gets brighter or darker by the same factor as white.
+
+Each curve rises everywhere, so every combination does: what is brighter stays brighter, but for what
+Whites and Blacks turn all white or black.
+
+In the first version all four were in the tone equalizer and did much less, Whites and Blacks at most 8 and
+5 of 100 steps of brightness. Values from then are read as those that look the same now (`FIRST` in `adjust.c`), and at the first
+start the photos that have them are stored again.
 
 **White balance**
 
@@ -261,7 +278,7 @@ is open in Adjust, so the first drag of Dehaze has something to go by. During a 
 | Sharpening | sharpen; 100 is an amount of 1.5. Radius is in pixels of the photo |
 | Film look | spektrafilm, in place of the tone mapping and its contrast |
 | LUT | LUT 3D, after the tone mapping, for sRGB |
-| Grain | grain. Size 0 to 100 is ISO 200 to 6400 on darktable's slider |
+| Grain | grain. Size 0 to 100 is ISO 200 to 6400 on darktable's slider. Off with a film, which has its own |
 | Vignette | vignetting, as wide and as high as the photo. Above 0 it is darker |
 
 Noise and sharpness can only be judged at 100 %, and the panel says so. A LUT and a film only know
@@ -286,6 +303,15 @@ files (`src/libs/scopes/`), which the bridge compiles without changes. When noth
 show darktable's own preview picture, as in darktable; during a drag they show the
 picture on screen. In HDR the scales use the PQ curve up to 16 times white,
 and white is marked.
+
+"Show clipping" has the limits of darktable's own warning in its mode "any RGB channel": too bright is a pixel with
+red, green or blue at 99.99 %, and too dark is one with all three at 12.69 stops under white, in sRGB. darktable starts with
+"full gamut", which also marks strong colors that are not bright at all. The bridge notes it for each pixel when it cuts the
+finished picture for the screen, in the fourth value, and the window paints it. In HDR white is not the limit, but the
+brightest that the picture can have: where Smooth and AgX end on this screen, or without a tone mapping what an HDR file can
+hold. Filmic, a film and a LUT end at white in HDR, too. Smooth comes close to its end but hardly ever reaches it, so little is
+marked with it even in a very bright photo; the same goes for darktable's warning.
+Culling looks at the picture that it shows. For a photo without changes that is the camera's own, which can be brighter or darker than the one in Adjust.
 
 ## Edit
 
@@ -604,6 +630,14 @@ undoes, stops and resets. One suite at a time, then its photos; `lens` and `choo
 $BUILD_DIR/frame_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder paste photo.nef other.nef
 ```
 
+Show clipping, compared with darktable's own warning pixel by pixel, and in HDR. The first run writes darktable's pictures into the work folder:
+
+```sh
+TIMOR_CLIPPING=1 $BUILD_DIR/clipping_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder photo.nef
+$BUILD_DIR/clipping_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder photo.nef
+```
+
+In the app, `--clipping` tries it in Adjust and Edit, and measures a drag with and without it.
 In the app, `--frame` crops, turns and straightens with the mouse, `--frame-speed` measures that, `--lens` chooses lenses, `--looks` copies and pastes, and
 `--looks-many 500` does it with 500 photos and watches the window meanwhile.
 

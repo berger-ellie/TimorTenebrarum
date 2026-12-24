@@ -24,7 +24,7 @@ kinds=($(run types | tail -1 | grep -o .)); all=(jpeg tiff png avif heif jpegxl)
 for k in {1..6}; do (( kinds[k] )) && types+=$all[k]; done
 
 echo "- edits are kept, also those of the last moment"
-id=$(run freeze "exposure=0.7 contrast=35 vibrance=30 shadows=40 clarity=30" $raw $work/edits $work/files/own.tif | awk '/frozen/ { print $2 }')
+id=$(run freeze "exposure=0.7 contrast=35 vibrance=30 shadows-2=40 clarity=30" $raw $work/edits $work/files/own.tif | awk '/frozen/ { print $2 }')
 edits=$work/edits/$id.xmp
 same "the edits are there" "$(ls $work/edits | sort | paste -sd ' ' -)" "$id.edit $id.xmp"
 
@@ -121,7 +121,7 @@ if [[ -n ${(M)types:#avif} ]]; then
   done
   # an area too, which has the photo's tone curve around it
   mkdir $work/edits/area
-  run freeze "exposure=0.7 contrast=35 vibrance=30 shadows=40 clarity=30 area=-2" $second $work/edits/area $work/files/area.tif > $work/area
+  run freeze "exposure=0.7 contrast=35 vibrance=30 shadows-2=40 clarity=30 area=-2" $second $work/edits/area $work/files/area.tif > $work/area
   id=$(awk '/frozen/ { print $2 }' $work/area) area=$work/edits/area
   sed -i '' '2s/$/ rgb-curve=0:0,0.25:0.1,0.75:0.6,1:1/' $area/$id.edit
   run deliver $second $area/$id.xmp $work/files/area.avif "type=avif bits=10 color=hdr long=1000" | grep problem

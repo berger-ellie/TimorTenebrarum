@@ -43,7 +43,7 @@ final class Library: ObservableObject {
     @Published private(set) var favorite: Photo?
     @Published private(set) var challenger: Photo?
     @Published private(set) var survey: [Photo] = []
-    @Published var showsPeaking = false { didSet { pictures.showsPeaking = showsPeaking; refreshPictures() } }
+    @Published var showsPeaking = false { didSet { pictures.marks.peaking = showsPeaking; refreshPictures() } }
     @Published var movesOn = true { didSet { if movesOn != oldValue { save() } } }
 
     @Published var filter = Filter() { didSet { if filter != oldValue { filterChanged() } } }
@@ -121,6 +121,10 @@ final class Library: ObservableObject {
             editor.showsStrip = settings.showsStrip ?? true
         }
         editor.onSettings = { [weak self] in self?.save() }
+        editor.clipping.onChange.append { [weak self] in
+            self?.pictures.marks.clipping = $0
+            self?.refreshPictures()
+        }
         editor.scopes.onSettings = { [weak self] in self?.save() }
         editor.onTouched = { [weak self] in self?.takeKeys() }
         editor.onOpened = { [weak self] in self?.goOn() }

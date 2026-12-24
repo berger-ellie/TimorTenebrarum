@@ -50,12 +50,12 @@ static const char *_read_cube(const char *text, GString *copy)
     }
     if(!count || !strcmp(words[0], "TITLE")) continue;
     if(!strcmp(words[0], "LUT_1D_SIZE"))
-      wrong = "This LUT has a 1D part. Only plain 3D LUTs can be used.";
+      wrong = "This kind of LUT can't be used here. Ask for it as a 3D LUT.";
     else if(!strcmp(words[0], "LUT_3D_SIZE"))
     {
       const double given = count == 2 && _is_number(words[1]) ? g_ascii_strtod(words[1], NULL) : 0.0;
       if(given > LARGEST)
-        wrong = "This LUT is too large. It can have up to 256 steps a side.";
+        wrong = "This LUT is too large to be used.";
       else if(given < 2.0 || given != floor(given) || size)
         wrong = "This file is damaged: it does not say how large the LUT is.";
       size = given;
@@ -81,7 +81,7 @@ static const char *_read_cube(const char *text, GString *copy)
     }
   }
   g_strfreev(lines);
-  if(!wrong && !size) wrong = "This is not a 3D LUT.";
+  if(!wrong && !size) wrong = "This kind of LUT can't be used here. Ask for it as a 3D LUT.";
   if(!wrong && found != size * size * size)
   {
     snprintf(problem, sizeof(problem), "This file is not complete: it has %zu colors, but should have %zu.",
@@ -102,9 +102,9 @@ static const char *_check_png(const char *path)
   if(level * level * level != (int)png.width || png.height != png.width || !(png.color_type & PNG_COLOR_MASK_COLOR))
     wrong = "This picture is not a LUT. A LUT as PNG is a square with all colors, for example 512 by 512 pixels.";
   else if(level * level > LARGEST)
-    wrong = "This LUT is too large. A PNG can have up to 4096 by 4096 pixels.";
+    wrong = "This LUT is too large to be used.";
   else if(png.bit_depth != 8 && png.bit_depth != 16)
-    wrong = "This PNG file has too few colors. It needs 8 or 16 bits.";
+    wrong = "This PNG file has too few colors to be a LUT.";
   if(wrong)
   {
     fclose(png.f);

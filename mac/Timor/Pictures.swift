@@ -37,7 +37,7 @@ final class Pictures {
 
     struct Shot {
         /// Made for the size of the view, and as large as there is.
-        var small: Picture?, large: Picture?, peaking: Picture?
+        var small: Picture?, large: Picture?, peaking: Picture?, clipping: Picture?
         var detail = Detail.loading
         /// The large one is the engine's, or as large as the photo.
         var isComplete = false
@@ -50,7 +50,9 @@ final class Pictures {
 
     /// The longer side of the views, in screen pixels.
     private var viewPixels = 2000
-    var showsPeaking = false { didSet { if showsPeaking != oldValue { update() } } }
+    /// What to paint over the photos.
+    struct Marks: Equatable { var peaking = false, clipping = false }
+    var marks = Marks() { didSet { if marks != oldValue { update() } } }
     /// Somebody looks closely, so the next photos should be ready for that too.
     var isZoomed = false { didSet { if isZoomed != oldValue { update() } } }
     var renderFull: ([Int32]) -> Void = { _ in }
@@ -112,7 +114,7 @@ final class Pictures {
         // the camera knows nothing of the user's changes: these wait for the engine
         for photo in shown + ahead where photo.edited && shots[photo.id] == nil { shots[photo.id] = Shot() }
         for photo in shown + ahead { shots[photo.id]?.used = clock }
-        let pixels = viewPixels
+        let pixels = viewPixels, marks = marks
         let missing = (shown + ahead).filter { photo in
             guard let shot = shots[photo.id] else { return true }
             if photo.edited, shot.large == nil { return false }
@@ -120,15 +122,16 @@ final class Pictures {
             if shot.isEmpty { return false }
             // a view of another size needs another small one
             let fits = shot.small.map { abs(log2(Double($0.longer) / Double(min(pixels, max(shot.large?.longer ?? pixels, 1))))) < 0.6 }
-            return shot.large == nil && (keepsLarge || shot.small == nil) || fits == false || showsPeaking && shot.peaking == nil
+            return shot.large == nil && (keepsLarge || shot.small == nil) || fits == false
+                || marks.peaking && shot.peaking == nil || marks.clipping && shot.clipping == nil
         }
-        let peaking = showsPeaking, known = shots.compactMapValues { $0.isComplete ? $0.large : nil }
+        let known = shots.compactMapValues { $0.isComplete ? $0.large : nil }
         queue.want(missing, limit: 3) { photo in
-            Decoder.shot(of: photo, pixels: pixels, peaking: peaking, large: known[photo.id])
+            Decoder.shot(of: photo, pixels: pixels, marks: marks, large: known[photo.id])
         } done: { [weak self] photo, result in
             guard let self else { return }
             loaded(photo, result)
-            if viewPixels != pixels || showsPeaking != peaking { update() } // changed meanwhile
+            if viewPixels != pixels || self.marks != marks { update() } // changed meanwhile
         }
         askEngine()
         clean()
@@ -150,6 +153,7 @@ final class Pictures {
         shot.small = new.small ?? shot.small
         shot.large = new.large ?? shot.large
         shot.peaking = new.peaking ?? shot.peaking
+        shot.clipping = new.clipping ?? shot.clipping
         shot.isComplete = new.isComplete
         shot.isEmpty = new.large == nil
         shot.used = clock
@@ -172,7 +176,7 @@ final class Pictures {
         } + ahead.prefix(2).map(\.id).filter { id in
             // the camera's picture is there, but not large enough
             guard let shot = shots[id], !shot.isComplete, case .loading = shot.detail else { return false }
-            return edited.contains(id) || isZoomed || showsPeaking || (shot.large?.longer ?? 0) < viewPixels / 2
+            return edited.contains(id) || isZoomed || marks.peaking || (shot.large?.longer ?? 0) < viewPixels / 2
         }
         guard wanted != asked else { return }
         asked = wanted
@@ -188,20 +192,20 @@ final class Pictures {
             shots[id, default: Shot()].detail = .problem(shots[id]?.small == nil ? "This photo can’t be shown" : "Full detail can’t be loaded")
             return onChange(id)
         }
-        let pixels = viewPixels, peaking = showsPeaking
+        let pixels = viewPixels, marks = marks
         DispatchQueue.global(qos: .userInitiated).async {
             let large = Decoder.compact(surface) ?? Picture(surface: surface, turn: 1)
-            let shot = Decoder.finish(large, pixels: pixels, peaking: peaking, isComplete: true)
+            let shot = Decoder.finish(large, pixels: pixels, marks: marks, isComplete: true)
             DispatchQueue.main.async {
-                self.shots[id] = Shot(small: shot.small, large: shot.large, peaking: shot.peaking, detail: .all, isComplete: true, used: self.clock,
-                                      finished: CGSize(width: large.width, height: large.height))
+                self.shots[id] = Shot(small: shot.small, large: shot.large, peaking: shot.peaking, clipping: shot.clipping, detail: .all, isComplete: true,
+                                      used: self.clock, finished: CGSize(width: large.width, height: large.height))
                 self.onChange(id)
                 self.clean()
             }
         }
     }
 
-    private func bytes(_ shot: Shot) -> Int { [shot.small, shot.large, shot.peaking].reduce(0) { $0 + ($1?.bytes ?? 0) } }
+    private func bytes(_ shot: Shot) -> Int { [shot.small, shot.large, shot.peaking, shot.clipping].reduce(0) { $0 + ($1?.bytes ?? 0) } }
     var bytes: Int { shots.values.reduce(0) { $0 + bytes($1) } }
 
     private func clean() {
@@ -259,25 +263,25 @@ final class WorkQueue: @unchecked Sendable {
 
 extension Decoder {
     struct Shot {
-        var small: Picture?, large: Picture?, peaking: Picture?
+        var small: Picture?, large: Picture?, peaking: Picture?, clipping: Picture?
         var isComplete = false
         var problem: String?
     }
 
     /// Everything there is without the engine. If the large one is known, only
     /// what is made from it.
-    static func shot(of photo: Photo, pixels: Int, peaking: Bool, large known: Picture?) -> Shot {
-        if let known { return finish(known, pixels: pixels, peaking: peaking, isComplete: true) }
+    static func shot(of photo: Photo, pixels: Int, marks: Pictures.Marks, large known: Picture?) -> Shot {
+        if let known { return finish(known, pixels: pixels, marks: marks, isComplete: true) }
         guard FileManager.default.isReadableFile(atPath: photo.path) else { return Shot(problem: "File not found") }
         guard let large = camera(photo) else { return Shot() }
         // cameras cut a few pixels off
         let isComplete = !photo.isRaw || large.longer >= max(photo.width, photo.height) * 9 / 10
-        return finish(large, pixels: pixels, peaking: peaking, isComplete: isComplete)
+        return finish(large, pixels: pixels, marks: marks, isComplete: isComplete)
     }
 
-    static func finish(_ large: Picture, pixels: Int, peaking: Bool, isComplete: Bool) -> Shot {
+    static func finish(_ large: Picture, pixels: Int, marks: Pictures.Marks, isComplete: Bool) -> Shot {
         Shot(small: large.longer > pixels * 5 / 4 ? scaled(large, pixels) ?? large : large, large: large,
-             peaking: peaking ? Peaking.picture(large) : nil, isComplete: isComplete)
+             peaking: marks.peaking ? Peaking.picture(large) : nil, clipping: marks.clipping ? ClippingMarks.picture(large) : nil, isComplete: isComplete)
     }
 
     private static func camera(_ photo: Photo) -> Picture? {
@@ -417,6 +421,57 @@ enum Peaking {
                     }
                 }
                 line[column] = most > 70 ? color : 0
+            }
+        }
+        return Picture(surface: to, turn: picture.turn)
+    }
+}
+
+/// Marks what has no detail left in a picture that is finished: where one of the colors is as
+/// bright as it can be, or all of them are black.
+enum ClippingMarks {
+    private static func pixel(_ color: CGColor) -> UInt32 {
+        let parts = color.components!.map { UInt32(($0 * 255).rounded()) }
+        return 0xff000000 | parts[0] << 16 | parts[1] << 8 | parts[2]
+    }
+
+    static func picture(_ picture: Picture) -> Picture? {
+        let from = picture.surface, width = picture.width, height = picture.height
+        let block = max(1, (picture.longer + 2999) / 3000), columns = width / block, rows = height / block
+        guard columns > 0, rows > 0, let to = Engine.surface(width: columns, height: rows, CGColorSpace(name: CGColorSpace.sRGB)!) else { return nil }
+        let tooBright = pixel(ClippingColor.tooBright), tooDark = pixel(ClippingColor.tooDark)
+        IOSurfaceLock(from, .readOnly, nil)
+        IOSurfaceLock(to, [], nil)
+        defer { IOSurfaceUnlock(from, .readOnly, nil); IOSurfaceUnlock(to, [], nil) }
+        let planar = IOSurfaceGetPlaneCount(from) > 1
+        let base = (planar ? IOSurfaceGetBaseAddressOfPlane(from, 0) : IOSurfaceGetBaseAddress(from)).assumingMemoryBound(to: UInt8.self)
+        let stride = planar ? IOSurfaceGetBytesPerRowOfPlane(from, 0) : IOSurfaceGetBytesPerRow(from)
+        let tint = planar ? IOSurfaceGetBaseAddressOfPlane(from, 1).assumingMemoryBound(to: UInt8.self) : base
+        let tintRow = planar ? IOSurfaceGetBytesPerRowOfPlane(from, 1) : 0
+        // how brightness and tint make red, green and blue in a JPEG, in 1/1024
+        let red: Int32 = 1436, blue: Int32 = 1815, green: (Int32, Int32) = (-352, -731)
+        let output = IOSurfaceGetBaseAddress(to).assumingMemoryBound(to: UInt32.self), outputRow = IOSurfaceGetBytesPerRow(to) / 4
+        DispatchQueue.concurrentPerform(iterations: rows) { row in
+            let line = output + row * outputRow
+            for column in 0..<columns {
+                var bright = 0, dark = 0
+                for y in row * block..<(row + 1) * block {
+                    let p = base + y * stride, q = tint + y / 2 * tintRow
+                    for x in column * block..<(column + 1) * block {
+                        let most: Int32 // of the three colors, in 1/1024
+                        if planar {
+                            let level = Int32(p[x]) * 1024, cb = Int32(q[x & ~1]) - 128, cr = Int32(q[x | 1]) - 128
+                            let r = level + red * cr, g = level + green.0 * cb + green.1 * cr, b = level + blue * cb
+                            most = max(r, g, b)
+                        } else {
+                            most = Int32(max(p[4 * x], p[4 * x + 1], p[4 * x + 2])) * 1024
+                        }
+                        if most >= 255 * 1024 - 512 { bright += 1 } else if most <= 512 { dark += 1 }
+                    }
+                }
+                // smaller, a place counts if at least half of it does
+                let half = (block * block + 1) / 2
+                line[column] = bright >= half ? tooBright : dark >= half ? tooDark : 0
             }
         }
         return Picture(surface: to, turn: picture.turn)

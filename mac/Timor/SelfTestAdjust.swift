@@ -415,6 +415,93 @@ extension SelfTest {
         check("no mark was changed by all this", marks() == before || next.marks.stars != 0)
     }
 
+    /// How much of the view is painted as too bright and too dark.
+    private func painted() async -> (bright: Double, dark: Double) {
+        guard let image = await drawnPhoto(), let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return (-1, -1) }
+        let count = image.width * image.height
+        return bytes.withMemoryRebound(to: Float16.self, capacity: count * 4) { p in
+            var found = [0, 0]
+            for k in 0..<count {
+                let pixel = SIMD3(Float(p[4 * k]), Float(p[4 * k + 1]), Float(p[4 * k + 2]))
+                for (n, mark) in PhotoView.marks.enumerated() {
+                    let off = pixel - SIMD3(mark.x, mark.y, mark.z)
+                    if max(abs(off.x), abs(off.y), abs(off.z)) < 1e-3 { found[n] += 1 }
+                }
+            }
+            return (Double(found[0]) / Double(count), Double(found[1]) / Double(count))
+        }
+    }
+
+    /// Show clipping in Adjust and Edit: what is painted is what the picture says, and dragging stays as fast.
+    func clipping() async {
+        await go(.adjust)
+        guard await ready(), let start = editor.opened?.start, let view = editor.view else { return check("a photo is open for Show clipping", false) }
+        let switched = editor.clipping
+        switched.isShown = false
+        for (name, exposure) in [("brighter", Float(3)), ("darker", -7)] {
+            editor.change {
+                $0 = start; $0[TT_EXPOSURE] = start[TT_EXPOSURE] + exposure
+                // Smooth does not go down to black
+                if exposure < 0 { $0[TT_TONE] = Float(TT_AGX.rawValue); $0[TT_CONTRAST] = 70; $0[TT_BLACKS] = -100 }
+            }
+            _ = await ready()
+            let without = await painted()
+            press("j"); await settle()
+            let with = await painted(), known = view.picture!.clipped(), info = view.picture!.info
+            let part = Double(info.width * info.height) / Double(view.size.width * view.size.height)
+            check("\(name): J paints \(text(with.bright * 100, 2)) % as too bright and \(text(with.dark * 100, 2)) % as too dark, as the picture says; before \(text((without.bright + without.dark) * 100, 2)) %",
+                  switched.isShown && abs(with.bright - known.bright * part) < 0.002 && abs(with.dark - known.dark * part) < 0.002
+                  && (exposure > 0 ? with.bright : with.dark) > 0.001 && without.bright + without.dark < 0.001)
+            await pictureIfAsked("clipping-\(name)")
+            press("z"); await settle(); _ = await ready()
+            let close = await painted()
+            check("\(name): also at 100 %: \(text(close.bright * 100, 2)) % and \(text(close.dark * 100, 2)) %", close.bright >= 0)
+            press("z"); await settle(); _ = await ready()
+            press("j"); await settle()
+            let after = await painted()
+            check("\(name): J again, and it is gone", !switched.isShown && after.bright + after.dark < 0.001)
+        }
+        editor.change { $0 = start; $0[TT_EXPOSURE] = start[TT_EXPOSURE] + 3 }
+        _ = await ready()
+        switched.isShown = true
+        await go(.edit); _ = await ready()
+        let inEdit = await painted()
+        check("in Edit, too: \(text(inEdit.bright * 100, 2)) %", inEdit.bright > 0.001)
+        await pictureIfAsked("clipping-edit")
+        await go(.adjust); _ = await ready()
+        editor.setCropping(true); await settle(); _ = await ready()
+        let cropping = await painted()
+        check("and while cropping: \(text(cropping.bright * 100, 2)) %", cropping.bright > 0.001)
+        editor.setCropping(false); await settle(); _ = await ready()
+        await openEverything()
+        // the switch and the lines of text also fit into the smallest window
+        let old = window.frame
+        window.setContentSize(window.contentMinSize); await pause(0.5); _ = await ready()
+        for (tone, name) in [(TT_SMOOTH, "smooth"), (TT_FILMIC, "filmic"), (TT_AGX, "agx")] {
+            editor.set(TT_TONE, to: Float(tone.rawValue)); _ = await ready()
+            if let track = track("Contrast") { track.scrollToVisible(track.bounds.insetBy(dx: 0, dy: -120)); await pause(0.2) }
+            await pictureIfAsked("clipping-small-\(name)")
+        }
+        await go(.culling); library.show(.single); await settle()
+        await pictureIfAsked("clipping-small-culling")
+        let first = library.photo(at: 0).id
+        library.show(.grid); library.extend(to: library.photo(at: 3).id); library.show(.single); await settle()
+        await pictureIfAsked("clipping-small-selected")
+        library.show(.compare); await settle()
+        await pictureIfAsked("clipping-small-compare")
+        library.show(.single); library.select(first)
+        window.setFrame(old, display: true); await pause(0.3)
+        await go(.adjust); _ = await ready()
+        for isOn in [false, true, false, true] {
+            switched.isShown = isOn; await pause(0.3)
+            say("  with the marks \(isOn ? "on" : "off"):")
+            fast(await measure("Exposure", TT_EXPOSURE, around: 1.2, by: 1))
+        }
+        switched.isShown = false
+        editor.change { $0 = start }
+        _ = await ready()
+    }
+
     func isGray() async -> Bool {
         guard let image = await drawnPhoto(), let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return false }
         return bytes.withMemoryRebound(to: Float16.self, capacity: image.width * image.height * 4) { p in

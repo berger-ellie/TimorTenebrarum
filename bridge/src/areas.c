@@ -37,7 +37,7 @@
 /* In the order they work in. like: whose settings it gets, as adjust_settings() knows it. */
 typedef enum _tool_t {
   NOISE, FINDER, WHITE, EXPOSURE, HAZE, TONES, DETAILS, COLORS, CHROMA, HUES, SATURATIONS,
-  SHARPEN, LUM_SAT, CURVE, CHANNELS, TOOLS
+  SHARPEN, LUM_SAT, ENDS, CURVE, CHANNELS, TOOLS
 } _tool_t;
 
 static const struct { const char *op, *name, *like; areas_group_t group; } TOOL[TOOLS] = {
@@ -55,6 +55,7 @@ static const struct { const char *op, *name, *like; areas_group_t group; } TOOL[
   // the photo's own one works earlier, but the mask of a range is not known there yet
   [SHARPEN] = { "sharpen", "sharpness", "sharpen", AREAS_EARLY },
   [LUM_SAT] = { "colorzones", "brightness curve", "colorzones", AREAS_LUM_SAT },
+  [ENDS] = { "rgbcurve", "whites and blacks", "rgbcurve/whites and blacks", AREAS_LATE },
   [CURVE] = { "rgbcurve", "tone curve", "rgbcurve/tone curve", AREAS_LATE },
   [CHANNELS] = { "rgbcurve", "red, green, blue", "rgbcurve/red, green, blue", AREAS_LATE },
 };
@@ -982,7 +983,7 @@ gboolean areas_refine(areas_t *s, const gboolean fine)
 void *areas_stored_params(const areas_t *s, const areas_list_t *list, dt_iop_module_t *m)
 {
   for(int k = 0; k < list->count; k++)
-    for(int t = CURVE; t <= CHANNELS; t++)
+    for(int t = ENDS; t <= CHANNELS; t++)
     {
       const tt_area *a = &list->area[k];
       const _copy_t *c = &s->copy[a->id][t];
