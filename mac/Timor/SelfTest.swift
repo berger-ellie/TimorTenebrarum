@@ -265,6 +265,8 @@ final class SelfTest: NSObject {
         if options["--edit"] != nil { await editing() }
         if options["--frame-speed"] != nil { await frameSpeed() }
         if options["--camera-speed"] != nil { await cameraSpeed() }
+        if options["--mask-speed"] != nil { await maskSpeed() }
+        if options["--light-speed"] != nil { await lightSpeed() }
         if options["--shoot"] != nil { await wholeShoot() }
         if options["--adjust-speed"] != nil { await adjustSpeed() }
         if options["--export"] != nil { await exporting() }

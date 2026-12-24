@@ -401,6 +401,81 @@ extension SelfTest {
         check("the photo has two areas", editor.edits.areas.count == 2)
     }
 
+    /// Highlights, Shadows, Whites and Blacks, for the whole photo and in an area.
+    func lightSpeed() async {
+        library.filter = Filter()
+        await go(.culling)
+        library.select(library.photo(at: 0).id)
+        for tab in [Library.Tab.adjust, .edit] {
+            await go(tab)
+            guard await ready(), let start = editor.opened?.start else { return check("a photo is open", false) }
+            if tab == .edit {
+                var mask = Mask(kind: .linear), darker = start
+                mask.from = [0.5, 0.05]; mask.to = [0.5, 0.45]
+                darker[TT_EXPOSURE] = -0.3
+                editor.set(areas: { $0 = [Area(id: 1, name: "One", feather: 40, masks: [mask], adjust: darker)] })
+                editor.end()
+                _ = await ready()
+                editor.areas.select(1); await settle()
+                if editor.areas.showsMask { editor.areas.toggleMask() }
+            }
+            await openEverything()
+            for isClose in [false, true] {
+                editor.fit()
+                if isClose { editor.toggleZoom() }
+                await settle(); _ = await ready()
+                say("\n\(tab == .edit ? "in an area" : "the whole photo's"), \(isClose ? "at 100 %" : "fitted"):")
+                var every: [Double] = []
+                for (name, control) in [("Highlights", TT_HIGHLIGHTS), ("Shadows", TT_SHADOWS), ("Whites", TT_WHITES), ("Blacks", TT_BLACKS)] {
+                    every += await measure(name, control, around: 0, by: 90)
+                }
+                fast(every)
+            }
+            editor.fit()
+        }
+        await go(.culling)
+    }
+
+    /// Short drags in an area that begin soon after a change, while its masks and what is behind its curves are looked for again.
+    func maskSpeed() async {
+        library.filter = Filter()
+        await go(.culling)
+        library.select(library.photo(at: 0).id)
+        await go(.edit)
+        guard await ready(), let start = editor.opened?.start else { return check("a photo is open", false) }
+        var darker = start
+        darker[TT_EXPOSURE] = -0.6; darker[TT_SATURATION] = 10
+        for kind in [Mask.Kind.linear, .color, .brightness] {
+            var mask = Mask(kind: kind)
+            if kind == .linear { mask.from = [0.5, 0.05]; mask.to = [0.5, 0.35] }
+            if kind == .color { mask.values = [130, 40, 50, 60, 0, 0, 0, 0] }
+            if kind == .brightness { mask.values = [0.4, 1, 0, 0, 0, 0, 0, 0] }
+            editor.set(areas: { $0 = [Area(id: 1, name: "One", feather: 40, masks: [mask], adjust: darker)] })
+            editor.end()
+            _ = await ready()
+            editor.areas.select(1); await settle()
+            await openEverything()
+            for shows in [false, true] {
+                if editor.areas.showsMask != shows { editor.areas.toggleMask() }
+                await pause(1.5)
+                guard let track = track("Exposure") else { return check("slider Exposure is there", false) }
+                track.scrollToVisible(track.bounds); await pause(0.1)
+                let y = track.place(of: 0).y
+                var all: [Double] = [], longest: [Double] = []
+                for k in 0..<21 {
+                    editor.set(areas: { $0[0].feather = k % 2 == 0 ? 60 : 40 })
+                    editor.end()
+                    await pause([0.02, 0.08, 0.15, 0.25, 0.35, 0.5, 0.8][k % 7])
+                    let (times, _, _) = await latency { await drag((0...12).map { NSPoint(x: track.place(of: -0.6 + 0.4 * sin(Float($0) / 4)).x, y: y) }) }
+                    all += times
+                    longest.append(times.max() ?? 0)
+                }
+                say("  \(kind), its mask \(shows ? "shown" : "hidden"): \(spread(all)); the longest of each drag: \(spread(longest))")
+            }
+        }
+        await go(.culling)
+    }
+
     func cameraSpeed() async {
         library.filter = Filter()
         await go(.culling)
