@@ -136,18 +136,29 @@ extension SelfTest {
         await openEverything()
         editor.scopes.restore([.histogram, .waveform])
         let start = editor.opened!.start, all: [Editor.Panel] = [.presence, .finish]
-        for state in ["one", "all", "100"] where wants(state) {
+        let filmSliders: [(name: String, control: tt_control, to: Float)] = [
+            ("Exposure", TT_EXPOSURE, 0), ("Print brightness", TT_PRINT_BRIGHTNESS, 0), ("Print contrast", TT_PRINT_CONTRAST, 0), ("Print warmth", TT_PRINT_WARMTH, 0),
+            ("Print tint", TT_PRINT_TINT, 0), ("Light on the film", TT_FILM_EXPOSURE, 0), ("Development", TT_FILM_PUSH, 0), ("Glow around lights", TT_FILM_GLOW, 0),
+            ("Grain of the film", TT_FILM_GRAIN, 0)]
+        for state in ["one", "all", "100", "film", "film100"] where wants(state) {
             editor.change { $0 = start }
-            if state == "100" { editor.toggleZoom() }
-            _ = await ready()
+            let isFilm = state.hasPrefix("film")
+            if isFilm {
+                guard let film = editor.films.first(where: { !$0.isSlide && !$0.isGray }) else { continue }
+                editor.openPanels = [.light, .finish]
+                editor.openDetails = [.film]
+                editor.useFilm(film); await settle()
+            }
+            if state.hasSuffix("100") { editor.toggleZoom() }
+            _ = await ready(8)
             if state == "all" {
                 editor.change { for (_, control, to) in Self.sliders { $0[control] = to }; $0[TT_WHITE_CHOSEN] = 1 }
                 _ = await ready()
             }
             await pause(0.5)
-            say(state == "one" ? "\nonly the slider in use:" : state == "all" ? "\nevery slider in use:" : "\nonly the slider in use, at 100 %:")
+            say(state == "one" ? "\nonly the slider in use:" : state == "all" ? "\nevery slider in use:" : "\nonly the slider in use, " + (isFilm ? "with a film" : "") + (state.hasSuffix("100") ? " at 100 %:" : ":"))
             var every: [Double] = []
-            for (name, control, _) in Self.sliders where all.contains(where: { $0.controls.contains(control) }) && wants(name) {
+            for (name, control, _) in isFilm ? filmSliders : Self.sliders where isFilm || all.contains(where: { $0.controls.contains(control) }) && wants(name) {
                 // what it belongs to has to be on
                 let first = [TT_NOISE_BRIGHTNESS: TT_NOISE, TT_NOISE_COLOR: TT_NOISE, TT_SHARP_RADIUS: TT_SHARPNESS, TT_SHARP_THRESHOLD: TT_SHARPNESS,
                              TT_GRAIN_SIZE: TT_GRAIN, TT_VIGNETTE_SIZE: TT_VIGNETTE, TT_VIGNETTE_SOFTNESS: TT_VIGNETTE] as [tt_control: tt_control]
@@ -167,7 +178,7 @@ extension SelfTest {
             }
             say("  all: \(spread(every))")
             check("mouse to screen under 100 ms for \(every.filter { $0 < 100 }.count) of \(every.count) changes", Double(every.filter { $0 < 100 }.count) > Double(every.count) * 0.98)
-            if state == "100" { editor.fit() }
+            if state.hasSuffix("100") { editor.fit() }
         }
         editor.change { $0 = start }
         _ = await ready()

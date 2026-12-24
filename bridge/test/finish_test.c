@@ -16,6 +16,7 @@
  *   lut PHOTO     files that can be used and others, the copy, and the strength
  *   film PHOTO    every film and paper, the settings, and the way back; needs the film data
  *   hdr PHOTO     what each step leaves of the highlights above white; needs HEADROOM
+ *   drag CONTROL "VALUES" PHOTO   how long a slider's steps take, from setting it to having the picture
  *   save "VALUES" PHOTO OUT.tif OUT.xmp   an export and its settings, for darktable-cli
  */
 
@@ -541,6 +542,37 @@ static void save(const char *text, const char *path, const char *tif, const char
   tt_wait(e);
 }
 
+static void drag(const char *name, const char *text, const char *path)
+{
+  if(!open_photo(path)) { failures++; return; }
+  tt_adjust a = photo.start;
+  int control = 0;
+  float low = 0, high = 0;
+  for(int c = 0; c < TT_CONTROLS; c++)
+    if(!strcmp(name, tt_control_name(c, NULL, NULL))) tt_control_name(control = c, &low, &high);
+  if(!values_from(text, &a) || low == high) { failures++; return; }
+  set(&a);
+  tt_focus_control(e, control);
+  tt_wait(e);
+  tt_drag_began(e);
+  float took[40];
+  int smaller = 0;
+  for(int k = 0; k < 40; k++)
+  {
+    a.values[control] = low + (high - low) * (0.4f + 0.2f * (k + 1) / 40);
+    const double t = now_ms();
+    set(&a);
+    took[k] = now_ms() - t;
+    smaller += last->reduced;
+  }
+  const double ended = now_ms();
+  tt_drag_ended(e);
+  tt_wait(e);
+  const double sharp = now_ms() - ended;
+  qsort(took, 40, sizeof(float), by_value);
+  printf("  %-18s %-40s median %3.0f, 95 of 100 under %3.0f, worst %3.0f ms, %2d of 40 smaller, sharp after %3.0f ms\n", name, text, took[20], took[37], took[39], smaller, sharp);
+}
+
 static void on_saved(void *c, const char *path, const char *error)
 {
   if(error) { failures++; printf("  WRONG  %s: %s\n", path, error); }
@@ -581,6 +613,7 @@ int main(int argc, char **argv)
     else if(!strcmp(argv[k], "lut") && k + 1 < argc) luts(argv[++k]);
     else if(!strcmp(argv[k], "film") && k + 1 < argc) films(argv[++k]);
     else if(!strcmp(argv[k], "hdr") && k + 1 < argc) above_white(argv[++k]);
+    else if(!strcmp(argv[k], "drag") && k + 3 < argc) { drag(argv[k + 1], argv[k + 2], argv[k + 3]); k += 3; }
     else if(!strcmp(argv[k], "save") && k + 4 < argc) { save(argv[k + 1], argv[k + 2], argv[k + 3], argv[k + 4]); k += 4; }
     else { printf("unknown suite %s\n", argv[k]); failures++; }
   }

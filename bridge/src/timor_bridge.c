@@ -35,6 +35,7 @@
 #include "imageio/imageio_module.h"
 
 #include <arm_neon.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <unistd.h>
@@ -55,6 +56,8 @@
 #define BY_PIXELS 0.85
 // a step takes this much longer while the app draws what changes and counts scopes
 #define IN_A_DRAG 1.25
+// and this much longer if it was tried while one of the slow modules was still off
+#define ONCE_ON 3.5
 #define POOL_SIZE 3
 // how much of the memory darktable may use goes to finished steps: one part in
 // this many. Its own value is 8, too little for the full size picture of a
@@ -62,6 +65,9 @@
 #define CACHE_SHARE 4
 // between two pictures for the scopes in a drag, or twice what the last one took
 #define SCOPES_MS 90.0
+// if one takes longer than this, the scopes wait until the mouse has rested for a moment
+#define SLOW_SCOPES_MS 25.0
+#define REST_MS 120.0
 // the longer side of the picture that the white balance is taken from
 #define SMALL_SIZE 1200
 #define CURVE_SIZE 640 // the picture that tells where on a curve each place is
@@ -274,6 +280,7 @@ struct tt_engine
   scopes_t *scopes;
   gboolean tells_times;  // of every render, for tests: TIMOR_TIMES in the environment
   double scopes_at, scopes_ms; // when darktable's picture for them was made
+  double scopes_step_ms;       // and how long it takes in a drag of the control in focus, or 0
   tt_frame scopes_about;
   picture_t plain; // the photo before white balance, or nothing
   float plain_dehaze; // how much haze was removed from it
@@ -737,7 +744,19 @@ static gboolean _haze_waits(const tt_engine *e)
 {
   const dt_iop_module_t *m = e->dragging ? NULL : _haze_module(e);
   return m && (m->enabled || !strcmp(e->focus, m->op))
-    && ((e->view.zoom >= 1.0f && !e->haze_exact) || e->haze_of != _before_haze(e, m));
+    // the exact way takes up to a second: not while the mouse is only over the slider
+    && ((e->view.zoom >= 1.0f && !e->haze_exact && m->enabled) || e->haze_of != _before_haze(e, m));
+}
+
+/* The whole photo at a good size tells it, too, and has just been rendered. */
+static void _keep_haze(tt_engine *e, const tt_frame *frame)
+{
+  const dt_iop_module_t *m = _haze_module(e);
+  const dt_image_t *image = &e->dev->image_storage;
+  if(e->haze_of || !m || !m->enabled || isnan(e->haze[3])
+     || MAX(frame->width, frame->height) < MIN(HAZE_SIZE, MAX(image->width, image->height))) return;
+  e->haze_of = _before_haze(e, m);
+  e->haze_exact = FALSE;
 }
 
 static void _find_haze(tt_engine *e)
@@ -746,14 +765,16 @@ static void _find_haze(tt_engine *e)
   const uint64_t of = _before_haze(e, m);
   const float exposure = _exposure(e);
   const dt_image_t *image = &e->dev->image_storage;
-  const gboolean exact = e->view.zoom >= 1.0f;
+  const gboolean exact = e->view.zoom >= 1.0f && m->enabled;
   const int size = MAX(image->width, image->height);
   float old[4];
   memcpy(old, e->haze, sizeof(old));
   e->haze[3] = NAN;
   e->rendering = e->extra = TRUE;
   pthread_mutex_unlock(&e->lock);
+  const double start = _now_ms();
   _picture_before(e, m->iop_order + 1, TRUE, exact ? size : MIN(size, HAZE_SIZE), TRUE);
+  if(e->tells_times) fprintf(stderr, "%.0f haze: %.1f ms\n", _now_ms(), _now_ms() - start);
   pthread_mutex_lock(&e->lock);
   e->rendering = e->extra = FALSE;
   const gboolean found = !isnan(e->haze[3]);
@@ -923,6 +944,7 @@ static void _forget_steps(tt_engine *e, const dt_iop_module_t *next)
   e->kept[0] = '\0';
   memset(e->ready, 0, sizeof(e->ready));
   memset(e->step_ms, 0, sizeof(e->step_ms));
+  e->scopes_step_ms = 0.0;
   if(e->outdated) e->steps_known = 0;
   _recall_steps(e, next);
   // it takes long to find out by trying all sizes, and the mouse does not wait
@@ -965,6 +987,11 @@ static _reason_t _next_render(const tt_engine *e, int *part)
      || (adjust_refines(e->adjust) && _is_fine(e, *part) != _is_fine(e, *part + 1))) return _NOTHING;
   ++*part;
   return _KEEP;
+}
+
+static gboolean _starts_slowly(const dt_iop_module_t *m)
+{
+  return m && !m->enabled && (!strcmp(m->op, "contrastntexture") || !strcmp(m->op, "hazeremoval") || !strcmp(m->op, "denoiseprofile"));
 }
 
 /* called with the lock held, which it gives up while it renders */
@@ -1019,7 +1046,7 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
     frame->render_ms = ms;
     frame->began = began;
     if(e->tells_times)
-      fprintf(stderr, "render: %s, 1/%d, %.1f ms, modules %.1f, %s\n",
+      fprintf(stderr, "%.0f render: %s, 1/%d, %.1f ms, modules %.1f, %s\n", end,
               (const char *[]){ "", "change", "after a drag", "prepare", "try" }[reason], part, ms, frame->modules_ms, focus);
     frame->reduced = part > 1;
     // a render that found its input in the cache shows what a step costs
@@ -1027,7 +1054,7 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
     if(e->ready[part] && (changed || reason == _TIME))
     {
       if(*step == 0.0)
-        *step = reason == _TIME ? IN_A_DRAG * ms : ms;
+        *step = reason == _TIME ? (_starts_slowly(_module_of(e, focus)) ? ONCE_ON : IN_A_DRAG) * ms : ms;
       else if(start - e->busy_since > WAKE_MS) // one slow step does not count for much
         *step = 0.7 * *step + 0.3 * MIN(ms, 1.5 * *step);
       _remember_step(e, _module_of(e, focus), part);
@@ -1056,6 +1083,7 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
       e->full_height = frame->height;
     }
     if(!prepare) e->showing_reduced = part > 1;
+    if(part == 1 && view.zoom <= 0.0f) _keep_haze(e, frame);
   }
   else if(!e->dev->gui_leaving) // it failed: trying the same again would not help
   {
@@ -1125,6 +1153,8 @@ static void _render_scopes(tt_engine *e)
   e->dev->gui_attached = FALSE;
   pthread_mutex_lock(&e->lock);
   e->scopes_ms = _now_ms() - start;
+  if(e->dragging || e->scopes_step_ms == 0.0) e->scopes_step_ms = e->scopes_ms;
+  if(e->tells_times) fprintf(stderr, "%.0f scopes: %.1f ms\n", _now_ms(), e->scopes_ms);
   // a wish that came in between may have stopped it
   if(!e->dev->gui_leaving) e->scopes_due = FALSE;
   e->rendering = e->extra = FALSE;
@@ -1164,6 +1194,18 @@ static gboolean _curve_waits(const tt_engine *e)
   return e->curves_due && e->dev && !e->dragging && !e->original && e->callbacks.curve;
 }
 
+/* whether a drag at 100 % has changed what the scopes show; called with the lock held */
+static gboolean _scopes_wait(const tt_engine *e)
+{
+  return e->scopes_due && e->scopes_kinds && e->dragging && e->zoomed;
+}
+
+/* not known in the first drag of a control: then rather a smooth drag */
+static gboolean _scopes_are_fast(const tt_engine *e)
+{
+  return e->scopes_step_ms > 0.0 && e->scopes_step_ms <= SLOW_SCOPES_MS;
+}
+
 static void *_run(void *data)
 {
   tt_engine *e = data;
@@ -1192,7 +1234,7 @@ static void *_run(void *data)
       pthread_mutex_lock(&e->lock);
     }
     // zoomed in they cost a render of their own: a few times a second in a drag
-    else if(e->scopes_due && e->scopes_kinds && e->dragging && e->zoomed && _now_ms() - e->scopes_at > MAX(SCOPES_MS, 2.0 * e->scopes_ms))
+    else if(_scopes_wait(e) && _scopes_are_fast(e) && _now_ms() - e->scopes_at > MAX(SCOPES_MS, 2.0 * e->scopes_ms))
       _render_scopes(e);
     else if(reason == _NEWS)
       _render_next(e, reason, part);
@@ -1245,6 +1287,12 @@ static void *_run(void *data)
     }
     else if(reason != _NOTHING)
       _render_next(e, reason, part);
+    else if(_scopes_wait(e) && !_scopes_are_fast(e))
+    {
+      const double left = REST_MS - (_now_ms() - e->busy_until);
+      const struct timespec time = { .tv_nsec = MAX(left, 0.0) * 1e6 };
+      if(left <= 0.0 || pthread_cond_timedwait_relative_np(&e->wake, &e->lock, &time) == ETIMEDOUT) _render_scopes(e);
+    }
     else
     {
       e->busy = FALSE;
