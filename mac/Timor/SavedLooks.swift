@@ -51,7 +51,8 @@ struct SavedLooks {
 /// The changes of this photo get a name.
 struct SaveLook: View {
     @ObservedObject var library: Library
-    @State private var name = "", problem: String?
+    @State private var name = ""
+    @State private var problem: String?
     @FocusState private var isTyping: Bool
 
     var body: some View {
@@ -88,7 +89,8 @@ struct SavedLookList: View {
     @ObservedObject var library: Library
     /// The one that gets another name.
     @State private var renaming: String?
-    @State private var name = "", problem: String?
+    @State private var name = ""
+    @State private var problem: String?
     @FocusState private var isTyping: Bool
 
     var body: some View {

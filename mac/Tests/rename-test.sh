@@ -8,7 +8,7 @@ set -u; here=${0:a:h}; cd $here/..
 [[ ! -e $WORK_DIR ]] || { echo "$WORK_DIR was used before: choose a new folder"; exit 2 }
 out=${BUILD_DIR:a}; mkdir -p $WORK_DIR; work=${WORK_DIR:a}; failed=0
 xcrun swiftc -O -swift-version 5 -target arm64-apple-macosx$(sw_vers -productVersion) -module-cache-path $out/modules \
-  -module-name RenameTest -I ../bridge/include Shared/Engine.swift Timor/{NamePattern,Sidecar,RenamePlan,Renamer}.swift Tests/Rename/main.swift \
+  -module-name RenameTest -I ../bridge/include Shared/{Engine,Area,Retouch}.swift Timor/{NamePattern,Sidecar,RenamePlan,Renamer}.swift Tests/Rename/main.swift \
   -L $out -ltimorbridge -Xlinker -rpath -Xlinker $out -o $out/rename_test || exit 1
 test=$out/rename_test
 $test names || failed=1
