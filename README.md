@@ -478,9 +478,21 @@ mac/build.sh        # or: mac/build.sh Test
 open "$BUILD_DIR/Timor.app"
 ```
 
-The app finds the engine and the libraries where they were built, so it only
-runs on that Mac. Its settings, cache and library stay in `DATA_DIR`; it does
+This app finds the engine and the libraries where they were built, so it needs
+these folders. Its settings, cache and library stay in `DATA_DIR`; it does
 not touch an installed darktable.
+
+**7. An app that runs on its own** (optional)
+
+```sh
+mac/package.sh install
+```
+
+It puts the engine, the libraries and all data into a copy of the app, about half a gigabyte, and the
+copy into `/Applications`, unless Timor is open there. Without `install` it stays in
+`$BUILD_DIR/package`. This one keeps its settings, cache and library in
+`~/Library/Application Support/Timor`, so tests of other builds can't reach them, and a newer version
+finds them again. It is not signed by a known developer, so another Mac won't open it without asking.
 
 ## Testing
 
