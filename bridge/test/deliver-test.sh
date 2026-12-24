@@ -77,8 +77,9 @@ has() { # FILE: which of these facts it has
   [[ $text == *"Some Artist"* ]] && found+=artist; [[ $text == *TestCamera* ]] && found+=camera; [[ $text == *boatword* ]] && found+=tag
   [[ $text == *Placeword* ]] && found+=city; [[ $text == *GPSL* ]] && found+=place; [[ $text == *"New Owner"* || $text == *New_Owner* ]] && found+=new
   [[ $text == *darktable:* || $text == *Xmp.darktable* || $text == *'darktable|'* ]] && found+=ENGINE
+  grep -q 'Xmp\.dc\.subject.*format' <<< $text && found+=ENGINE-WORDS
   echo $found; }
-run freeze "exposure=0.2" $fact $work/edits $work/files/fact.tif > $work/id; facts=$work/edits/$(awk '{ print $2 }' $work/id).xmp
+run freeze "exposure=0.2" $fact $work/edits $work/files/fact.tif > $work/id; facts=$work/edits/$(awk '/frozen/ { print $2 }' $work/id).xmp
 cp $facts $work/facts.xmp; cp $fact $work/photos/facts2.jpg
 for t in $types; do
   f=$work/files/facts-$t
