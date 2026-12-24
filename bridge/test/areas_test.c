@@ -781,7 +781,7 @@ static void cells(grid means[3])
       clip(rgb);
       for(int c = 0; c < 3; c++)
       {
-        float *mean = &means[c][j / 5][i / 5];
+        double *mean = &means[c][j / 5][i / 5];
         *mean = limit || *mean < 0 ? -1 : *mean + rgb[c] / 25;
       }
     }
@@ -831,6 +831,16 @@ static void on_saved(void *c, const char *path, const char *error)
 }
 
 /* As the file that an export makes looks when it is opened. */
+/* what a file shows */
+static void file_cells(const char *file, grid means[3])
+{
+  if(!open_photo(file)) { failures++; return; }
+  tt_adjust a = photo.start;
+  a.values[TT_TONE] = TT_AS_IN_FILE;
+  set(&a);
+  cells(means);
+}
+
 static void exported(grid means[3])
 {
   char file[1200];
@@ -838,11 +848,36 @@ static void exported(grid means[3])
   unlink(file);
   tt_export(e, file);
   tt_wait(e);
-  if(!open_photo(file)) { failures++; return; }
-  tt_adjust a = photo.start;
-  a.values[TT_TONE] = TT_AS_IN_FILE;
-  set(&a);
-  cells(means);
+  file_cells(file, means);
+}
+
+static int frozen, delivered;
+static void on_frozen(void *c, int32_t failed) { frozen = failed ? -1 : 1; }
+static void on_delivered(void *c, const tt_delivered *result)
+{
+  delivered = !result->problem;
+  if(result->problem) printf("%s: %s\n", result->path, result->problem);
+}
+
+/* as the Export tab does it: the edits are written down, and another photo gets them */
+static void queued(const char *path, const int32_t id, grid means[3])
+{
+  char other[1200], settings[1200], file[1200], command[4000];
+  const char *ending = strrchr(path, '.');
+  snprintf(other, sizeof(other), "%s/other%s", work, ending ? ending : "");
+  snprintf(settings, sizeof(settings), "%s/%d.xmp", work, id);
+  snprintf(file, sizeof(file), "%s/queued.tif", work);
+  snprintf(command, sizeof(command), "cp '%s' '%s'", path, other);
+  unlink(file);
+  const tt_recipe recipe = { .type = TT_TIFF, .bits = 16, .color = TT_SRGB };
+  frozen = delivered = 0;
+  CHECK(!system(command) && tt_freeze(e, &id, 1, work, on_frozen, NULL), "the edits are written down");
+  tt_wait(e);
+  CHECK(frozen == 1 && tt_deliver(e, other, settings, &recipe, file, on_delivered, NULL), "and given to another photo");
+  tt_wait(e);
+  CHECK(delivered, "there is a file");
+  unlink(other);
+  file_cells(file, means);
 }
 
 static void close_photo(void)
@@ -853,7 +888,7 @@ static void close_photo(void)
 
 static void stored_areas(const char *path, const unsigned seed)
 {
-  grid view[3], file[3], plain_view[3], plain_file[3];
+  grid view[3], file[3], second[3], plain_view[3], plain_file[3];
   double mean, most;
   if(!open_photo(path)) { failures++; return; }
   printf("%s: areas are kept, seed %u\n", path, seed);
@@ -897,9 +932,13 @@ static void stored_areas(const char *path, const unsigned seed)
   CHECK(most < 0.004 && mean < 1e-5, "opened again, it is the same picture: at most %.5f, mean %.6f", most, mean);
   const double small_again = thumbnail();
   CHECK(small > 0 && fabs(small - small_again) < 0.2, "and the same thumbnail: %.2f, %.2f, without areas %.2f", small, small_again, plain_small);
+  const int32_t id = photo.id;
   exported(file);
   mean = cells_differ(view, file, &most);
   CHECK(mean < usual + 0.004, "the export looks the same: mean %.4f, at most %.4f, without areas %.4f", mean, most, usual);
+  queued(path, id, second);
+  mean = cells_differ(file, second, &most);
+  CHECK(mean < 1e-4 && most < 0.004, "and so does one from the queue: mean %.5f, at most %.4f", mean, most);
 
   open_photo(path);
   for(int k = 0; k < areas_count; k++) areas_then[k].on = false;

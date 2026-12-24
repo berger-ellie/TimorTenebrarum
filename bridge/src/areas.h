@@ -54,6 +54,10 @@ gboolean areas_is_coarse(const areas_t *s); // now
 
 /* Into the library, for adjust_store(); returns whether it worked. */
 gboolean areas_store(areas_t *s, const areas_list_t *list);
+/* A photo's areas as they are in the library, or NULL, and to put them there, for a photo
+ * that has the same edits. NULL is none; returns whether it worked. */
+char *areas_text(dt_imgid_t id);
+gboolean areas_set_text(dt_imgid_t id, const char *text);
 gboolean areas_use_forms(const areas_t *s);
 /* What a module needs in the library, if that is something else than in the view, or NULL. */
 void *areas_stored_params(const areas_t *s, const areas_list_t *list, dt_iop_module_t *m);
@@ -85,7 +89,8 @@ gboolean areas_look_around(const areas_t *s, gboolean *far);
  * ranges. pixels has a byte for each pixel. */
 void areas_picture(const areas_t *s, const tt_area *area, const tt_places *places, int width, int height, uint8_t *pixels);
 
-/* darktable asks for the masks' pixels, which are not in files of its own. */
+/* For the library that is open now: darktable asks for the masks' pixels, which are not in
+ * files of its own. */
 void areas_begin_masks(void);
 
 #endif

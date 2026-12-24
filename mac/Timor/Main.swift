@@ -13,9 +13,11 @@ import SwiftUI
 
 /// Timor                        opens the window
 /// Timor --self-test OUT_DIR …  see SelfTest.swift
+/// Timor --export-helper …      exports for the app, see ExportHelper.swift
 @main
 enum Main {
     static func main() {
+        if CommandLine.arguments.dropFirst().first == ExportHelper.option { ExportHelper.run(Array(CommandLine.arguments.dropFirst(2))) }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
@@ -96,8 +98,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
 
+    /// Nothing is lost, but nothing is exported either while the app is not there.
+    func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
+        let left = library.queue.waiting
+        guard left > 0, test == nil else { return .terminateNow }
+        let question = NSAlert()
+        question.messageText = left == 1 ? "1 photo is not exported yet" : "\(left.formatted()) photos are not exported yet"
+        question.informativeText = "If you quit now, the export goes on when you open Timor again."
+        question.addButton(withTitle: "Keep exporting")
+        question.addButton(withTitle: "Quit")
+        if question.runModal() == .alertSecondButtonReturn { return .terminateNow }
+        window?.makeKeyAndOrderFront(nil) // it may have been closed
+        return .terminateCancel
+    }
+
     func applicationWillTerminate(_ note: Notification) {
         window?.orderOut(nil)
+        library.queue.stop()
         library.engine.stop() // stores the last marks first
     }
 

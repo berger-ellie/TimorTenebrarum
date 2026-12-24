@@ -323,7 +323,7 @@ static areas_list_t *_from_text(const char *text, const tt_adjust *start, float 
   return list;
 }
 
-static char *_stored_text(const dt_imgid_t id)
+char *areas_text(const dt_imgid_t id)
 {
   sqlite3_stmt *stmt = NULL;
   char *text = NULL;
@@ -335,22 +335,28 @@ static char *_stored_text(const dt_imgid_t id)
   return text;
 }
 
-gboolean areas_store(areas_t *s, const areas_list_t *list)
+gboolean areas_set_text(const dt_imgid_t id, const char *text)
 {
-  const dt_imgid_t id = s->dev->image_storage.id;
+  const gboolean any = text && text[0];
   sqlite3_stmt *stmt = NULL;
-  char *text = _as_text(s, list);
-  if(sqlite3_prepare_v2(dt_database_get(darktable.db), text[0] ? "INSERT OR REPLACE INTO " TABLE " (imgid, areas) VALUES (?1, ?2)"
-                                                                 : "DELETE FROM " TABLE " WHERE imgid = ?1", -1, &stmt, NULL) == SQLITE_OK)
+  if(sqlite3_prepare_v2(dt_database_get(darktable.db), any ? "INSERT OR REPLACE INTO " TABLE " (imgid, areas) VALUES (?1, ?2)"
+                                                           : "DELETE FROM " TABLE " WHERE imgid = ?1", -1, &stmt, NULL) == SQLITE_OK)
   {
     sqlite3_bind_int(stmt, 1, id);
-    if(text[0]) sqlite3_bind_text(stmt, 2, text, -1, SQLITE_STATIC);
+    if(any) sqlite3_bind_text(stmt, 2, text, -1, SQLITE_STATIC);
     sqlite3_step(stmt);
   }
   sqlite3_finalize(stmt);
-  char *there = _stored_text(id);
-  const gboolean good = !strcmp(there ? there : "", text);
+  char *there = areas_text(id);
+  const gboolean good = !strcmp(there ? there : "", any ? text : "");
   g_free(there);
+  return good;
+}
+
+gboolean areas_store(areas_t *s, const areas_list_t *list)
+{
+  char *text = _as_text(s, list);
+  const gboolean good = areas_set_text(s->dev->image_storage.id, text);
   g_free(text);
   if(good && s->stored != list)
   {
@@ -408,7 +414,7 @@ static const uint16_t *_get(const dt_imgid_t photo, const char *entry, int *widt
   {
     // a photo that is exported, or that somebody wants a thumbnail of
     float size[2];
-    char *text = _stored_text(photo);
+    char *text = areas_text(photo);
     areas_list_t *list = _from_text(text, NULL, size);
     p = _make(list, size[0], size[1], name);
     areas_free(list);
@@ -421,6 +427,9 @@ static const uint16_t *_get(const dt_imgid_t photo, const char *entry, int *widt
 
 void areas_begin_masks(void)
 {
+  sqlite3_exec(dt_database_get(darktable.db), "CREATE TABLE IF NOT EXISTS " TABLE
+               " (imgid INTEGER PRIMARY KEY REFERENCES images (id) ON DELETE CASCADE ON UPDATE CASCADE,"
+               " areas TEXT NOT NULL)", NULL, NULL, NULL);
   dt_masks_pixel_own = (dt_masks_pixel_own_t){ _get, masks_release };
 }
 
@@ -996,9 +1005,6 @@ static int _tool_named(const dt_iop_module_t *m, int *id)
 
 areas_t *areas_begin(const struct adjust_t *a, dt_develop_t *dev)
 {
-  sqlite3_exec(dt_database_get(darktable.db), "CREATE TABLE IF NOT EXISTS " TABLE
-               " (imgid INTEGER PRIMARY KEY REFERENCES images (id) ON DELETE CASCADE ON UPDATE CASCADE,"
-               " areas TEXT NOT NULL)", NULL, NULL, NULL);
   areas_t *s = g_malloc0(sizeof(areas_t));
   s->adjust = a;
   s->dev = dev;
@@ -1018,7 +1024,7 @@ areas_t *areas_begin(const struct adjust_t *a, dt_develop_t *dev)
   }
   _replace_forms(s, NULL);
   float size[2];
-  char *text = _stored_text(dev->image_storage.id);
+  char *text = areas_text(dev->image_storage.id);
   s->stored = _from_text(text, adjust_start(a), size);
   g_free(text);
   return s;

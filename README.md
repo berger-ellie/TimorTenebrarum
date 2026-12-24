@@ -6,11 +6,12 @@ So far it can do Culling: import a folder; look at the photos in a grid, one by
 one, two side by side, or several at once; mark them with stars, color labels,
 tags and Reject; filter them; and rename them. And it can do Adjust: white balance,
 light, presence, curves, color, black and white, noise, sharpness, film looks, LUTs, grain,
-a vignette, and scopes. Frame, copy and paste, Edit and Export come later. A separate test app
-shows one photo with one Exposure slider.
+a vignette, and scopes. And it can export, with recipes and a queue that works in the background. Frame, copy
+and paste, and Edit come later. A separate test app shows one photo with one Exposure slider.
 
 Photos stay where they are. Nothing in their folders is changed, with one
-exception: Rename changes the names of files, and only when it is asked to. Marks
+exception: Rename changes the names of files, and only when it is asked to. (Export can be told to put
+its files there, but it never replaces a photo.) Marks
 and adjustments are kept in the app's own library. Sidecar files (`.xmp`) are neither read nor
 written.
 
@@ -249,6 +250,40 @@ show darktable's own preview picture, as in darktable; during a drag they show t
 picture on screen. In HDR the scales use the PQ curve up to 16 times white,
 and white is marked.
 
+## Export
+
+The tab has three columns: the photos, the recipes, and the queue. The photos are those that Culling
+shows, or the selected ones if there are several. A recipe is everything about how photos are
+delivered: the kind of file, size, quality, color, name, folder and metadata. Every ticked recipe
+makes one file of every photo, and "Add to queue" makes one job for each recipe.
+
+- A job keeps the recipe and the photos' edits as they were when it was added, so one can go on editing, and
+  change recipes. "Export again" takes the edits as they are now.
+- Jobs can be paused, moved, removed and tried again, and the whole queue can be paused. What is finished stays.
+- Everything about the queue is on the disk before it is shown (`export/` in the data folder). After quitting, a crash or
+  a power cut, the next start goes on with the photo that was not finished. No photo is
+  left out or made twice.
+- A file gets its name only when it is complete and has been opened once to look at its size. If the name is taken,
+  the recipe says what happens; a photo from the library is never replaced.
+- Purpose fills in the other settings. Color is sRGB for the web, Adobe RGB for prints, and ProPhoto RGB for
+  TIFFs with 16 bits, unless the recipe says otherwise; the profile is in the file.
+- "Copyright only" keeps the creator and copyright, and "None" nothing at all. Where a photo was taken is left out
+  unless the recipe asks for it. darktable's list of edits is never in a file.
+
+The files are made by a second process, which is the same program, started with `--export-helper`
+(`ExportHelper.swift`). It opens a library in memory, so it can't harm the real one, and makes one file at a time. If
+a photo brings it down, or takes longer than ten minutes, the queue starts it once more for this photo, and
+then goes on with the next one and says so. When there is nothing left to do it ends, and its memory is free again.
+`deliver.c` in the bridge makes the file with darktable's own export, so the pixels are the same;
+`metadata.cc` takes out what a recipe does not want.
+
+| File | What it does |
+| --- | --- |
+| `Recipe.swift` | the settings, what a purpose fills in, names and folders |
+| `ExportQueue.swift` | the jobs, on the disk and one photo after the other |
+| `ExportHelper.swift` | the second process, and the app's end of it |
+| `ExportView.swift` | the tab |
+
 ## Building
 
 You need a Mac with Apple silicon, Xcode, and
@@ -400,6 +435,17 @@ HEADROOM=4 $BUILD_DIR/finish_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folde
 In the app, `--finish` tries the LUT files and `--finish-speed` measures these sliders: alone, with all of
 them in use, and at 100 %.
 
+Export, without a window: sizes, colors and metadata of all kinds of files, that the pixels are those of the
+engine's own export, and what is said when something is wrong:
+
+```sh
+WORK_DIR=$WORK/deliver-test bridge/test/deliver-test.sh photo.nef
+```
+
+In the app, `--export` tries recipes, names, pausing, trying again, edits that change meanwhile, a second process that
+is killed, and a photo whose file is gone, with the first photos of an import. `--export-leave 6 --kill` ends the app in the middle of
+a batch, and a start with `--exported 6` and the same report folder checks that every file is there once.
+
 Editing, without a window: speed, memory, errors, exports. The program's own text lists
 its commands.
 
@@ -515,8 +561,9 @@ events that only the app gets, writes a report, and closes.
   balance rgb` works.
 - A picture that is no raw file starts without a tone mapping ("As in the file"),
   and Contrast needs one.
-- HDR is for the view only. Exports use the colour profile in the photo's
-  settings, normally sRGB.
+- HDR is for the view only. Exports do not go above white yet.
+- AVIF, HEIF and JPEG XL files don't get a city or country that is written in the photo, because darktable
+  puts only what it knows itself into these. Where it was taken as a position is in all of them.
 
 ## Licence
 

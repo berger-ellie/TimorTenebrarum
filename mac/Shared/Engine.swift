@@ -60,7 +60,7 @@ struct Photo: Identifiable {
     var original: String
     let title: String, text: String
     var edited: Bool
-    let exported: Bool
+    var exported: Bool
     let imported: Date
     var marks: Marks
 }
@@ -556,6 +556,27 @@ final class Engine {
         let list = zip(names, texts).map { tt_name(id: $0.id, name: UnsafePointer($1)) }
         return tt_set_names(handle, list, Int32(list.count))
     }
+
+    // MARK: export
+
+    /// Whether the engine can write this kind of file.
+    func canWrite(_ type: tt_file_type) -> Bool { handle.map { tt_can_write($0, type) } ?? false }
+
+    /// Write down the photos' edits as they are now, one file for each photo in this folder.
+    /// `done` comes to the main thread. If there is no file afterwards, it did not work.
+    func freeze(_ photos: Set<Int32>, into folder: String, _ done: @escaping () -> Void) {
+        final class Box { let done: () -> Void; init(_ done: @escaping () -> Void) { self.done = done } }
+        let box = Unmanaged.passRetained(Box(done)), ids = photos.sorted()
+        let isAccepted = !ids.isEmpty && handle.map {
+            tt_freeze($0, ids, Int32(ids.count), folder, { context, _ in
+                let box = Unmanaged<Box>.fromOpaque(context!).takeRetainedValue()
+                DispatchQueue.main.async { box.done() }
+            }, box.toOpaque())
+        } ?? false
+        if !isAccepted { DispatchQueue.main.async { box.takeRetainedValue().done() } }
+    }
+
+    func setExported(_ photo: Int32) { handle.map { tt_set_exported($0, photo) } }
 
     /// Memory that the screen can show without a copy.
     static func surface(width: Int, height: Int, _ space: CGColorSpace) -> IOSurfaceRef? {
