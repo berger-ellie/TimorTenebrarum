@@ -295,7 +295,8 @@ recorded; areas stay on their things if the photo is cropped or straightened lat
 of the app's library (`timor_areas`), and in the export queue they are in a file next to the frozen edits.
 
 Objects are found by "Segment Anything 2.1", a model that runs on this Mac and that darktable uses, too (`objects.c`). It looks at the
-photo once, when Object is chosen. What it finds is kept as a picture with the area, so neither opening the photo again nor an
+photo once, when Object is chosen. That takes about a second and 2 GB of memory on the CPU of an M4, where Apple's CoreML
+took 5 to 15 seconds and 8 GB. What it finds is kept as a picture with the area, so neither opening the photo again nor an
 export asks the model a second time. After a minute without a click its memory is free again.
 
 Heal and Clone are darktable's `retouch` (`spots.c`).
@@ -635,6 +636,8 @@ events that only the app gets, writes a report, and closes.
   in use and the print settings of a film at 100 %: about 95 ms on average. The drag then shows a third of the size.
 - At 100 % the scopes wait until the mouse rests, if a picture for them takes too long.
 - The first Dehaze at 100 % is exact about a second after the drag, once for each photo.
+- With the whole photo in the window, strong Dehaze and Sharpness look a little different than in the export, because
+  they then work on a smaller picture. This goes for Adjust and for areas. 100 % looks like the export.
 - Lum vs Sat only knows SDR: everything brighter than white is treated like white.
 - A hue curve that darkens one color strongly leaves a lighter rim where that color fades
   into another, for example around treetops in front of the sky. Point color hardly does. A

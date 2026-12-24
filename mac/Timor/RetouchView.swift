@@ -21,7 +21,8 @@ struct RetouchRow: View {
             Button { if retouching.isOpen { retouching.close() } else { retouching.open() } } label: {
                 HStack(spacing: 10) {
                     SpotsPicture(spots: retouching.dots, shape: retouching.shape)
-                        .frame(width: 54, height: 36).background(Color(nsColor: Look.color(0x0c0c0c))).clipShape(RoundedRectangle(cornerRadius: 3))
+                        .background(Color(nsColor: Look.color(0x0c0c0c))).clipShape(RoundedRectangle(cornerRadius: 3))
+                        .aspectRatio(retouching.shape, contentMode: .fit).frame(width: 54, height: 36)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Retouch").fontWeight(.semibold)
                         Text(retouching.summary).foregroundStyle(Color.secondaryText)

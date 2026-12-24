@@ -1697,6 +1697,8 @@ tt_engine *tt_start(const tt_config *config, const tt_callbacks *callbacks, void
   _add(a, "plugins/lighttable/thumbnail_raw_min_level=8K");
   _add(a, "--conf");
   _add(a, "plugins/ai/enabled=TRUE"); // for objects; it never downloads anything by itself
+  _add(a, "--conf");
+  _add(a, "plugins/ai/provider=CPU"); // on an M4, CoreML takes 5 to 15 s and 8 GB for a photo, this 1 s and 2 GB
   e->luts = g_build_filename(config->config_dir, "luts", NULL);
   _add(a, "--conf");
   g_ptr_array_add(a, g_strconcat("plugins/darkroom/lut3d/def_path=", e->luts, NULL));

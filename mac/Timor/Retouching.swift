@@ -175,7 +175,7 @@ final class Retouching: ObservableObject {
 
     /// The photo's width by its height.
     var shape: CGFloat {
-        guard let info = editor.view?.picture?.info, info.whole_height > 0 else { return 1.5 }
+        guard let info = editor.view?.picture?.info, info.whole_width > 0, info.whole_height > 0 else { return 1.5 }
         return CGFloat(info.whole_width / info.whole_height)
     }
 

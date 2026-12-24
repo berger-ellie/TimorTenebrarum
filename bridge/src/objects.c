@@ -495,15 +495,7 @@ static gboolean _look(objects_photo_t *photo)
   uint8_t *rgb = _as_shown(photo, &width, &height);
   g_clear_pointer(&photo->pixels, g_free);
   finder.seen = *photo;
-  gboolean good = _encode(rgb, width, height);
-  if(!good && finder.models && dt_ai_env_get_provider(finder.models) != DT_AI_PROVIDER_CPU)
-  {
-    // what is faster does not work with every model on every machine
-    dt_seg_free(finder.model);
-    finder.model = NULL;
-    dt_ai_env_set_provider(finder.models, DT_AI_PROVIDER_CPU);
-    good = _encode(rgb, width, height);
-  }
+  const gboolean good = _encode(rgb, width, height);
   g_free(rgb);
   if(good) dt_seg_warmup_decoder(finder.model);
   if(finder.tells_times) fprintf(stderr, "%.0f objects: looked at %d x %d in %.1f ms\n", _now_ms(), width, height, _now_ms() - start);
