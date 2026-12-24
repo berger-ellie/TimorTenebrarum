@@ -852,7 +852,9 @@ events that only the app gets, writes a report, and closes.
 - With Dehaze, a change to white balance, noise reduction, the lens or the crop is exact one to four seconds after the drag,
   when the haze has been looked for again. The picture can then change very slightly.
 - With the whole photo in the window, strong Dehaze and Sharpness look a little different than in the export, because
-  they then work on a smaller picture. This goes for Adjust and for areas. 100 % looks like the export.
+  they then work on a smaller picture. This goes for Adjust and for areas. 100 % looks like the export. The scopes show
+  the picture in the window: with Dehaze at 25 their histogram lies 1 to 4 of 256 steps beside the export's, at 100
+  mostly 3 to 8 and once 21.
 - A hue curve that darkens one color strongly leaves a lighter rim where that color fades
   into another, for example around treetops in front of the sky. Point color hardly does. A
   softer mask would remove it, but pale skin and leaves would then follow the curve less.
