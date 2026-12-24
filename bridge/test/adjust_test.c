@@ -934,14 +934,25 @@ static void on_saved(void *c, const char *path, const char *error)
 }
 
 /* the photo with many adjustments, and the same as an XMP file for darktable-cli */
+/* seed 0: as it is in the library, such as a copy of the app's own */
 static void export(const char *path, const unsigned seed)
 {
   char file[1200];
   if(!open_photo(path)) { failures++; return; }
-  tt_adjust a;
-  random_values(&a, seed);
-  if(!photo.raw) a.values[TT_TONE] = TT_AS_IN_FILE;
-  set(&a);
+  if(seed)
+  {
+    tt_adjust a;
+    random_values(&a, seed);
+    if(!photo.raw) a.values[TT_TONE] = TT_AS_IN_FILE;
+    set(&a);
+  }
+  else
+  {
+    int changed = 0;
+    for(int k = 0; k < TT_CONTROLS; k++) changed += photo.adjust.values[k] != photo.start.values[k];
+    printf("%d controls changed in the library\n", changed);
+    if(!changed) failures++;
+  }
   snprintf(file, sizeof(file), "%s/ours.tif", work);
   tt_export(e, file);
   tt_wait(e);

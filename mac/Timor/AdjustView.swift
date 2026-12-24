@@ -64,7 +64,9 @@ struct AdjustView: View {
             Text(title).font(.system(size: 20, weight: .semibold))
             if let text { Text(text).foregroundStyle(Color.secondaryText) }
         }
-        .multilineTextAlignment(.center).padding(30)
+        .multilineTextAlignment(.center).padding(.horizontal, 20).padding(.vertical, 14)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.window.opacity(0.9))) // there may be a small picture behind
+        .padding(30)
     }
 }
 
@@ -80,6 +82,7 @@ struct Choice<Value: Hashable>: View {
     let values: [(Value, String)], selected: Value
     var width: CGFloat?, height = 26.0
     let choose: (Value) -> Void
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         HStack(spacing: 0) {
@@ -93,13 +96,19 @@ struct Choice<Value: Hashable>: View {
                         .background(isOn ? Color.secondaryText : .raised)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).focusable(false)
+                .buttonStyle(Plain()).focusable(false)
                 .accessibilityAddTraits(isOn ? .isSelected : [])
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 5))
         .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color(nsColor: Look.color(0x4c4c4c))))
+        .opacity(isEnabled ? 1 : 0.45)
     }
+}
+
+/// Buttons without the system's own way to look switched off: they do that themselves.
+private struct Plain: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.label.opacity(configuration.isPressed ? 0.7 : 1) }
 }
 
 private struct AdjustBar: View {
@@ -120,7 +129,7 @@ private struct AdjustBar: View {
                 .disabled(editor.opened == nil).help("The photo without your changes (O)")
             if editor.brightest > 1 {
                 Choice(values: [(false, "SDR"), (true, "HDR")], selected: editor.isHDR, width: 48) { hdr in editor.change { $0[TT_HDR] = hdr ? 1 : 0 } }
-                    .disabled(editor.opened == nil).opacity(editor.opened == nil ? 0.45 : 1)
+                    .disabled(editor.opened == nil)
                     .help("HDR shows the photo’s highlights brighter than normal white, as far as this screen can. It is remembered for each photo.")
             }
             Choice(values: [(true, "Fit"), (false, "100%")], selected: editor.isFit, width: 52) { _ in editor.toggleZoom() }
@@ -182,7 +191,7 @@ private struct PanelView: View {
                 .accessibilityLabel("\(panel.rawValue), \(isOpen ? "open" : "closed")")
                 Button("Reset") { editor.reset(panel) }.buttonStyle(SmallButton()).disabled(!editor.isChanged(panel))
                 Choice(values: [(true, "On"), (false, "Off")], selected: editor.isOn(panel) || !isReady, width: 34) { editor.turn(panel, on: $0) }
-                    .disabled(!isReady).opacity(isReady ? 1 : 0.45)
+                    .disabled(!isReady)
                     .help("Off shows the photo without this panel’s changes. They are kept.")
             }
             if isOpen {
@@ -205,6 +214,7 @@ private struct PanelView: View {
 /// A menu that looks like the other buttons.
 private struct Pick: View {
     let title: String, items: [(name: String, action: () -> Void)?]
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         Menu {
@@ -228,7 +238,8 @@ private struct Pick: View {
             .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color(nsColor: Look.color(0x4c4c4c))))
             .contentShape(Rectangle())
         }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).focusable(false)
+        .menuStyle(.button).buttonStyle(Plain()).menuIndicator(.hidden).focusable(false)
+        .opacity(isEnabled ? 1 : 0.45)
     }
 }
 
@@ -255,7 +266,7 @@ private struct WhitePanel: View {
                     Spacer(minLength: 0)
                 }
                 HStack {
-                    Text("Light source")
+                    Text("Light source").opacity(isReady ? 1 : 0.45)
                     Spacer()
                     Pick(title: editor.light, items: [("As shot", { editor.useAsShot() }), nil]
                          + Editor.lights.map { light in (light.name, { editor.use(light) }) }
@@ -263,7 +274,7 @@ private struct WhitePanel: View {
                         .frame(width: 150)
                 }
             }
-            .disabled(!isReady).opacity(isReady ? 1 : 0.5)
+            .disabled(!isReady)
             ControlSlider(editor: editor, name: "Temperature", control: TT_TEMPERATURE, look: .temperature,
                           help: "To the left the photo gets cooler, to the right warmer.")
             ControlSlider(editor: editor, name: "Tint", control: TT_TINT, look: .tint, help: "To the left greener, to the right more magenta.")
@@ -285,14 +296,14 @@ private struct LightPanel: View {
         let isReady = editor.opened != nil, isRaw = editor.opened?.isRaw ?? true
         let names = (isRaw ? [] : [(value: TT_AS_IN_FILE, name: Self.inFile)]) + Self.tones
         HStack {
-            Text("Tone mapping").help("How the light in the scene is fitted into what a screen or paper can show")
+            Text("Tone mapping").opacity(isReady ? 1 : 0.45).help("How the light in the scene is fitted into what a screen or paper can show")
             Spacer()
             Pick(title: isReady ? tone : "Smooth", items: names.map { tone in
                 (tone.name, { editor.set(editor.toneControl, to: Float(tone.value.rawValue)) })
             })
             .frame(width: 150)
         }
-        .disabled(!isReady).opacity(isReady ? 1 : 0.5)
+        .disabled(!isReady)
         if isReady, tone == Self.inFile { note("This picture was finished before, so it has no tone mapping of ours, and Contrast has nothing to work on. Choose one to use it.") }
         ControlSlider(editor: editor, name: "Exposure", control: TT_EXPOSURE, help: "The brightness of everything. One stop is twice or half the light.")
         ControlSlider(editor: editor, name: "Contrast", control: editor.contrastControl, help: "The difference between dark and bright.")
@@ -310,7 +321,7 @@ private struct ColorPanel: View {
         let isReady = editor.opened != nil
         if editor.opened?.isMonochrome ?? false { note("This camera records no colors. The wheels tint the photo.") }
         Choice(values: [(false, "Color"), (true, "Black and white")], selected: editor.isGray) { editor.setGray($0) }
-            .disabled(!isReady).opacity(isReady ? 1 : 0.5)
+            .disabled(!isReady)
         if editor.isGray {
             note("How bright each color becomes in gray").padding(.top, 2)
             ControlSlider(editor: editor, name: "Red", control: TT_GRAY_RED, look: .red)

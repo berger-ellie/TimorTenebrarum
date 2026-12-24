@@ -41,7 +41,7 @@ struct ControlSlider: View {
                         hover: { editor.focus(control) })
                 .frame(height: 18)
         }
-        .disabled(!isReady).opacity(isReady ? 1 : 0.5)
+        .disabled(!isReady).opacity(isReady ? 1 : 0.45)
     }
 
     static func format(_ control: tt_control) -> NumberFormat {
@@ -188,6 +188,7 @@ struct TrackHolder: NSViewRepresentable {
         track.end = end
         track.hover = hover
         track.isEnabled = context.environment.isEnabled
+        if !track.isEnabled { track.cancel() }
         track.setAccessibilityLabel(name)
         track.setAccessibilityValueDescription(words)
         track.value = value
@@ -305,6 +306,9 @@ final class Track: NSView {
         move(to: at - grab)
     }
 
+    /// Another photo has come: the rest of the drag is not for that one.
+    func cancel() { isDragging = false }
+
     private func move(to x: Double) {
         let new = value((x - Self.radius) / length)
         guard new != value else { return }
@@ -372,7 +376,7 @@ struct WheelView: View {
             .font(.system(size: 11))
             ControlSlider(editor: editor, name: "Brightness", control: wheel.brightness, isSmall: true, spoken: "\(wheel.rawValue): brightness")
         }
-        .disabled(editor.opened == nil).opacity(editor.opened == nil ? 0.5 : 1)
+        .disabled(editor.opened == nil).opacity(editor.opened == nil ? 0.45 : 1)
     }
 
     private var description: String {
@@ -397,6 +401,7 @@ struct DiscHolder: NSViewRepresentable {
         disc.end = end
         disc.hover = hover
         disc.isEnabled = context.environment.isEnabled
+        if !disc.isEnabled { disc.cancel() }
         disc.setAccessibilityLabel("\(name): color")
         disc.show(hue, strength)
     }
@@ -501,6 +506,9 @@ final class Disc: NSView {
         last = at
         move(to: NSPoint(x: at.x - grab.width, y: at.y - grab.height))
     }
+
+    /// Another photo has come: the rest of the drag is not for that one.
+    func cancel() { isDragging = false }
 
     private func move(to at: NSPoint) {
         let dx = at.x - middle.x, dy = at.y - middle.y, new = Float((min(hypot(dx, dy) / radius, 1) * 100).rounded())

@@ -4,12 +4,13 @@ A photo editor for the Mac with darktable's engine and an interface of its own.
 
 So far it can do Culling: import a folder; look at the photos in a grid, one by
 one, two side by side, or several at once; mark them with stars, color labels,
-tags and Reject; filter them; and rename them. Adjust, Edit and Export come later. A separate
-test app shows one photo with one Exposure slider.
+tags and Reject; filter them; and rename them. And it can do the first part of Adjust:
+white balance, light, color, black and white, and scopes. The rest of Adjust, Edit and
+Export come later. A separate test app shows one photo with one Exposure slider.
 
 Photos stay where they are. Nothing in their folders is changed, with one
 exception: Rename changes the names of files, and only when it is asked to. Marks
-are kept in the app's own library. Sidecar files (`.xmp`) are neither read nor
+and adjustments are kept in the app's own library. Sidecar files (`.xmp`) are neither read nor
 written.
 
 | Folder | What it holds |
@@ -70,6 +71,94 @@ Patterns can be saved; they are in `name-patterns.json` in the data folder.
 
 `NamePattern.swift` makes names, `RenamePlan.swift` finds what stands in their way,
 and `Renamer.swift` is the only code that changes anything in a photo folder.
+
+## Adjust
+
+It opens the photo that is selected in Culling, and the row at the bottom goes
+through the same photos: all that are shown, or only the selected ones if there are
+several. Every change is stored at once.
+
+| Key | What it does |
+| --- | --- |
+| ← → | the photo before, the next one |
+| Z, or a click on the photo | 100 % and back; drag or scroll to move it |
+| O | the original and back |
+| Cmd+Z, Shift+Cmd+Z | undo and redo; one drag is one step |
+
+A slider can be dragged (with Shift in smaller steps), its number can be typed, and
+a double-click on its name sets it back. Undo works across Culling and Adjust and
+goes to where the change can be seen. It lasts until the app is closed; the
+adjustments stay.
+
+### What the controls do in darktable
+
+`bridge/src/adjust.c` turns the app's numbers into darktable's settings, and is the
+only place that knows both. 0 is always what darktable does by itself.
+
+**Light**
+
+| Control | darktable's module |
+| --- | --- |
+| Tone mapping | Smooth: sigmoid; Filmic: filmic rgb; AgX: agx. Exactly one is on |
+| Exposure | exposure, added to what darktable gives a raw photo |
+| Contrast | the contrast setting of the chosen tone mapping. At 100 it is 1.87 times (sigmoid), 1.72 times (filmic rgb) or 1.79 times (agx) its default, which makes the slope at middle gray 1.7 times as steep in all three. At -100 it is that much smaller, but filmic rgb has a least contrast, which is reached there |
+| Highlights, Shadows, Whites, Blacks | tone equalizer, all four together |
+
+Each of the four is a curve in stops from middle gray, which itself never moves:
+
+| Slider | begins at | all of it from | change at 100 |
+| --- | --- | --- | --- |
+| Highlights | 0 | +3.2 | 1.3 stops |
+| Shadows | 0 | -3.2, and up to 40 % less from there to -6.2 | 1.4 stops |
+| Whites | +0.7 | +3.2 | 0.9 stops |
+| Blacks | -1.5 | -4.8 | 1.0 stop |
+
+In between, the effect grows with a smooth step. Whites and Blacks come first, and
+Highlights and Shadows work on their result. Each curve rises everywhere, so every
+combination does: what is brighter stays brighter. The tone equalizer gets the
+result at its nine points and follows edges, so there are no halos.
+
+**White balance**
+
+darktable's modern way has two steps: `white balance` stays at the camera's daylight
+values, which the demosaicing and the highlights need, and `color calibration` adapts the colors to
+the light. The app only changes the second one. Temperature and Tint are a point near the
+curve of glowing bodies (CIE 1960, tint in units of 1/3000), as in other photo
+programs. As shot is what the camera has measured, in these numbers.
+
+| Light source | Temperature | Tint |
+| --- | --- | --- |
+| Daylight | 5500 | +10 |
+| Cloudy | 6500 | +10 |
+| Shade | 7500 | +10 |
+| Tungsten | 2850 | 0 |
+| Fluorescent | 3800 | +21 |
+| Flash | 5500 | 0 |
+
+Auto takes the average of the photo in which bright colors count more ("shades of
+gray"). darktable's own automatic method answered daylight for every photo tried.
+
+**Color**
+
+The wheels, Vibrance, Saturation, and "Where shadows and highlights begin" are `color
+balance rgb`. A wheel at 100 goes as far as darktable's own sliders show.
+
+**Black and white**
+
+Red, Green and Blue are the gray mix in `color calibration`, the same module that White
+balance uses. Both are put together from the app's numbers each time, so neither
+overwrites the other. 0 is as bright as the eye sees a color. At 100 red and green count 8 times
+as much and blue 32 times, at -100 as many times less, and the three always add
+up to the same, so gray things keep their brightness. Black and white
+has a tone mapping and a contrast of its own.
+
+### Scopes
+
+Histogram, waveform, parade and vectorscope are calculated by darktable's own source
+files (`src/libs/scopes/`), which the bridge compiles without changes. When nothing moves, they
+show darktable's own preview picture, as in darktable; during a drag they show the
+picture on screen. In HDR the scales use the PQ curve up to 16 times white,
+and white is marked.
 
 ## Building
 
@@ -169,6 +258,22 @@ TIMOR_DATA_DIR=$WORK/test-data "$BUILD_DIR/Timor.app/Contents/MacOS/Timor" \
   --self-test report-folder --import photo-folder --scroll --keys 48 --check
 ```
 
+Adjust, without a window: the curves of the sliders, white balance, black and
+white, opening, storing, undoing, and scopes. `export` writes a picture and an
+`.xmp` file with random settings, and `darktable-cli` has to make the same
+picture from the file, bit for bit. The start of the program tells all its suites.
+
+```sh
+$BUILD_DIR/adjust_test $ENGINE_PREFIX $BUILD_DIR/test-data output-folder \
+  curves contrast white gray photo photo.nef
+```
+
+Adjust, in the app: `--adjust` moves every slider and wheel with the mouse, `--adjust-speed`
+measures the time from the mouse to the screen, `--adjust-many 50` edits
+50 photos in a row, `--adjust-looks NAMES` writes pictures of every slider, and
+`--adjusted edits.txt` checks after a restart, or after `--kill`, that every number is
+still there.
+
 Editing, without a window: speed, memory, errors, exports. The program's own text lists
 its commands.
 
@@ -188,8 +293,9 @@ events that only the app gets, writes a report, and closes.
 ## How the grid stays fast
 
 - Thumbnails are the previews that cameras put into their files. The engine
-  only draws one if there is none. They can look different from the photo once
-  it is opened for editing, which starts from the raw data.
+  only draws one if there is none, or if the photo has adjustments. The camera's
+  can look different from the photo once it is opened, which starts from the raw
+  data, so a thumbnail can change more at the first adjustment than the slider does.
 - A mark counts at once in memory and is written to the library behind that.
 - Only the rows on screen exist as views. Pictures load in the background, the
   ones on screen first, and a fast scroll drops what it has passed.
@@ -234,6 +340,12 @@ events that only the app gets, writes a report, and closes.
 - Editing takes 1 to 2 GB of memory, opening a 46 megapixel photo up to 3 GB
   for a moment. An export with haze removal or noise reduction takes 5 to 7 GB
   for a few seconds, nearly all of it darktable's own need for those steps.
+- Filmic can't become as flat as the other two: at -100 its contrast is 0.79 of
+  the default, with Smooth 0.54 and with AgX 0.57.
+- In black and white, Red, Green and Blue mix the three channels of the photo. Most
+  real greens also have a lot of red, so Green darkens grass less than one may expect.
+- A picture that is no raw file starts without a tone mapping ("As in the file"),
+  and Contrast needs one.
 - HDR is for the view only. Exports use the colour profile in the photo's
   settings, normally sRGB.
 

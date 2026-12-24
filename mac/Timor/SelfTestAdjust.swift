@@ -154,6 +154,30 @@ extension SelfTest {
         _ = await ready()
         await pictureIfAsked("adjust-everything")
 
+        // undo while the mouse is down, and another photo while the mouse is down
+        if let track = track("Exposure") {
+            track.scrollToVisible(track.bounds); await settle()
+            let old = editor.adjust, y = track.place(of: 0).y
+            func at(_ value: Float) -> NSPoint { NSPoint(x: track.place(of: value).x, y: y) }
+            mouse(.leftMouseDown, at(track.value)); await settle()
+            mouse(.leftMouseDragged, at(-1)); await settle()
+            press("z", .command); await settle()
+            let undone = editor.adjust == old
+            mouse(.leftMouseDragged, at(-2)); await settle(); mouse(.leftMouseUp, at(-2)); await settle()
+            let moved = editor.adjust != old
+            press("z", .command); await settle()
+            check("undo during a drag, and the rest of the drag is a step of its own", undone && moved && editor.adjust == old)
+            mouse(.leftMouseDown, at(track.value)); await settle()
+            arrow(NSRightArrowFunctionKey); await settle()
+            for k in 0..<40 { mouse(.leftMouseDragged, at(-1 - Float(k % 5) / 5)); await pause(0.03) }
+            _ = await ready(); await settle()
+            for k in 0..<5 { mouse(.leftMouseDragged, at(-1 - Float(k % 5) / 5)); await pause(0.03) }
+            mouse(.leftMouseUp, at(-1)); await settle()
+            let untouched = editor.adjust == editor.opened?.start
+            arrow(NSLeftArrowFunctionKey); _ = await wait(20) { editor.opened?.id == photo.id }; _ = await ready()
+            check("the next photo is not changed by a drag that began on this one", untouched && editor.adjust == old)
+        }
+
         // finer with Shift, typing, a double-click on the name
         if let track = track("Vibrance") {
             track.scrollToVisible(track.bounds); await settle()
@@ -379,6 +403,62 @@ extension SelfTest {
         return (0..<256).reduce(0.0) { $0 + Double(p[4 * $1 + 1]) } / 256
     }
 
+    /// Files that are no raw, too small, cut off or gone. The one that begins with
+    /// "d-gone" is deleted, so this is only for a folder made for it.
+    func odd() async {
+        func open(_ name: String) async -> Bool {
+            guard let photo = library.photos.first(where: { $0.name.hasPrefix(name) }) else { check("a photo \(name)", false); return false }
+            library.select(photo.id); await settle()
+            return await wait(25) { editor.opened?.id == photo.id && editor.view?.isSharp ?? false || editor.problem != nil } && editor.problem == nil
+        }
+        await go(.culling)
+        await go(.adjust)
+        editor.scopes.restore([.histogram, .waveform])
+        await openEverything()
+        for name in ["b-photo", "f-small"] {
+            let isOpen = await open(name)
+            if let start = editor.opened?.start { editor.change { $0 = start }; await settle(); _ = await ready() }
+            check("\(name) opens as in the file", isOpen && editor.adjust[TT_TONE] == Float(TT_AS_IN_FILE.rawValue) && editor.opened?.isRaw == false)
+            await pictureIfAsked("file-\(name)")
+            let light = await brightness()
+            if let track = track("Exposure") { await drag(track, to: 1) }
+            _ = await ready(); let more = await brightness()
+            check("  Exposure works: \(text(light, 4)), \(text(more, 4))", more > light * 1.3)
+            editor.set(TT_TONE, to: Float(TT_SMOOTH.rawValue)); await settle(); _ = await ready()
+            if let track = track("Contrast") { await drag(track, to: 50) }
+            check("  with a tone mapping, Contrast works too", editor.adjust[TT_CONTRAST] == 50 && (editor.adjust[TT_TONE] == 1))
+            if let track = track("Temperature") { await drag(track, to: 4500) }
+            _ = await ready()
+            await pictureIfAsked("file-\(name)-changed")
+            editor.setGray(true); await settle(); _ = await ready()
+            check("  black and white", await isGray())
+            editor.setGray(false); await settle()
+            editor.toggleZoom(); await settle()
+            let isSharp = await ready(8)
+            check("  100 %", isSharp)
+            await pictureIfAsked("file-\(name)-100")
+            editor.fit()
+        }
+        let cut = await open("c-cut")
+        say("  a raw file whose end is missing: " + (cut ? "opens" : editor.problem ?? "nothing happens"))
+        await pictureIfAsked("file-cut")
+        if let gone = library.photos.first(where: { $0.name.hasPrefix("d-gone") }), gone.path.contains("/test-tmp/") {
+            try? FileManager.default.removeItem(atPath: gone.path)
+            let isOpen = await open("d-gone")
+            check("a file that is gone says so: \(editor.problem ?? "no")", !isOpen && editor.problem != nil)
+            await pictureIfAsked("file-gone")
+        }
+        let good = await open("e-last")
+        check("and the next one opens as always", good && editor.problem == nil)
+        // the smallest window
+        let old = window.frame
+        window.setContentSize(window.contentMinSize); await pause(0.5); _ = await ready()
+        say("  smallest window: \(Int(window.frame.width)) x \(Int(window.frame.height))")
+        await pictureIfAsked("adjust-small")
+        window.setFrame(old, display: true); await pause(0.3)
+        await go(.culling)
+    }
+
     // MARK: speed
 
     /// From the mouse event to the time the screen shows it.
@@ -456,7 +536,8 @@ extension SelfTest {
         // black and white, and at 100 %
         editor.setGray(true); _ = await ready(8)
         if let track = track("Green") {
-            track.scrollToVisible(track.bounds); await pause(0.35)
+            track.scrollToVisible(track.bounds); await pause(0.1)
+            editor.focus(TT_GRAY_GREEN); await pause(0.25) // as the mouse would
             let y = track.place(of: 0).y
             let (times, _, _) = await latency { await drag((0...60).map { NSPoint(x: track.place(of: 60 * sin(Float($0) / 10)).x, y: y) }) }
             say("  black and white, Green: \(spread(times))")
@@ -465,7 +546,8 @@ extension SelfTest {
         editor.setGray(false); _ = await ready(8)
         editor.toggleZoom(); _ = await ready(8)
         if let track = track("Exposure") {
-            track.scrollToVisible(track.bounds); await pause(0.35)
+            track.scrollToVisible(track.bounds); await pause(0.1)
+            editor.focus(TT_EXPOSURE); await pause(0.25) // as the mouse would
             let y = track.place(of: 0).y
             let (times, scopes, _) = await latency { await drag((0...60).map { NSPoint(x: track.place(of: 1.2 + sin(Float($0) / 10)).x, y: y) }) }
             say("  Exposure at 100 %: \(spread(times)); scopes \(spread(scopes))")
@@ -479,6 +561,10 @@ extension SelfTest {
 
     /// Every slider at its ends, side by side, for photos whose names begin like this.
     func looks(_ names: String) async {
+        let edges = (options["--edges"] ?? "").split(separator: ",").map { place in
+            let p = place.split(separator: "/").compactMap { Double($0) }
+            return CGPoint(x: p[0], y: p[1])
+        }
         await go(.adjust)
         editor.scopes.restore([.histogram, .waveform])
         for name in names.split(separator: ",") {
@@ -492,7 +578,9 @@ extension SelfTest {
                 return await cropped()
             }
             var sheets: [(String, [(String, CGImage?)])] = []
-            var row: [(String, CGImage?)] = [("Smooth", await shot { _ in })]
+            var row: [(String, CGImage?)] = []
+            if edges.isEmpty {
+            row = [("Smooth", await shot { _ in })]
             for (name, tone) in [("Filmic", TT_FILMIC), ("AgX", TT_AGX)] { row.append((name, await shot { $0[TT_TONE] = Float(tone.rawValue) })) }
             sheets.append(("tone", row))
             for (name, control, _) in Self.sliders.prefix(8) where control != TT_TEMPERATURE {
@@ -521,12 +609,29 @@ extension SelfTest {
                 for value in [-100, 100] as [Float] { row.append(("\(name) \(value)", await shot { $0[TT_BLACK_AND_WHITE] = 1; $0[TT_GRAY_TONE] = $0[TT_TONE]; $0[control] = value })) }
             }
             sheets.append(("gray", row))
+            }
             row = []
             for (name, h, s, w, b) in [("nothing", 0, 0, 0, 0), ("H−100 S+100", -100, 100, 0, 0), ("H−100 S+100 W+100 B−100", -100, 100, 100, -100),
                                        ("H+100 S−100", 100, -100, 0, 0), ("all −100", -100, -100, -100, -100), ("all +100", 100, 100, 100, 100)] as [(String, Float, Float, Float, Float)] {
                 row.append((name, await shot { $0[TT_HIGHLIGHTS] = h; $0[TT_SHADOWS] = s; $0[TT_WHITES] = w; $0[TT_BLACKS] = b }))
             }
             sheets.append(("extremes", row))
+            // halos would be at strong edges, at 100 %
+            for (k, place) in edges.enumerated() {
+                editor.change { $0 = start }
+                editor.view?.look(at: place)
+                row = []
+                for (name, h, s, w, b) in [("nothing", 0, 0, 0, 0), ("H−100 S+100", -100, 100, 0, 0), ("H+100 S−100", 100, -100, 0, 0),
+                                           ("H−100 S+100 W−100 B+100", -100, 100, -100, 100)] as [(String, Float, Float, Float, Float)] {
+                    editor.change { $0 = start; $0[TT_HIGHLIGHTS] = h; $0[TT_SHADOWS] = s; $0[TT_WHITES] = w; $0[TT_BLACKS] = b }
+                    await settle(); _ = await ready(10)
+                    let all = await drawnPhoto()
+                    row.append((name, all?.cropping(to: CGRect(x: all!.width / 2 - 640, y: all!.height / 2 - 400, width: 1280, height: 800))))
+                }
+                sheet("\(name)-edges-\(k)", row)
+                editor.fit()
+            }
+            if !edges.isEmpty { continue }
             editor.change { $0 = start }
             for (file, row) in sheets { sheet("\(name)-\(file)", row) }
             say("looked at \(photo.name)")
@@ -542,7 +647,7 @@ extension SelfTest {
 
     private func sheet(_ name: String, _ pictures: [(String, CGImage?)]) {
         guard let first = pictures.first?.1 else { return }
-        let columns = pictures.count > 5 ? 3 : min(pictures.count, 3), rows = (pictures.count + columns - 1) / columns
+        let columns = pictures.count > 4 ? 3 : pictures.count == 4 ? 2 : pictures.count, rows = (pictures.count + columns - 1) / columns
         let w = 640, h = w * first.height / first.width, line = 22
         guard let context = CGContext(data: nil, width: columns * (w + 6), height: rows * (h + line), bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return }

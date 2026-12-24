@@ -28,7 +28,7 @@ final class Editor: ObservableObject {
     /// The photo to show, and once the engine has it open, its details.
     @Published private(set) var photo: Photo?
     @Published private(set) var opened: OpenPhoto?
-    @Published private(set) var adjust = Adjust()
+    @Published private(set) var adjust = Editor.nothing
     @Published private(set) var problem: String?
     /// Something to tell about the last action, until the next one.
     @Published private(set) var notice: String?
@@ -123,6 +123,15 @@ final class Editor: ObservableObject {
         engine.open(new.id)
     }
 
+    /// For the panels while there is no photo.
+    private static let nothing: Adjust = {
+        var new = Adjust()
+        for control in [TT_LIGHT, TT_WHITE_BALANCE, TT_COLOR] { new[control] = 1 }
+        new[TT_TONE] = Float(TT_SMOOTH.rawValue)
+        new[TT_TEMPERATURE] = 5000
+        return new
+    }()
+
     /// What to show until the engine has the photo.
     var standIn: (Photo) -> CGImage? = { _ in nil }
 
@@ -133,6 +142,7 @@ final class Editor: ObservableObject {
         closing = nil
         photo = nil
         opened = nil
+        adjust = Self.nothing
         problem = nil
         pending = nil
         view?.clear()
@@ -153,6 +163,7 @@ final class Editor: ObservableObject {
             onOpened()
         } else if let error, opened == nil, photo != nil {
             problem = "This photo can’t be opened: \(error)."
+            adjust = Self.nothing // not the last photo's numbers
             pending = nil
             scopes.clear()
         }
@@ -209,6 +220,7 @@ final class Editor: ObservableObject {
 
     func set(_ values: [(tt_control, Float)]) {
         guard opened != nil else { return }
+        if before == nil, let first = values.first?.0 { begin(first) } // undo in the middle of a drag has ended it
         var new = adjust
         for (control, value) in values {
             let range = Adjust.range(control)
