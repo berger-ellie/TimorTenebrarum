@@ -14,6 +14,7 @@
 #include "curves.h"
 #include "deliver.h"
 #include "film.h"
+#include "haze.h"
 #include "live_scopes.h"
 #include "lens.h"
 #include "library.h"
@@ -244,13 +245,15 @@ typedef struct _pasting_t
 /* a small picture of the photo as it is somewhere on its way, 4 floats a pixel */
 typedef struct picture_t { float *pixels; int width, height; } picture_t;
 
-/* what a haze removal goes by, see _find_haze() */
+/* what a haze removal goes by, see _search_haze() */
 typedef struct haze_t
 {
-  float whole[4];    // the color of the haze and how far one can see; NAN if not known
-  uint64_t of;       // of the whole photo with these settings, or 0 if it is about right
-  gboolean exact;    // and that at full size
-  float exposure;    // when it was found
+  float whole[4];  // the color of the haze and how far one can see; NAN if not known
+  uint64_t of;     // of the whole photo with these settings, or 0 if it is about right
+  gboolean exact;  // and that at full size
+  gboolean seen;   // the last picture has told it,
+  gboolean local;  // but only shows a part of the photo
+  float exposure;  // when it was found
 } haze_t;
 
 /* a part of the photo in its own pixels, and how large it is rendered, see _steady_roi_in() */
@@ -337,6 +340,8 @@ struct tt_engine
   picture_t plain; // the photo before white balance, or nothing
   float plain_dehaze; // how much haze was removed from it
   haze_t haze[TT_AREAS + 1]; // of the photo, and by the id of those of the areas
+  // that is being looked for
+  struct { haze_search_t *search; const dt_iop_module_t *module; int area; uint64_t of; gboolean exact; double ms; } hazy;
   uint64_t applied;
   float shown_headroom;
   gboolean showing_reduced; // the last picture was a reduced one
@@ -492,6 +497,8 @@ static void _interrupt(tt_engine *e)
   dt_dev_pixelpipe_set_shutdown(e->dev->full.pipe, DT_DEV_PIXELPIPE_STOP_DATA);
 }
 
+static void _end_search(tt_engine *e);
+
 static void _close_photo(tt_engine *e)
 {
   if(!e->dev) return;
@@ -500,6 +507,7 @@ static void _close_photo(tt_engine *e)
   dt_develop_t *dev = e->dev;
   adjust_t *adjust = e->adjust;
   const dt_imgid_t id = e->imgid;
+  _end_search(e);
   e->dev = NULL;
   e->adjust = NULL;
   e->imgid = NO_IMGID;
@@ -932,12 +940,12 @@ static picture_t _picture_before(tt_engine *e, const int order, const gboolean l
 }
 
 /* Haze removal looks for the haziest part of the photo, and from that decides about all of
- * it. In an export that is the whole photo at full size, but the view may only have a small
- * part of it, which is why darktable's looks different at 100 %. Here the module gets what
- * was found in the whole photo (our patch 0004). That takes a moment, so it is done when
- * nothing else is going on, and at full size, which takes as much memory as an export, only
- * if the view is at 100 %. Until then it goes by what is about the same: what it finds in
- * the view if that has the whole photo, or what it was before the last change. */
+ * it. In an export that is the whole photo at full size, but the view has a smaller picture of
+ * it, where small bright points are gone, or only a part, which is why darktable's looks
+ * different there. Here the module gets what was found in the whole photo (our patch 0004).
+ * To find that takes up to a few seconds, so it is done in pieces when nothing else is going
+ * on. Until then it goes by what is about the same: what it was before the last change, or
+ * what it finds in the view if that has the whole photo. In a drag it stays as it is. */
 #define HAZE_SIZE 2000
 
 /* the photo's own haze removal, or that of the area with this id */
@@ -947,11 +955,12 @@ static dt_iop_module_t *_haze_module(const tt_engine *e, const int area)
   return area ? areas_haze_of(adjust_areas(e->adjust), area) : bridge_module(e->dev, "hazeremoval");
 }
 
-static float _exposure(const tt_engine *e)
+/* that this module gets the photo with */
+static float _exposure(const tt_engine *e, const dt_iop_module_t *before)
 {
   dt_iop_module_t *m = bridge_module(e->dev, "exposure");
   dt_introspection_type_t type;
-  const float *stops = m && m->enabled ? bridge_parameter(m, NULL, "exposure", &type) : NULL;
+  const float *stops = m && m->enabled && m->iop_order < before->iop_order ? bridge_parameter(m, NULL, "exposure", &type) : NULL;
   return stops ? *stops : 0.0f;
 }
 
@@ -966,6 +975,7 @@ static uint64_t _before_haze(const tt_engine *e, const dt_iop_module_t *haze)
     if(adjust_is_level(e->adjust) && dt_iop_module_is(m, "ashift")) continue;
     hash = dt_hash(hash, m->op, strlen(m->op));
     hash = dt_hash(hash, m->params, m->params_size);
+    if(dt_iop_module_is(m, "hazeremoval") && m->data) hash = dt_hash(hash, m->data, sizeof(e->haze[0].whole));
     dt_develop_blend_params_t blend = *m->blend_params;
     blend.blur_radius = 0.0f; // see adjust_refine()
     hash = dt_hash(hash, &blend, sizeof(blend));
@@ -977,41 +987,35 @@ static uint64_t _before_haze(const tt_engine *e, const dt_iop_module_t *haze)
 }
 
 /* before a picture for the view */
-static void _prepare_haze(tt_engine *e, const tt_view *view)
+static void _prepare_haze(tt_engine *e, const tt_view *view, const gboolean dragged)
 {
   for(int k = 0; k <= TT_AREAS; k++)
   {
     haze_t *h = &e->haze[k];
     dt_iop_module_t *m = _haze_module(e, k);
+    h->seen = FALSE;
     if(!m) continue;
     m->data = h->whole;
     if(!m->enabled || h->of == _before_haze(e, m)) continue;
-    // what is around the crop is not a part of the photo, and while the photo is being
-    // straightened it has to stay the same picture
-    if((e->uncropped || e->steady) && !isnan(h->whole[3])) continue;
-    const float exposure = _exposure(e);
-    h->of = 0;
-    if(view->zoom <= 0.0f)
+    const float exposure = _exposure(e, m);
+    if(h->local && !dragged)
+    {
       h->whole[3] = NAN;
-    else if(isnan(h->whole[3]))
+      h->local = FALSE;
+    }
+    if(!isnan(h->whole[3]))
+      for(int c = 0; c < 3; c++) h->whole[c] *= exp2f(exposure - h->exposure);
+    else if(view->zoom > 0.0f && !dragged)
       _picture_before(e, m->iop_order + 1, TRUE, SMALL_SIZE, m);
     else
-      for(int c = 0; c < 3; c++) h->whole[c] *= exp2f(exposure - h->exposure);
+    {
+      h->seen = TRUE;
+      h->local = view->zoom > 0.0f;
+    }
+    h->of = 0;
+    h->exact = FALSE;
     h->exposure = exposure;
   }
-}
-
-/* Whose haze has to be looked for, or -1; called with the lock held, as the next one. */
-static int _haze_waits(const tt_engine *e)
-{
-  for(int k = 0; k <= TT_AREAS && !e->dragging && !e->whole; k++)
-  {
-    const dt_iop_module_t *m = _haze_module(e, k);
-    if(m && (m->enabled || (!k && !strcmp(e->focus, m->op)))
-       // the exact way takes up to a second: not while the mouse is only over the slider
-       && ((e->view.zoom >= 1.0f && !e->haze[k].exact && m->enabled) || e->haze[k].of != _before_haze(e, m))) return k;
-  }
-  return -1;
 }
 
 /* The whole photo at a good size tells it, too, and has just been rendered. */
@@ -1023,52 +1027,89 @@ static void _keep_haze(tt_engine *e, const tt_frame *frame)
   {
     const dt_iop_module_t *m = _haze_module(e, k);
     haze_t *h = &e->haze[k];
-    if(h->of || !m || !m->enabled || isnan(h->whole[3])) continue;
-    h->of = _before_haze(e, m);
-    h->exact = FALSE;
+    if(h->seen && m && !isnan(h->whole[3])) h->of = _before_haze(e, m);
   }
 }
 
-/* returns FALSE if it was interrupted */
-static gboolean _find_one_haze(tt_engine *e, const int area)
+/* Whose haze has to be looked for, or -1, and whether at full size. Called with the lock held. */
+static int _haze_waits(const tt_engine *e, gboolean *exact)
 {
-  haze_t *h = &e->haze[area];
+  // the whole photo is there to be cropped: what is kept of it is only known afterwards
+  if(e->dragging || e->whole) return -1;
+  for(int k = 0; k <= TT_AREAS; k++)
+  {
+    const dt_iop_module_t *m = _haze_module(e, k);
+    if(!m) continue;
+    const gboolean next = !k && !e->has_original && !strcmp(e->focus, m->op);
+    // someone is adjusting the photo, and could want it: then it is there for the first drag
+    const gboolean ahead = !k && !e->has_original && (e->focus[0] || e->scopes_kinds);
+    if(!m->enabled && !next && !ahead) continue;
+    const gboolean known = e->haze[k].of == _before_haze(e, m);
+    if(known && (e->haze[k].exact || (!m->enabled && !next))) continue;
+    *exact = m->enabled || (known && next);
+    return k;
+  }
+  return -1;
+}
+
+static void _end_search(tt_engine *e)
+{
+  haze_end(e->hazy.search);
+  memset(&e->hazy, 0, sizeof(e->hazy));
+}
+
+/* The next piece of it; what is new in between comes first. Called with the lock held. */
+static void _search_haze(tt_engine *e)
+{
+  gboolean exact = FALSE;
+  const int area = _haze_waits(e, &exact);
   dt_iop_module_t *m = _haze_module(e, area);
+  haze_t *h = &e->haze[area];
   const uint64_t of = _before_haze(e, m);
-  const float exposure = _exposure(e);
-  const dt_image_t *image = &e->dev->image_storage;
-  const gboolean exact = e->view.zoom >= 1.0f && m->enabled;
-  const int size = MAX(image->width, image->height);
-  float old[4];
-  memcpy(old, h->whole, sizeof(old));
-  h->whole[3] = NAN;
-  m->data = h->whole;
+  if(e->hazy.module != m || e->hazy.area != area || e->hazy.of != of || e->hazy.exact != exact) _end_search(e);
+  // what was asked to give up for this has done so
+  e->dev->gui_leaving = FALSE;
   e->rendering = e->extra = TRUE;
   pthread_mutex_unlock(&e->lock);
   const double start = _now_ms();
-  _picture_before(e, m->iop_order + 1, TRUE, exact ? size : MIN(size, HAZE_SIZE), m);
-  if(e->tells_times) fprintf(stderr, "%.0f haze: %.1f ms\n", _now_ms(), _now_ms() - start);
+  gboolean fine = TRUE;
+  if(e->hazy.search)
+    fine = haze_step(e->hazy.search);
+  else
+  {
+    const dt_iop_module_t *level = adjust_is_level(e->adjust) ? bridge_module(e->dev, "ashift") : NULL;
+    e->hazy.search = haze_begin(e->dev, m, exact ? 0 : HAZE_SIZE, level);
+    e->hazy.module = m;
+    e->hazy.area = area;
+    e->hazy.of = of;
+    e->hazy.exact = exact;
+    fine = e->hazy.search != NULL;
+  }
+  float found[4];
+  const gboolean done = fine && haze_is_done(e->hazy.search), any = done && haze_found(e->hazy.search, found);
+  const double ms = _now_ms() - start;
+  e->hazy.ms += ms;
+  if(e->tells_times)
+    fprintf(stderr, "%.0f haze: %.1f ms, %s, %.0f %% done%s after %.0f ms\n", _now_ms(), ms, exact ? "exact" : "small",
+            e->hazy.search ? 100.0 * haze_part_done(e->hazy.search) : 0.0, fine ? "" : ", interrupted", e->hazy.ms);
   pthread_mutex_lock(&e->lock);
   e->rendering = e->extra = FALSE;
-  const gboolean found = !isnan(h->whole[3]);
-  if(!found) memcpy(h->whole, old, sizeof(old));
-  if(!found && e->dev->gui_leaving) return FALSE; // later
+  if(fine ? !done : e->dev->gui_leaving) return; // to be continued
+  // if it failed, trying the same again would not help
+  const gboolean changed = any && memcmp(h->whole, found, sizeof(found));
+  if(any) memcpy(h->whole, found, sizeof(found));
+  if(any) h->local = FALSE;
   h->of = of;
-  h->exact = exact;
-  h->exposure = exposure;
-  if(!m->enabled || !memcmp(old, h->whole, sizeof(old))) return TRUE;
-  // the pictures in the cache do not know about it
+  h->exact = exact || !any;
+  h->exposure = _exposure(e, m);
+  _end_search(e);
+  if(!m->enabled || !changed) return;
+  // The pictures in the cache do not know about it. The next one is like that after a drag.
   dt_dev_pixelpipe_cache_invalidate_later(e->dev->full.pipe, m->iop_order, "timor: ");
   dt_dev_pixelpipe_cache_invalidate_later(e->dev->preview_pipe, m->iop_order, "timor: ");
-  e->outdated = TRUE;
-  return TRUE;
-}
-
-/* all of them, before the next picture is made */
-static void _find_haze(tt_engine *e)
-{
-  int next = _haze_waits(e);
-  while(next >= 0 && _find_one_haze(e, next)) next = _haze_waits(e);
+  memset(e->ready, 0, sizeof(e->ready));
+  e->kept[0] = '\0';
+  e->showing_reduced = e->scopes_due = TRUE;
 }
 
 /* the colors around a place that goes from 0 to 1, added up */
@@ -1509,7 +1550,7 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
   pthread_mutex_unlock(&e->lock);
 
   const double start = _now_ms(), began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
-  _prepare_haze(e, &view);
+  _prepare_haze(e, &view, dragged || prepare);
   tt_frame *frame = _render(e, &view, whole, focus, part);
   const double end = _now_ms(), ms = end - start;
   if(start - e->busy_until > WAKE_MS) e->busy_since = start;
@@ -1967,8 +2008,6 @@ static void *_run(void *data)
       e->masks_due &= ~(1u << area);
       _tell_mask(e, area, TRUE);
     }
-    else if(_haze_waits(e) >= 0)
-      _find_haze(e);
     else if(_curve_waits(e))
     {
       const tt_curve curve = __builtin_ctz(e->curves_due);
@@ -1994,6 +2033,8 @@ static void *_run(void *data)
       _work(e);
     else if(reason != _NOTHING)
       _render_next(e, reason, part);
+    else if(e->dev && _haze_waits(e, &(gboolean){ FALSE }) >= 0)
+      _search_haze(e);
     else if(_scopes_wait(e) && !_scopes_are_fast(e))
     {
       const double left = REST_MS - (_now_ms() - e->busy_until);

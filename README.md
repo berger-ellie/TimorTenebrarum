@@ -247,8 +247,11 @@ The bands follow edges, so there are no halos. Below 0 they are weaker than abov
 skin without making it look like wax.
 
 Haze removal needs the haziest color of the photo and how far one can see in it, and darktable
-measures both in the part of the photo that is rendered. The bridge has them measured in the
-whole photo once, at full size, and the fourth patch lets the module use them. So 100 % looks like the export.
+measures both in the picture that is rendered, which on screen is a smaller one or only a part. The bridge looks
+for them itself in all that is kept of the photo, at full size, and the fourth patch lets the module use them. So 100 %
+looks like the export. The search goes through the photo in pieces of less than a tenth of a second while nothing else is
+going on (`haze.c`), and finds what darktable does within a thousandth. A first, coarse one runs as soon as a photo
+is open in Adjust, so the first drag of Dehaze has something to go by. During a drag nothing is searched.
 
 **Detail and finish**
 
@@ -664,6 +667,8 @@ events that only the app gets, writes a report, and closes.
 - The size that a drag needs is prepared first when the pointer rests on a control, before
   the sharp picture and the histogram. The bridge remembers what a step of each control took.
 - Thumbnails in the background wait until nothing was changed for a while.
+- Straightening and perspective need another part of the photo for each angle, and darktable would read the raw file
+  again for each. A drag keeps one picture that is a little larger instead, and turns that.
 - Masks are not blurred in a drag's picture if it is so small that this can't be seen. What is saved
   and exported always has it.
 - During a drag, a picture goes to the screen without waiting for its next refresh.
@@ -724,7 +729,8 @@ events that only the app gets, writes a report, and closes.
   smaller export. Exports of the same size are the same.
 - A crop can be at most 30 times as long as it is wide. In small pictures of longer strips, darktable never came to an end.
 - Lenses with an extender in their name can't be chosen, because the database can't find them by it.
-- The first Dehaze at 100 % is exact about a second after the drag, once for each photo.
+- With Dehaze, a change to white balance, noise reduction, the lens or the crop is exact one to four seconds after the drag,
+  when the haze has been looked for again. The picture can then change very slightly.
 - With the whole photo in the window, strong Dehaze and Sharpness look a little different than in the export, because
   they then work on a smaller picture. This goes for Adjust and for areas. 100 % looks like the export.
 - Lum vs Sat only knows SDR: everything brighter than white is treated like white.

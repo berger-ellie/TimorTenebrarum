@@ -386,6 +386,21 @@ extension SelfTest {
     }
 
     /// The same few things for every photo of a small import, to compare cameras: the photos are copies of one.
+    /// A gradient from above and a circle in the middle, each with a few settings of its own.
+    private func useAreas() async {
+        guard let start = editor.opened?.start else { return }
+        var sky = Mask(kind: .linear), middle = Mask(kind: .radial)
+        sky.from = [0.5, 0.05]; sky.to = [0.5, 0.35]
+        middle.from = [0.5, 0.33]; middle.radii = [0.2, 0.15]
+        var darker = start, clearer = start
+        darker[TT_EXPOSURE] = -0.6; darker[TT_CONTRAST] = 15; darker[TT_SATURATION] = 10
+        clearer[TT_EXPOSURE] = 0.4; clearer[TT_CLARITY] = 25; clearer[TT_DEHAZE] = 15
+        editor.set(areas: { $0 = [Area(id: 1, name: "Sky", masks: [sky], adjust: darker), Area(id: 2, name: "Middle", feather: 50, masks: [middle], adjust: clearer)] })
+        editor.end()
+        _ = await ready()
+        check("the photo has two areas", editor.edits.areas.count == 2)
+    }
+
     func cameraSpeed() async {
         library.filter = Filter()
         await go(.culling)
@@ -408,9 +423,10 @@ extension SelfTest {
         }
         editor.view?.onShown = nil
         say("next photo: first picture from the engine \(spread(first)); sharp \(spread(sharp))")
-        for state in ["one", "all"] {
+        for state in ["one", "areas", "all"] {
+            if state == "areas" { await useAreas() }
             if state == "all" { await useEverything() }
-            say(state == "one" ? "\nonly the slider in use:" : "\neverything in use:")
+            say(["one": "\nonly the slider in use:", "areas": "\nwith two areas from Edit:"][state] ?? "\neverything in use, and the two areas:")
             fast(await measure("Exposure", TT_EXPOSURE, around: 0.5, by: 1))
             var zooms: [Double] = []
             for _ in 0..<4 {
