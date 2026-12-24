@@ -521,9 +521,14 @@ bool tt_set_names(tt_engine *engine, const tt_name *names, int32_t count);
  * the app calls tt_freeze() and tt_set_exported(), the other one tt_deliver(). */
 
 typedef enum tt_file_type { TT_JPEG, TT_TIFF, TT_PNG, TT_AVIF, TT_HEIF, TT_JPEG_XL, TT_FILE_TYPES } tt_file_type;
-/* Heights and widths are those of the finished picture; its shape stays as it is. */
+/* Heights and widths are those of the finished picture with its border; the photo's shape
+ * stays as it is. A percentage is of the photo, and an even border comes on top. */
 typedef enum tt_file_size { TT_FULL_SIZE, TT_LONG_EDGE, TT_SHORT_EDGE, TT_FIT_WITHIN, TT_PERCENT } tt_file_size;
-typedef enum tt_file_color { TT_SRGB, TT_DISPLAY_P3, TT_ADOBE_RGB, TT_PROPHOTO_RGB, TT_FILE_COLORS } tt_file_color;
+/* TT_HDR_COLOR is Rec. 2020 with the PQ curve, where highlights go up to 1,000 nits and white
+ * is at 203. Only AVIF, HEIF and JPEG XL can hold it, with 10 bits or more. */
+typedef enum tt_file_color { TT_SRGB, TT_DISPLAY_P3, TT_ADOBE_RGB, TT_PROPHOTO_RGB, TT_HDR_COLOR, TT_FILE_COLORS } tt_file_color;
+/* The same on all sides, or whatever it takes to give the picture a shape. */
+typedef enum tt_border { TT_NO_BORDER, TT_EVEN_BORDER, TT_SHAPED_BORDER } tt_border;
 /* Never darktable's list of what was done to the photo. */
 typedef enum tt_metadata { TT_METADATA_ALL, TT_METADATA_COPYRIGHT, TT_METADATA_NONE } tt_metadata;
 
@@ -535,11 +540,27 @@ typedef struct tt_recipe {
   int32_t width, height;   // the edges of TT_FIT_WITHIN; for one edge only width
   float percent;
   bool enlarge;            // photos that are smaller than that, too
+  tt_border border;
+  float border_width;      // in percent of the photo's short edge; the least there is on any side
+  float shape_width, shape_height; // of TT_SHAPED_BORDER, as 4 and 5
+  bool turn;               // both and TT_FIT_WITHIN's edges change places for photos that are wide
+                           // when the shape is tall, or the other way round
+  float border_color[3];   // sRGB, 0 to 1
   tt_file_color color;
   tt_metadata metadata;
   bool location;           // where the photo was taken, with TT_METADATA_ALL
   const char *copyright;   // in place of the photo's own; NULL or "" keeps that
 } tt_recipe;
+
+/* Where the photo is in the finished picture, in pixels. */
+typedef struct tt_layout {
+  int32_t width, height;   // of the whole
+  int32_t border;          // the least on any side
+  double scale;            // what the photo's edges are multiplied with
+} tt_layout;
+
+/* How large the picture of a photo with this size becomes. Any thread. */
+tt_layout tt_lay_out(const tt_recipe *recipe, int32_t width, int32_t height);
 
 typedef struct tt_delivered {
   const char *path;
