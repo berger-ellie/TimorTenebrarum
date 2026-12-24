@@ -822,7 +822,10 @@ static gboolean _put_film(dt_iop_module_t *m, void *params, const tt_adjust *all
   _put(m, params, "paper_hash", paper ? film_number(paper) : 0);
   _put(m, params, "print_development_min", paper ? film_minutes(paper) : 0.0f);
 
-  _put(m, params, "exposure_ev", v[TT_FILM_EXPOSURE]);
+  // darktable's push is also a stop less light on the film, which broke strong reds. Here it
+  // is only the longer development. A print makes up for more or less light, as a lab does
+  _put(m, params, "print_auto_exposure", paper != NULL);
+  _put(m, params, "exposure_ev", (paper ? v[TT_FILM_EXPOSURE] : 0.0f) + v[TT_FILM_PUSH]);
   _put(m, params, "push_pull_stops", v[TT_FILM_PUSH]);
   _put(m, params, "halation_amount", v[TT_FILM_GLOW] / 100.0f);
   _put(m, params, "grain_on", v[TT_FILM_GRAIN] != 0.0f);

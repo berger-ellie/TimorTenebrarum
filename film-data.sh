@@ -44,7 +44,7 @@ for f in pack["files"]:
     if len(data) != f["size"] or hashlib.sha256(data).hexdigest() != f["sha256"]:
         sys.exit(f"{f['path']} is not what its checksum says")
     files[f["path"]] = data
-for name in "LICENSE", "CHANGELOG.txt":
+for name in "LICENSE", "README.md":  # the readme names the author and says what was packed
     files[name] = (source / name).read_bytes()
 
 new = target.with_name(target.name + ".new")

@@ -106,10 +106,11 @@ private struct FilmPart: View {
                     ControlSlider(editor: editor, name: "Print contrast", control: TT_PRINT_CONTRAST, help: "The difference between dark and bright on the paper.")
                     ControlSlider(editor: editor, name: "Print warmth", control: TT_PRINT_WARMTH, help: "To the right the print gets more yellow, to the left more blue.")
                     ControlSlider(editor: editor, name: "Print tint", control: TT_PRINT_TINT, help: "To the right the print gets more magenta, to the left more green.")
+                    ControlSlider(editor: editor, name: "Light on the film", control: TT_FILM_EXPOSURE,
+                                  help: "As if the film had been exposed for longer or shorter. The print makes up for the brightness; the colors and the darkest and brightest parts change.")
                 }
-                ControlSlider(editor: editor, name: "Light on the film", control: TT_FILM_EXPOSURE, help: "As if the film had been exposed for longer or shorter.")
                 ControlSlider(editor: editor, name: "Development", control: TT_FILM_PUSH,
-                              help: "To the right the film is developed for longer, known as push: more contrast. To the left shorter, known as pull.")
+                              help: "To the right the film is developed for longer, known as push, for more contrast. To the left shorter, known as pull, for less.")
                 ControlSlider(editor: editor, name: "Glow around lights", control: TT_FILM_GLOW, help: "100 is as this film has it.")
                 ControlSlider(editor: editor, name: "Grain of the film", control: TT_FILM_GRAIN, help: "100 is as this film has it.")
             }

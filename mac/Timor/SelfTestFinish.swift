@@ -75,9 +75,57 @@ extension SelfTest {
         await pictureIfAsked("finish-100")
         editor.fit()
         editor.change { $0 = start }
+        if editor.films.isEmpty { say("no film data here, so no films to test") } else { await filming() }
+        editor.change { $0 = start }
         await openEverything()
         _ = await ready()
         await go(.culling)
+    }
+
+    /// A film takes the place of Tone mapping and Contrast, and gives it back.
+    private func filming() async {
+        editor.openPanels = [.light, .finish]
+        editor.openDetails = [.film]
+        editor.change { $0[TT_CONTRAST] = 30 }
+        await settle(); _ = await ready()
+        let before = await brightnessOfColors()
+        check("Contrast can be moved", track("Contrast")?.isEnabled == true)
+        guard let film = editor.films.first(where: { !$0.isSlide && !$0.isGray }), let slide = editor.films.first(where: \.isSlide) else { return check("films", false) }
+        editor.useFilm(film); await settle(); _ = await ready(8)
+        guard let paper = editor.papers.first(where: { $0.id != editor.usualPaper?.id }) else { return check("papers", false) }
+        let printed = await brightnessOfColors()
+        check("\(film.name) on \(editor.paper?.name ?? "nothing"): red \(text(printed.x / before.x, 2)), blue \(text(printed.z / before.z, 2)) times", printed != before)
+        check("Contrast is off, with its value", track("Contrast")?.isEnabled == false && editor.adjust[TT_CONTRAST] == 30)
+        await pictureIfAsked("film")
+        editor.usePaper(paper); await settle(); _ = await ready(8)
+        check("another paper looks different", await brightnessOfColors() != printed)
+        press("z", .command); await settle(); _ = await ready(8)
+        check("and one undo brings the first one back", editor.adjust.paper.isEmpty && editor.adjust.film == film.id)
+        if let track = track("Print brightness") {
+            await drag(track, to: 50); await settle(); _ = await ready(8)
+            let brighter = await brightnessOfColors()
+            check("Print brightness makes it brighter", brighter.y > printed.y)
+        } else { check("slider Print brightness is there", false) }
+        editor.useFilm(slide); await settle(); _ = await ready(8)
+        check("\(slide.name) has no paper", track("Print brightness") == nil && editor.paper == nil)
+        await pictureIfAsked("film-slide")
+        editor.change { $0[TT_HDR] = 1 }; await settle(); _ = await ready(8)
+        await pictureIfAsked("film-hdr")
+        editor.change { $0[TT_HDR] = 0 }
+        editor.useFilm(nil); await settle(); _ = await ready(8)
+        let after = await brightnessOfColors()
+        check("None: the photo is as it was before", after == before && track("Contrast")?.isEnabled == true && editor.adjust[TT_CONTRAST] == 30)
+        // what a drag feels like with one
+        editor.useFilm(film); await settle(); _ = await ready(8)
+        for (name, control) in [("Exposure", TT_EXPOSURE), ("Print brightness", TT_PRINT_BRIGHTNESS), ("Light on the film", TT_FILM_EXPOSURE)] {
+            guard let track = track(name) else { check("slider \(name) is there", false); continue }
+            track.scrollToVisible(track.bounds); await pause(0.6)
+            let range = Adjust.range(control), middle = (range.lowerBound + range.upperBound) / 2, y = track.place(of: middle).y
+            let places = (0...60).map { NSPoint(x: track.place(of: middle + (range.upperBound - middle) * 0.3 * sin(Float($0) / 10)).x, y: y) }
+            let (times, _, missing) = await latency { await drag(places, every: 0.016) }
+            say("  with a film, \(name): \(spread(times)); engine \(spread(rendering))" + (missing > 0 ? ", \(missing) not shown" : ""))
+        }
+        editor.openDetails = []
     }
 
     /// Mouse to screen for the sliders of the two panels.

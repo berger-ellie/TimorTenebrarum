@@ -14,6 +14,7 @@
  *   screen PHOTO [VALUES]   whether the view at 100 % is the same as the export, with each control at a strong
  *                 setting or only with VALUES; and how long the export takes and how much memory
  *   lut PHOTO     files that can be used and others, the copy, and the strength
+ *   film PHOTO    every film and paper, the settings, and the way back; needs the film data
  *   hdr PHOTO     what each step leaves of the highlights above white; needs HEADROOM
  *   save "VALUES" PHOTO OUT.tif OUT.xmp   an export and its settings, for darktable-cli
  */
@@ -385,6 +386,122 @@ static void luts(const char *path)
   for(int k = 0; k < 3; k++) tt_frame_release(looks[k]);
 }
 
+/* ------------------------------------------------------------------- film */
+
+typedef struct { double light, spread, warm, magenta, color; } tone_t;
+/* of the last picture: how bright on average, how far apart dark and bright are, red to
+ * blue, both to green, and how colorful */
+static tone_t tone(void)
+{
+  double sum[3] = { 0 }, light = 0, squares = 0, color = 0;
+  int n = 0;
+  for(int y = 0; y < last->height; y += 2) for(int x = 0; x < last->width; x += 2, n++)
+  {
+    const __fp16 *p = (const __fp16 *)((const char *)last->pixels + y * last->bytes_per_row) + 4 * x;
+    const double l = cbrt(fmax(0.2627 * p[0] + 0.678 * p[1] + 0.0593 * p[2], 0));
+    for(int c = 0; c < 3; c++) sum[c] += p[c];
+    light += l;
+    squares += l * l;
+    color += fmax(fmax(p[0], p[1]), p[2]) - fmin(fmin(p[0], p[1]), p[2]);
+  }
+  return (tone_t){ light / n, sqrt(fmax(squares / n - light * light / n / n, 0)), sum[0] / sum[2], (sum[0] + sum[2]) / sum[1], color / n };
+}
+
+static void films(const char *path)
+{
+  if(!open_photo(path)) { failures++; return; }
+  printf("%s, films\n", photo.camera);
+  tt_adjust a = photo.start;
+  a.values[TT_CONTRAST] = 30;
+  set(&a);
+  tt_frame *without = tt_frame_retain(last), *before = NULL;
+  const tone_t normal = tone();
+  printf("  %-34s light %.3f  spread %.3f  red/blue %.2f  magenta %.2f  color %.3f\n", "none", normal.light, normal.spread, normal.warm, normal.magenta, normal.color);
+  int count = 0, papers = 0;
+  const tt_stock *s, *print = NULL, *slide = NULL;
+  for(; (s = tt_film(e, count + papers)); s->paper ? papers++ : count++)
+  {
+    const tt_stock *paper = s->paper ? NULL : tt_film_paper(e, s->id);
+    CHECK(!papers || s->paper, "films first");
+    CHECK(s->paper || s->slide == !paper, "%s has a paper if it needs one", s->name);
+    a = photo.start;
+    a.values[TT_CONTRAST] = 30;
+    if(!print && !s->paper && !s->slide && !s->gray) print = s;
+    if(!slide && s->slide) slide = s;
+    snprintf(a.film, sizeof(a.film), "%s", s->paper ? print->id : s->id);
+    if(s->paper) snprintf(a.paper, sizeof(a.paper), "%s", s->id);
+    set(&a);
+    const tone_t is = tone();
+    printf("  %-34s light %.3f  spread %.3f  red/blue %.2f  magenta %.2f  color %.3f  %s%s\n", s->name, is.light, is.spread, is.warm, is.magenta, is.color,
+           s->slide ? "slide" : s->paper ? "paper" : paper ? paper->name : "", s->gray ? ", gray" : "");
+    CHECK(is.light > 0.5 * normal.light && is.light < 1.6 * normal.light, "%s is neither black nor white", s->name);
+    CHECK(difference(without, last, NULL) > 0.05 && (!before || difference(before, last, NULL) > 0.002), "%s has a look of its own", s->name);
+    CHECK(!s->gray || s->paper || is.color < 0.3 * normal.color, "%s is black and white", s->name);
+    if(before) tt_frame_release(before);
+    before = tt_frame_retain(last);
+  }
+  CHECK(count && papers, "%d films and %d papers", count, papers);
+  if(before) tt_frame_release(before);
+  if(!print) { tt_frame_release(without); return; }
+
+  for(int k = 0; k < 2; k++)
+  {
+    const tt_stock *film = k ? slide : print;
+    if(!film) continue;
+    a = photo.start;
+    snprintf(a.film, sizeof(a.film), "%s", film->id);
+    set(&a);
+    tt_frame *plain = tt_frame_retain(last);
+    const tone_t was = tone();
+    static const struct { int control; float to; int what; } moves[] = {
+      { TT_FILM_PUSH, 1, 1 }, { TT_FILM_GLOW, 200, -1 }, { TT_FILM_GRAIN, 200, -1 }, { TT_FILM_EXPOSURE, 1, -1 },
+      { TT_PRINT_BRIGHTNESS, 50, 0 }, { TT_PRINT_CONTRAST, 50, 1 }, { TT_PRINT_WARMTH, 50, 2 }, { TT_PRINT_TINT, 50, 3 } };
+    for(size_t m = 0; m < sizeof(moves) / sizeof(*moves) - (k ? 5 : 0); m++)
+    {
+      a.values[moves[m].control] = moves[m].to;
+      set(&a);
+      const tone_t is = tone();
+      const double change[4] = { is.light - was.light, is.spread - was.spread, is.warm - was.warm, is.magenta - was.magenta };
+      const char *name = tt_control_name(moves[m].control, NULL, NULL);
+      printf("  %s %s %+.0f: light %+.3f  spread %+.3f  red/blue %+.2f  magenta %+.2f\n", film->name, name, moves[m].to, change[0], change[1], change[2], change[3]);
+      CHECK(difference(plain, last, NULL) > 0.002, "%s does something", name);
+      CHECK(moves[m].what == 0 || fabs(change[0]) < 0.03, "%s leaves the photo as bright as it was", name);
+      CHECK(moves[m].what < 0 || change[moves[m].what] > 0, "%s goes the way its name says", name);
+      a.values[moves[m].control] = photo.start.values[moves[m].control];
+    }
+    // the settings it replaces do nothing, and the ones after it do
+    a.values[TT_CONTRAST] = 80;
+    a.values[TT_TONE] = a.values[TT_TONE] == 2 ? 1 : 2;
+    set(&a);
+    CHECK(difference(plain, last, NULL) == 0, "tone mapping and contrast do nothing with %s", film->name);
+    a.values[TT_FINISH] = 0;
+    set(&a);
+    CHECK(difference(plain, last, NULL) > 0.05, "with the panel off there is no film");
+    tt_frame_release(plain);
+  }
+
+  // stored, and found again
+  a = photo.start;
+  a.values[TT_CONTRAST] = 30;
+  snprintf(a.film, sizeof(a.film), "%s", print->id);
+  snprintf(a.paper, sizeof(a.paper), "%s", tt_film(e, count)->id);
+  set(&a);
+  tt_frame *with = tt_frame_retain(last);
+  tt_close(e);
+  tt_wait(e);
+  open_photo(path);
+  CHECK(!strcmp(photo.adjust.film, a.film) && !strcmp(photo.adjust.paper, a.paper), "film and paper are stored");
+  CHECK(difference(with, last, NULL) == 0, "and look the same");
+  a.film[0] = 0;
+  set(&a);
+  CHECK(difference(without, last, NULL) == 0, "without a film everything is as before, bit for bit");
+  strcpy(a.film, "no_such_film");
+  set(&a);
+  CHECK(difference(without, last, NULL) == 0, "a film without data does nothing");
+  tt_frame_release(with);
+  tt_frame_release(without);
+}
+
 static void above_white(const char *path)
 {
   static const char *steps[] = { "", "texture=60", "clarity=60", "clarity=-60", "dehaze=50", "dehaze=-50", "noise=80", "sharpness=80", "grain=60",
@@ -462,6 +579,7 @@ int main(int argc, char **argv)
       k += 1 + own;
     }
     else if(!strcmp(argv[k], "lut") && k + 1 < argc) luts(argv[++k]);
+    else if(!strcmp(argv[k], "film") && k + 1 < argc) films(argv[++k]);
     else if(!strcmp(argv[k], "hdr") && k + 1 < argc) above_white(argv[++k]);
     else if(!strcmp(argv[k], "save") && k + 4 < argc) { save(argv[k + 1], argv[k + 2], argv[k + 3], argv[k + 4]); k += 4; }
     else { printf("unknown suite %s\n", argv[k]); failures++; }
