@@ -371,8 +371,8 @@ private struct LightPanel: View {
             .disabled(hasNone).opacity(hasNone ? 0.45 : 1)
         ControlSlider(editor: editor, name: "Highlights", control: TT_HIGHLIGHTS, help: "Bright parts, like a sky.")
         ControlSlider(editor: editor, name: "Shadows", control: TT_SHADOWS, help: "Dark parts that still have detail.")
-        ControlSlider(editor: editor, name: "Whites", control: TT_WHITES, help: "The very brightest parts.")
-        ControlSlider(editor: editor, name: "Blacks", control: TT_BLACKS, help: "The very darkest parts.")
+        ControlSlider(editor: editor, name: "Whites", control: TT_WHITES, help: "The bright end of the photo. To the right bright parts become white, to the left they turn gray.")
+        ControlSlider(editor: editor, name: "Blacks", control: TT_BLACKS, help: "The dark end of the photo. To the left dark parts become black, to the right they get lighter.")
     }
 
     @ViewBuilder private func toneMapping(_ names: [(value: tt_tone, name: String)], _ isReady: Bool, _ isFilm: Bool) -> some View {
