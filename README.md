@@ -90,6 +90,15 @@ a double-click on its name sets it back. Undo works across Culling and Adjust an
 goes to where the change can be seen. It lasts until the app is closed; the
 adjustments stay.
 
+**Curves.** A click on the line adds a point, a drag moves it (with Shift in smaller
+steps), a double-click or Delete removes it, and the numbers below can be typed. The end
+points move too. "Pick from photo" puts a point where the clicked place lies on the
+curve; while the pointer is over the photo, a mark shows that place. "Larger" gives the
+curve more room. The gray shape behind it is the photo's own histogram on the same axis.
+
+**Point color.** "Pick a color", then a click in the photo, makes a swatch with the color's name.
+There can be eight. While the pointer is over Range, everything it leaves alone is gray.
+
 ### What the controls do in darktable
 
 `bridge/src/adjust.c` turns the app's numbers into darktable's settings, and is the
@@ -143,11 +152,40 @@ gray"). darktable's own automatic method answered daylight for every photo tried
 The wheels, Vibrance, Saturation, and "Where shadows and highlights begin" are `color
 balance rgb`. A wheel at 100 goes as far as darktable's own sliders show.
 
+**Tone curves**
+
+RGB is one `rgb curve` with linked channels, Red, Green and Blue together are a second one
+right behind it: one instance can only do one or the other. "Preserve color" is that
+module's setting of the same name (luminance or none). `rgb curve` ends at white and only
+guesses above it. When the view is HDR, the bridge therefore makes the picture darker before
+and brighter after the curves (two instances of `exposure`), so nothing is cut off, and
+above the last point everything gets brighter or darker by the same factor. The library and exports
+always have the curves for SDR. Chroma is `saturation curve`: how colorful a color becomes, from how colorful it was.
+
+**Color curves**
+
+The three hue curves are one `color zones` in front of the tone mapping, with a mask that
+leaves grays alone. `color equalizer` was compared with it on real photos: it has less color
+noise, but only eight fixed places on the hue axis (a bump can't be narrower than about 60°),
+broke saturated neon colors into flat and black areas, and takes 38 ms instead of 3. Sat vs Sat and Sat
+vs Lum are one `saturation curve`; Lum vs Sat is `color zones` after the tone mapping, where
+everything above SDR white follows the right end of the curve. Softness blurs a curve along its axis
+and keeps its height; the line in the panel is the result.
+
+**Point color**
+
+Each color is one `color balance rgb` with a mask on hue, colorfulness and lightness. All
+ranges look at the photo as it was before the first point color: the later ones get their
+masks from instances of `exposure` that change nothing else. So overlapping points add up,
+in any order.
+
 **Black and white**
 
-Red, Green and Blue are the gray mix in `color calibration`, the same module that White
-balance uses. Both are put together from the app's numbers each time, so neither
-overwrites the other. 0 is as bright as the eye sees a color. At 100 red and green count 8 times
+Red, Green and Blue are the gray mix in `color calibration`. In photos that become black and white
+from now on, the mix is a second instance after the color curves and Point color, so Hue vs Lum
+and Point color work like a color filter. Photos from before keep the mix in the first instance, which White
+balance uses too, and their look. Both ways give the same gray as long as no color is changed in between.
+0 is as bright as the eye sees a color. At 100 red and green count 8 times
 as much and blue 32 times, at -100 as many times less, and the three always add
 up to the same, so gray things keep their brightness. Black and white
 has a tone mapping and a contrast of its own.
@@ -272,7 +310,16 @@ Adjust, in the app: `--adjust` moves every slider and wheel with the mouse, `--a
 measures the time from the mouse to the screen, `--adjust-many 50` edits
 50 photos in a row, `--adjust-looks NAMES` writes pictures of every slider, and
 `--adjusted edits.txt` checks after a restart, or after `--kill`, that every number is
-still there.
+still there. `--curves` tries every curve, the picker, and Point color, and `--curves-speed`
+measures them, alone and with everything in use.
+
+Curves and Point color, without a window, on made-up gray scales and color fields. `speed`
+and `clicks` need a photo:
+
+```sh
+$BUILD_DIR/curves_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder \
+  tone color points gray places speed photo.nef
+```
 
 Editing, without a window: speed, memory, errors, exports. The program's own text lists
 its commands.
@@ -317,8 +364,10 @@ events that only the app gets, writes a report, and closes.
   not started, and the window never waits.
 - The input of the module being changed stays in memory, so a step only
   repeats the work from there on.
-- If a step at full size takes more than 45 ms, a drag is shown at half or a
-  third of the size. The full size follows when the drag stops.
+- If a step at full size takes more than 32 ms, a drag is shown at half or a
+  third of the size. The full size follows when the drag stops. The engine tries the sizes
+  while the pointer rests on a control, and remembers what the photo needed.
+- The engine doesn't wait for the GPU after every module, except in exports.
 - Steps that are out of date leave darktable's cache at once. Otherwise they
   fill it and push out the picture that every step starts from.
 
@@ -344,6 +393,17 @@ events that only the app gets, writes a report, and closes.
   the default, with Smooth 0.54 and with AgX 0.57.
 - In black and white, Red, Green and Blue mix the three channels of the photo. Most
   real greens also have a lot of red, so Green darkens grass less than one may expect.
+  Hue vs Lum and Point color can darken it.
+- With every curve, several point colors and every slider in use, about a third of the steps of
+  a drag take more than 100 ms.
+- Lum vs Sat only knows SDR: everything brighter than white is treated like white.
+- Strong changes to one color leave a rim of the old one where it fades into another
+  color, for example around treetops in front of a darkened sky.
+- Lifted blacks with "Preserve color" make dark, colorful things glow in their color.
+  Without it they turn gray, the usual matte look.
+- Chroma and the saturation curves can shift a hue by up to 7°.
+- The same hue on a color wheel looks redder in Shadows than in Mids, which is how `color
+  balance rgb` works.
 - A picture that is no raw file starts without a tone mapping ("As in the file"),
   and Contrast needs one.
 - HDR is for the view only. Exports use the colour profile in the photo's
