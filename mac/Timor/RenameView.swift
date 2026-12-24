@@ -23,8 +23,6 @@ final class RenameModel: ObservableObject, Identifiable {
     @Published var failure: String?
     /// The saved pattern is getting its name.
     @Published var isNaming = false
-    /// Where the blocks are on screen.
-    var frames: [NamePattern.Kind: CGRect] = [:]
     /// The names on screen are those of the pattern on screen.
     @Published private(set) var isCurrent = false
 
@@ -86,11 +84,8 @@ struct RenameView: View {
     @ObservedObject var library: Library
     @ObservedObject var model: RenameModel
     @State private var name = ""
-    @State private var dragged: (kind: NamePattern.Kind, by: CGSize, target: NamePattern.Kind?)?
     @State private var showsLeftOut = false
-    @State private var start = ""
-    @FocusState private var focus: Focus?
-    private enum Focus { case job, name }
+    @FocusState private var isTypingName: Bool
 
     private func photos(_ n: Int) -> String { n == 1 ? "1 photo" : "\(n.formatted()) photos" }
 
@@ -102,12 +97,7 @@ struct RenameView: View {
                 patterns
             }
             if model.isNaming { naming }
-            VStack(alignment: .leading, spacing: 8) {
-                Text("New name. Click a block to take it out.").foregroundStyle(Color.secondaryText)
-                row
-            }
-            unused
-            settings
+            PatternEditor(pattern: $model.pattern, job: $model.job, example: model.example, title: "New name", beginsWithJob: true, close: library.closeRenaming)
             preview
             messages
             HStack(spacing: 10) {
@@ -124,128 +114,7 @@ struct RenameView: View {
         .background(Color.sidebar)
         .foregroundStyle(Color.primaryText)
         .font(.system(size: 13))
-        .onAppear { start = "\(model.pattern[.sequence]?.start ?? 1)"; if model.pattern.has(.job) { focus = .job } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.look() }
-    }
-
-    // MARK: the pattern
-
-    /// The blocks, with fields for text around and between them.
-    private var row: some View {
-        Flow(spacing: 5) {
-            ForEach(0..<(model.pattern.blocks.count + 1), id: \.self) { k in
-                text(k)
-                if k < model.pattern.blocks.count {
-                    let kind = model.pattern.blocks[k].kind
-                    block(kind)
-                }
-            }
-        }
-        .coordinateSpace(.named("row"))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(9)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Color.window))
-        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.border))
-    }
-
-    /// Not a button, because a button cannot be dragged.
-    private func block(_ kind: NamePattern.Kind) -> some View {
-        let isDragged = dragged?.kind == kind, isTarget = !isDragged && dragged?.target == kind
-        return HStack(spacing: 7) {
-            Text(kind.title).fontWeight(.medium)
-            Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Color.secondaryText)
-        }
-        .padding(.horizontal, 10).frame(height: 26)
-        .background(RoundedRectangle(cornerRadius: 5).fill(Color.raised))
-        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(isTarget ? Color.primaryText : Color(nsColor: Look.color(0x4c4c4c)), lineWidth: isTarget ? 2 : 1))
-        .contentShape(Rectangle())
-        .offset(isDragged ? dragged!.by : .zero)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("row")) } action: { model.frames[kind] = $0 }
-        .zIndex(isDragged ? 1 : 0)
-        .onTapGesture { model.pattern.remove(kind) }
-        .gesture(DragGesture(minimumDistance: 5, coordinateSpace: .named("row"))
-            .onChanged { drag in
-                let others = model.pattern.blocks.map(\.kind).filter { model.frames[$0]?.insetBy(dx: -8, dy: -4).contains(drag.location) ?? false }
-                dragged = (kind, drag.translation, others.first)
-            }
-            .onEnded { _ in
-                if let target = dragged?.target, let at = model.pattern.blocks.firstIndex(where: { $0.kind == target }) { model.pattern.move(kind, to: at) }
-                dragged = nil
-            })
-        .help("Click to take it out. Drag it to another block to change the order.")
-        .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton).accessibilityLabel("Take out \(kind.title)")
-        .accessibilityAction { model.pattern.remove(kind) }
-    }
-
-    private func text(_ k: Int) -> some View {
-        let blocks = model.pattern.blocks, text = model.pattern.texts[k]
-        let place = blocks.isEmpty ? "Text" : k == 0 ? "Text before \(blocks[0].kind.title)" : k == blocks.count ? "Text after \(blocks[k - 1].kind.title)"
-            : "Text between \(blocks[k - 1].kind.title) and \(blocks[k].kind.title)"
-        let width = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width
-        return TextField("", text: Binding { text } set: { model.pattern.setText($0, at: k) })
-            .textFieldStyle(.plain).multilineTextAlignment(.center).onExitCommand(perform: library.closeRenaming)
-            .frame(width: min(300, max(16, width + 12)), height: 26)
-            .background(RoundedRectangle(cornerRadius: 5).fill(Color.bar))
-            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.border))
-            .help(place + ". Click to type.").accessibilityLabel(place)
-    }
-
-    private var unused: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("Add a block").foregroundStyle(Color.secondaryText).frame(width: 84, alignment: .leading)
-            Flow {
-                ForEach(NamePattern.Kind.allCases.filter { !model.pattern.has($0) }, id: \.self) { kind in
-                    Button(kind.title) { model.pattern.add(kind); if kind == .job { focus = .job } }.buttonStyle(SmallButton())
-                }
-            }
-            if model.pattern.blocks.count == NamePattern.Kind.allCases.count { Text("All blocks are in the name.").foregroundStyle(Color.secondaryText) }
-        }
-    }
-
-    private var settings: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if !model.pattern.blocks.isEmpty {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("Formats").foregroundStyle(Color.secondaryText).frame(width: 84, alignment: .leading)
-                    Flow { ForEach(model.pattern.blocks, id: \.kind) { block in formats(block) } }
-                }
-            }
-            HStack(spacing: 8) {
-                if model.pattern.has(.job) {
-                    Text("Job name").foregroundStyle(Color.secondaryText).frame(width: 84, alignment: .leading)
-                    Entry(words: "Such as Harbor", text: $model.job, width: 260, commit: { focus = nil }, cancel: library.closeRenaming).focused($focus, equals: .job)
-                }
-                if model.pattern.has(.sequence) {
-                    Text("Numbers start at").foregroundStyle(Color.secondaryText).padding(.leading, model.pattern.has(.job) ? 14 : 0)
-                    Entry(words: "1", text: $start, width: 70, commit: { focus = nil }, cancel: library.closeRenaming)
-                        .onChange(of: start) {
-                            let digits = String(start.filter { $0.isASCII && $0.isNumber }.prefix(6))
-                            if digits != start { start = digits }
-                            model.pattern[.sequence]?.start = Int(digits) ?? 1
-                        }
-                }
-            }
-        }
-    }
-
-    private func formats(_ block: NamePattern.Block) -> some View {
-        let kind = block.kind, place = model.pattern.blocks.firstIndex { $0.kind == kind } ?? 0
-        func example(_ format: NamePattern.Format) -> String {
-            kind == .sequence ? NamePattern.number(block.start, digits: format.digits)
-                : kind.value(model.example, job: model.job.isEmpty ? "Old Harbor" : model.job, format) ?? kind.substitute
-        }
-        return Menu("\(kind.title): \(kind.words(block.format))") {
-            ForEach(kind.formats, id: \.self) { format in
-                Button { model.pattern[kind]?.format = format } label: {
-                    let words = "\(kind.words(format)): \(NamePattern.allowed(example(format)).0)"
-                    if format == block.format { Label(words, systemImage: "checkmark") } else { Text(words) }
-                }
-            }
-            Divider()
-            Button("Move to the left") { model.pattern.move(kind, to: place - 1) }.disabled(place == 0)
-            Button("Move to the right") { model.pattern.move(kind, to: place + 1) }.disabled(place == model.pattern.blocks.count - 1)
-        }
-        .menuStyle(.button).buttonStyle(SmallButton()).fixedSize()
     }
 
     // MARK: saved patterns
@@ -254,13 +123,13 @@ struct RenameView: View {
         let known = library.patterns.names, current = library.patterns.name(of: model.pattern)
         return Menu(current.map { "Name pattern: \($0)" } ?? "Name patterns") {
             ForEach(known, id: \.self) { name in
-                Button { library.patterns[name].map { model.pattern = $0; start = "\($0[.sequence]?.start ?? 1)" } } label: {
+                Button { library.patterns[name].map { model.pattern = $0 } } label: {
                     if current == name { Label(name, systemImage: "checkmark") } else { Text(name) }
                 }
             }
-            Button("Date, job name and number") { model.pattern = .usual; start = "1" }
+            Button("Date, job name and number") { model.pattern = .usual }
             Divider()
-            Button("Save this name pattern…") { model.isNaming = true; name = current ?? ""; focus = .name }.disabled(model.pattern.blocks.isEmpty)
+            Button("Save this name pattern…") { model.isNaming = true; name = current ?? ""; isTypingName = true }.disabled(model.pattern.blocks.isEmpty)
             if !known.isEmpty {
                 Menu("Delete a name pattern") { ForEach(known, id: \.self) { name in Button(name) { library.setPattern(name, nil) } } }
             }
@@ -278,8 +147,8 @@ struct RenameView: View {
         }
         return HStack(spacing: 6) {
             Text("Name for this pattern").foregroundStyle(Color.secondaryText).padding(.trailing, 4)
-            Entry(words: "Name", text: $name, width: 240, commit: save, cancel: { model.isNaming = false }).focused($focus, equals: .name)
-                .onAppear { focus = .name }
+            Entry(words: "Name", text: $name, width: 240, commit: save, cancel: { model.isNaming = false }).focused($isTypingName)
+                .onAppear { isTypingName = true }
             Button(isKnown ? "Replace" : "Save", action: save).buttonStyle(SmallButton()).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
             Button("Not now") { model.isNaming = false }.buttonStyle(SmallButton())
             if isKnown { Text("There is one with this name already.").foregroundStyle(Color.secondaryText) }

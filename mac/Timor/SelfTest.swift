@@ -20,6 +20,7 @@ import QuartzCore
 ///                             [--adjust] [--adjust-speed] [--adjust-looks PHOTOS [--edges X/Y,X/Y]]
 ///                             [--adjust-many N] [--adjusted FILE] [--adjust-files]
 ///                             [--finish] [--finish-speed]
+///                             [--export] [--export-leave N] [--exported N]
 ///
 /// Keys are events that only this app gets, so it needs no permission from
 /// macOS. OUT_DIR gets report.txt, marks.txt with all marks at the end, and
@@ -253,6 +254,9 @@ final class SelfTest: NSObject {
         if options["--finish"] != nil { await finishing() }
         if options["--finish-speed"] != nil { await finishSpeed() }
         if options["--adjust-speed"] != nil { await adjustSpeed() }
+        if options["--export"] != nil { await exporting() }
+        if let n = options["--export-leave"].flatMap({ Int($0) }) { await leaveExporting(n) }
+        if let n = options["--exported"].flatMap({ Int($0) }) { await goOnExporting(n) }
         if let names = options["--adjust-looks"] { await looks(names) }
         if let n = options["--adjust-many"].flatMap({ Int($0) }) { await many(n) }
         if options["--speed"] != nil { await speed() }

@@ -25,6 +25,8 @@ final class Library: ObservableObject {
 
     let engine: Engine, editor: Editor
     private(set) lazy var strip = Filmstrip(library: self)
+    private(set) lazy var queue = ExportQueue(self)
+    let shelf = Shelf()
     let thumbnails = Thumbnails(), pictures = Pictures(), zoom = Zoom()
 
     @Published private(set) var isReady = false
@@ -55,7 +57,9 @@ final class Library: ObservableObject {
     /// The window for new names, while it is open.
     @Published var renaming: RenameModel?
     /// While files get other names.
-    @Published private(set) var isRenaming = false
+    @Published private(set) var isRenaming = false {
+        didSet { if !isRenaming { DispatchQueue.main.async { self.queue.go() } } } // it waits for the new names
+    }
     /// What the last rename did, in words, and whether it can be undone from there.
     @Published private(set) var renamed: (words: String, canUndo: Bool)?
     /// The library is not shown before an interrupted rename is finished.
@@ -130,6 +134,8 @@ final class Library: ObservableObject {
         self.data = data
         patterns = NamePatterns(data.appendingPathComponent("name-patterns.json"))
         matches = filter.matcher()
+        queue.open(folders)
+        shelf.want = { [weak self] in self?.wantThumbnails($0) }
         engine.onStarted = { [weak self] error in
             guard let self else { return }
             if let error { problem = "The photo library can’t be opened: \(error)."; return }
@@ -153,7 +159,7 @@ final class Library: ObservableObject {
         thumbnails.onLoaded = { [weak self] ids in
             guard let self else { return }
             grid?.refresh(ids)
-            if tab == .adjust { strip.refresh(ids) }
+            if tab == .adjust { strip.refresh(ids) } else if tab == .export { shelf.loaded.send(ids) }
             for view in zoom.all where ids.contains(view.photo?.id ?? 0) { view.refresh() }
             // until the large picture is there, or if there is none
             if large == nil || current?.edited ?? false, let current, ids.contains(current.id), case .image(let small)? = thumbnails[current.id] { large = small }
@@ -173,6 +179,7 @@ final class Library: ObservableObject {
                 self.findLastRename()
                 self.isReady = true
                 self.add(self.engine.library())
+                self.queue.start()
                 if let first = self.shown.first { self.select(self.photos[first].id) }
                 if let last = outcomes.last {
                     self.renamed = (outcomes.map(\.words).joined(separator: " "), last.failure == nil && last.waitsFor == nil && last.goal == .new)
@@ -279,7 +286,7 @@ final class Library: ObservableObject {
         }
         count()
         showPictures()
-        if tab == .adjust { reloadStrip() }
+        if tab == .adjust { reloadStrip() } else if tab == .export { shelf.ask() }
     }
 
     private func count() {
@@ -532,7 +539,13 @@ final class Library: ObservableObject {
         goTo(stripPhotos[at - 1 + step])
     }
 
-    private func askForThumbnails() { if tab == .adjust { strip.reload(stripPhotos) } else { grid?.reload() } }
+    private func askForThumbnails() {
+        switch tab {
+        case .adjust: strip.reload(stripPhotos)
+        case .export: shelf.ask()
+        default: grid?.reload()
+        }
+    }
     func wantThumbnails(_ ids: [Int32]) { thumbnails.want(ids.compactMap { places[$0] }.map { photos[$0] }) }
     func isRejected(_ id: Int32) -> Bool { places[id].map { photos[$0].marks.rejected } ?? false }
     func name(of id: Int32) -> String { places[id].map { photos[$0].name } ?? "" }
@@ -552,6 +565,27 @@ final class Library: ObservableObject {
         showPictures()
         ahead.removeAll { $0.id == id }
         if current?.id == id, !isEdited { loadLarge(photos[place]) }
+    }
+
+    // MARK: Export
+
+    var allShown: [Photo] { shown.map { photos[$0] } }
+    func photo(with id: Int32) -> Photo? { places[id].map { photos[$0] } }
+    /// Whether this is a photo's file.
+    func has(_ path: String) -> Bool {
+        let key = RenameSource.key(path)
+        return photos.contains { RenameSource.key($0.path) == key }
+    }
+
+    /// There is a file of this photo now.
+    func exported(_ id: Int32) {
+        guard let place = places[id] else { return }
+        engine.setExported(id)
+        guard !photos[place].exported else { return }
+        photos[place].exported = true
+        for path in [\Library.current, \.favorite, \.challenger] where self[keyPath: path]?.id == id { self[keyPath: path] = photos[place] }
+        revision += 1
+        if tab == .culling { if matches(photos[place]) != (shownPlaces[id] != nil) { arrange() } } else { staying.insert(id) }
     }
 
     /// Undos that were asked for while the last one waited for its photo.
