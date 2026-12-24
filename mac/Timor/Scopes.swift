@@ -19,6 +19,15 @@ import TimorBridge
 final class Scopes: ObservableObject {
     enum Kind: String, CaseIterable, Codable {
         case histogram = "Histogram", waveform = "Waveform", parade = "Parade", vectorscope = "Vectorscope"
+
+        var line: String {
+            switch self {
+            case .histogram: "How much of the photo is dark, medium and bright."
+            case .waveform: "How bright the photo is, from its left side to its right."
+            case .parade: "How bright red, green and blue are, each from left to right."
+            case .vectorscope: "Which colors are in the photo. Farther out is stronger."
+            }
+        }
     }
 
     /// One or two, in the order they were chosen.
@@ -257,6 +266,7 @@ struct ScopesView: View {
                     .frame(height: kind == .vectorscope ? height * 1.5 : height)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
                     .accessibilityElement(children: .ignore).accessibilityLabel(kind.rawValue)
+                note(kind.line).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(14)

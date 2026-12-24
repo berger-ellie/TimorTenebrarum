@@ -697,7 +697,7 @@ static const char *_export(tt_engine *e, const char *path)
   format->free_params(format, data);
   if(!failed) dt_image_cache_set_export_timestamp(e->imgid);
   library_store_again(e->library, e->imgid);
-  return failed ? "darktable could not write the file" : NULL;
+  return failed ? "The file could not be written." : NULL;
 }
 
 static const char *_save_settings(tt_engine *e, const char *path)
@@ -1882,7 +1882,7 @@ static void _paste_next(tt_engine *e)
 static const char *_start_darktable(tt_engine *e)
 {
   if(dt_init(e->arguments->len - 1, (char **)e->arguments->pdata, FALSE, TRUE, NULL))
-    return "darktable's engine could not start";
+    return "The part that develops photos could not start.";
   // darktable's own option not to wait for the GPU after every module: with many
   // modules most of a small picture's time is waiting. Exports always wait.
   dt_opencl_t *cl = darktable.opencl;

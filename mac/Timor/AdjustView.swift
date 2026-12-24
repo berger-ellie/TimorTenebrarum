@@ -349,6 +349,11 @@ private struct LightPanel: View {
 
     private static let tones: [(value: tt_tone, name: String)] = [(TT_SMOOTH, "Smooth"), (TT_FILMIC, "Filmic"), (TT_AGX, "AgX")]
     private static let inFile = "As in the file"
+    /// What sets them apart, measured on a chart of six colors and gray.
+    private static let lines = [
+        "Smooth": "Strong colors that fade slowly to white in very bright parts.",
+        "Filmic": "Softer contrast and calmer colors. Bright colors last longer, but white comes sooner.",
+        "AgX": "Much like Smooth, but bright colors turn pale sooner."]
 
     private var tone: String {
         Self.tones.first { Float($0.value.rawValue) == editor.adjust[editor.toneControl] }?.name ?? Self.inFile
@@ -382,7 +387,7 @@ private struct LightPanel: View {
         .disabled(!isReady || isFilm)
         if isReady, isFilm {
             note("The film look “\(editor.film?.name ?? "")” takes the place of Tone mapping and Contrast. They come back as they were when you choose None under Detail and finish.")
-        } else if isReady, tone == Self.inFile { note("This picture was finished before, so it has no tone mapping of ours, and Contrast has nothing to work on. Choose one to use it.") }
+        } else if isReady, tone == Self.inFile { note("This picture was finished before, so it has no tone mapping of ours, and Contrast has nothing to work on. Choose one to use it.") } else if isReady, let line = Self.lines[tone] { note(line) }
     }
 }
 

@@ -1056,7 +1056,7 @@ void library_free(library_t *l)
 const char *library_begin(library_t *l)
 {
   if(dt_image_get_xmp_mode() != DT_WRITE_XMP_NEVER || !dt_image_ignore_sidecars())
-    return "darktable would use the .xmp files next to the photos";
+    return "Edits by other programs would be used, so the library stays closed.";
   // darktable's own setting can lose the whole library if the program is ended
   // while it writes. data holds the names of the tags.
   sqlite3_exec(_db(), "PRAGMA main.journal_mode = WAL; PRAGMA main.synchronous = NORMAL;"
