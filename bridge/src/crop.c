@@ -472,7 +472,11 @@ void tt_outline_of(const tt_sheet *sheet, const tt_adjust *a, tt_outline *outlin
 {
   _way_t way;
   _find_way(sheet, a, &way);
-  const _box_t box = _kept(&way, a);
+  _box_t box = _kept(&way, a);
+  // where a crop begins is rounded down and so is its size, so darktable leaves out the last
+  // pixel of the photo, unless the crop begins at the first one
+  if(box.left > 0.0 && box.width > 1.0 && box.left + box.width >= way.box_width) box.width -= 1.0;
+  if(box.top > 0.0 && box.height > 1.0 && box.top + box.height >= way.box_height) box.height -= 1.0;
   *outline = (tt_outline){ .whole_width = way.box_width, .whole_height = way.box_height,
                            .left = box.left, .top = box.top, .width = box.width, .height = box.height };
   for(int k = 0; k < 4; k++)
@@ -571,6 +575,12 @@ void tt_drag_crop(const tt_sheet *sheet, const tt_adjust *from, const int32_t ha
       if(locked && !down) box.top++;
       if(_fits(rows, 4, (_place_t){ box.left + width / 2.0, box.top + height / 2.0 })) break;
     }
+  }
+  if((int)from->values[TT_CROP_SHAPE] != TT_SHAPE_FREE)
+  {
+    // ending at the far edge, it would not have this shape: see tt_outline_of()
+    if(box.left > 0.0 && box.left + box.width >= way.box_width) box.left -= 1.0;
+    if(box.top > 0.0 && box.top + box.height >= way.box_height) box.top -= 1.0;
   }
   _keep(&way, to, &box);
 }

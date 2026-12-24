@@ -93,6 +93,11 @@ static bool same_box(const tt_outline *a, const tt_outline *b, const int apart)
 #define BOX(o) (o).left, (o).top, (o).width, (o).height
 #define BOX_IS "%d %d %d x %d"
 
+static bool in_shape(const tt_outline *o, const float *v)
+{
+  return o->width * (int)v[TT_SHAPE_HEIGHT] == o->height * (int)v[TT_SHAPE_WIDTH];
+}
+
 static void numbers(void)
 {
   static const int turns[] = { 0, 3, 5, 6, 1, 2, 4, 7 };
@@ -113,8 +118,17 @@ static void numbers(void)
     if(o.left < 0 || o.top < 0 || o.left + o.width > o.whole_width || o.top + o.height > o.whole_height || o.width < 1 || o.height < 1)
       CHECK(false, "%d: " BOX_IS " of %d x %d", k, BOX(o), o.whole_width, o.whole_height);
     if(v[TT_CROP_SHAPE] == TT_SHAPE_FIXED && v[TT_SHAPE_WIDTH] == roundf(v[TT_SHAPE_WIDTH]) && o.width > 32)
-      if(o.width * (int)v[TT_SHAPE_HEIGHT] != o.height * (int)v[TT_SHAPE_WIDTH])
+    {
+      // darktable leaves out the last pixel of the photo, unless the crop begins at the first
+      tt_outline whole = o;
+      if(o.left > 0 && o.left + o.width == o.whole_width - 1) whole.width++;
+      if(o.top > 0 && o.top + o.height == o.whole_height - 1) whole.height++;
+      tt_outline wide = o, high = o;
+      wide.width = whole.width;
+      high.height = whole.height;
+      if(!in_shape(&o, v) && !in_shape(&wide, v) && !in_shape(&high, v) && !in_shape(&whole, v))
         CHECK(false, "%d: %d x %d is not %g:%g", k, o.width, o.height, v[TT_SHAPE_WIDTH], v[TT_SHAPE_HEIGHT]);
+    }
 
     // the handles: only what is dragged moves, and it stays inside
     static const int handles[] = { 0, TT_LEFT, TT_RIGHT, TT_TOP, TT_BOTTOM, TT_LEFT | TT_TOP, TT_RIGHT | TT_TOP, TT_LEFT | TT_BOTTOM, TT_RIGHT | TT_BOTTOM };
@@ -126,6 +140,9 @@ static void numbers(void)
     tt_drag_crop(&sheet, &a, handle, any(-1500, 1500), any(-1500, 1500), &b);
     tt_outline_of(&sheet, &b, &p);
     if(outside(&p) > 0.76) CHECK(false, "%d: dragged, it is %.2f outside", k, outside(&p));
+    // one that the user has moved is always in shape
+    if(v[TT_CROP_SHAPE] == TT_SHAPE_FIXED && v[TT_SHAPE_WIDTH] == roundf(v[TT_SHAPE_WIDTH]) && p.width > 32 && !in_shape(&p, v))
+      CHECK(false, "%d: dragged, " BOX_IS " of %d x %d is not %g:%g", k, BOX(p), p.whole_width, p.whole_height, v[TT_SHAPE_WIDTH], v[TT_SHAPE_HEIGHT]);
     const bool free = v[TT_CROP_SHAPE] == TT_SHAPE_FREE;
     const int right = p.left + p.width - o.left - o.width, bottom = p.top + p.height - o.top - o.height;
     // the least size may have to push a side that was closer
