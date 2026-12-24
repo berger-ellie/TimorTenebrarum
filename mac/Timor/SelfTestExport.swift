@@ -359,11 +359,11 @@ extension SelfTest {
         func took(_ what: String) { say("\(what): \(text(CACurrentMediaTime() - start, 1)) s"); start = CACurrentMediaTime() }
 
         // two of three get stars, every tenth is rejected
+        library.movesOn = true // to the next photo by itself
         library.select(library.photo(at: 0).id); library.show(.single); await settle()
         for k in 0..<all {
             _ = await wait(10) { self.pane(self.library.current?.id) != nil }
-            press(k % 10 == 9 ? "x" : k % 3 == 2 ? "0" : "3"); await pause(0.05)
-            if k < all - 1 { arrow(NSRightArrowFunctionKey); await pause(0.05) }
+            press(k % 10 == 9 ? "x" : k % 3 == 2 ? "0" : "3"); await pause(0.1)
         }
         await settle()
         took("culling \(all) photos with the keys")
