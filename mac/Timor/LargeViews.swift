@@ -67,7 +67,7 @@ private struct Caption: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            Text(photo.name).lineLimit(1).truncationMode(.middle).padding(.trailing, 4)
+            Text(photo.fullName).lineLimit(1).truncationMode(.middle).padding(.trailing, 4)
             ForEach(1...5, id: \.self) { stars in
                 Button { library.mark(.stars(photo.marks.stars == stars ? 0 : stars), clicked: photo.id) } label: {
                     StarShape().fill(stars <= photo.marks.stars ? Color(nsColor: Look.star) : .clear)

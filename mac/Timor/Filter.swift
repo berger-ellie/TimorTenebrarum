@@ -127,7 +127,7 @@ struct Filter: Codable, Equatable {
 extension Filter.Place {
     fileprivate func text(_ photo: Photo) -> String {
         switch self {
-        case .anywhere: "\(photo.name)\n\(photo.title)\n\(photo.text)\n\(photo.marks.tags.joined(separator: "\n"))"
+        case .anywhere: "\(photo.name)\n\(photo.marks.version)\n\(photo.title)\n\(photo.text)\n\(photo.marks.tags.joined(separator: "\n"))"
         case .name: photo.name
         case .title: photo.title
         case .text: photo.text

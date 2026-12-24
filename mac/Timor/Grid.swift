@@ -347,7 +347,7 @@ final class Cell: NSView, NSViewToolTipOwner {
     }
 
     func show(_ photo: Photo, _ loaded: Thumbnails.Picture?, isSelected: Bool, isCurrent: Bool) {
-        if self.photo?.id != photo.id || self.photo?.marks != photo.marks || self.photo?.name != photo.name { strip.show(photo) }
+        if self.photo?.id != photo.id || self.photo?.marks != photo.marks || self.photo?.name != photo.name || self.photo?.hasVersions != photo.hasVersions { strip.show(photo) }
         self.photo = photo
         switch loaded {
         case .image(let image):
@@ -441,7 +441,7 @@ final class Cell: NSView, NSViewToolTipOwner {
     override func accessibilityLabel() -> String? {
         guard let photo else { return nil }
         let marks = photo.marks
-        return [photo.name, marks.stars == 0 ? "no stars" : marks.stars == 1 ? "1 star" : "\(marks.stars) stars",
+        return [photo.name, photo.versionWords, marks.stars == 0 ? "no stars" : marks.stars == 1 ? "1 star" : "\(marks.stars) stars",
                 marks.label == .none ? nil : "\(marks.label.name.lowercased()) label", marks.rejected ? "rejected" : nil]
             .compactMap { $0 }.joined(separator: ", ")
     }
@@ -503,6 +503,8 @@ private final class Strip: NSView {
     }()
     private static let nameStyle: [NSAttributedString.Key: Any] =
         [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: Look.text, .paragraphStyle: left]
+    private static let versionStyle: [NSAttributedString.Key: Any] =
+        [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: Look.secondary, .paragraphStyle: left]
     private static let buttonStyle: [NSAttributedString.Key: Any] =
         [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: Look.text, .paragraphStyle: centered]
     private static let rejectedStyle: [NSAttributedString.Key: Any] =
@@ -510,7 +512,13 @@ private final class Strip: NSView {
 
     override func draw(_ dirty: NSRect) {
         guard let photo else { return }
-        (photo.name as NSString).draw(in: NSRect(x: 0, y: 3, width: bounds.width, height: 15), withAttributes: Self.nameStyle)
+        var room = bounds.width
+        if let version = photo.versionWords as NSString? {
+            let width = min(version.size(withAttributes: Self.versionStyle).width.rounded(.up) + 1, room * 0.55)
+            version.draw(in: NSRect(x: room - width, y: 3, width: width, height: 15), withAttributes: Self.versionStyle)
+            room -= width + 8
+        }
+        (photo.name as NSString).draw(in: NSRect(x: 0, y: 3, width: room, height: 15), withAttributes: Self.nameStyle)
         for k in 0..<5 {
             Star.draw(k < photo.marks.stars, in: box(Part(rawValue: k)!).insetBy(dx: 1.5, dy: 4.5))
         }

@@ -39,7 +39,10 @@ struct AdjustView: View {
                         else if let problem = editor.problem { words(problem) }
                     }
                     .overlay(alignment: .bottom) { notice }
-                    .overlay(alignment: .top) { if let news = library.applying { LookStrip(library: library, news: news) } }
+                    .overlay(alignment: .top) {
+                        if let news = library.applying { LookStrip(library: library, news: news) }
+                        else if library.removed != (0, 0) { RemovedStrip(library: library) }
+                    }
                     .clipped()
                     if editor.showsStrip {
                         Rectangle().fill(Color.border).frame(height: 1)
@@ -143,6 +146,7 @@ private struct AdjustBar: View {
         HStack(spacing: 12) {
             if let photo = library.current {
                 Text(photo.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                VersionPick(library: library, photo: photo, isActive: true).frame(width: photo.versionWords == nil ? 96 : 130)
                 Text(position).foregroundStyle(Color.secondaryText).monospacedDigit().lineLimit(1).fixedSize()
                 if library.stripIsPart { Button("Go through all photos") { library.leaveScope() }.buttonStyle(SmallButton()) }
             }

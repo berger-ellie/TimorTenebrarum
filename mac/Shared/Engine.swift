@@ -45,6 +45,8 @@ struct Photo: Identifiable {
         /// Not in the library any more. The file is still there.
         var removed = false
         var tags: [String] = []
+        /// What the user calls this version of the photo.
+        var version = ""
     }
 
     enum Label: Int, CaseIterable {
@@ -70,6 +72,16 @@ struct Photo: Identifiable {
     var exported: Bool
     let imported: Date
     var marks: Marks
+    /// Several photos of the library can have the same file, each with its own edits and
+    /// marks. This is 0 for the first one.
+    var version = 0
+    /// Whether there are others.
+    var hasVersions = false
+
+    /// Which version this is, in words, or nil if there is nothing to tell apart.
+    var versionWords: String? { marks.version.isEmpty ? (hasVersions ? "Version \(version + 1)" : nil) : marks.version }
+    /// With the version, for places that only have one line.
+    var fullName: String { versionWords.map { "\(name), \($0)" } ?? name }
 }
 
 extension Photo {
@@ -97,6 +109,7 @@ extension Photo {
         exported = item.exported
         imported = Date(timeIntervalSince1970: Double(item.imported))
         marks = Marks(item.marks)
+        version = Int(item.version)
     }
 }
 
@@ -104,7 +117,8 @@ extension Photo.Marks {
     init(_ marks: tt_marks) {
         self.init(stars: Int(marks.stars), label: Photo.Label(rawValue: Int(marks.label)) ?? .none,
                   rejected: marks.rejected, removed: marks.removed,
-                  tags: marks.tags.map { String(cString: $0).split(separator: "\n").map(String.init) } ?? [])
+                  tags: marks.tags.map { String(cString: $0).split(separator: "\n").map(String.init) } ?? [],
+                  version: marks.version.map { String(cString: $0) } ?? "")
     }
 }
 
@@ -661,6 +675,22 @@ final class Engine {
         return (0..<Int(count)).map { (marks[$0].id, Photo.Marks(marks[$0])) }
     }
 
+    /// One more version of each of these photos, which begins as the photo is now. `done` comes to the
+    /// main thread with those that could be stored, in the same order. One step for undo().
+    func newVersions(of photos: [Int32], _ done: @escaping ([Photo]) -> Void) {
+        final class Box { let done: ([Photo]) -> Void; init(_ done: @escaping ([Photo]) -> Void) { self.done = done } }
+        let box = Unmanaged.passRetained(Box(done))
+        let isAccepted = handle.map {
+            tt_new_versions($0, photos, Int32(photos.count), { context, items, count in
+                let box = Unmanaged<Box>.fromOpaque(context!).takeRetainedValue()
+                let all = items.map { items in (0..<Int(count)).map { Photo(items[$0]) } } ?? []
+                DispatchQueue.main.async { box.done(all) }
+            }, box.toOpaque())
+        } ?? false
+        if !isAccepted { DispatchQueue.main.async { box.takeRetainedValue().done([]) } }
+    }
+    func nameVersion(_ name: String, of photo: Int32) -> Changes { changes { tt_name_version($0, photo, name, $1) } }
+
     /// The camera's own picture in a raw file, on any thread.
     static func preview(_ path: String, atLeast pixels: Int) -> Data? {
         var bytes: UnsafeMutableRawPointer?, length = 0, width: Int32 = 0, height: Int32 = 0
@@ -695,8 +725,8 @@ final class Engine {
         if !isAccepted { box.release() }
     }
 
-    /// Photos whose files have other names now. All are stored or none. Only
-    /// inside between().
+    /// Photos whose files have other names now, with all their versions. All are stored or
+    /// none. Only inside between().
     func setNames(_ names: [(id: Int32, name: String)]) -> Bool {
         guard let handle else { return false }
         guard !names.isEmpty else { return true }
