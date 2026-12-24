@@ -369,15 +369,21 @@ static const char *_edits_for_hdr(const dt_imgid_t id, const char *controls)
   g_free(text);
   if(!good) return failed;
 
-  dt_develop_t dev;
-  dt_dev_init(&dev, FALSE);
-  dt_dev_load_image(&dev, id);
-  adjust_t *a = adjust_begin(&dev);
+  // as the bridge opens a photo for the view
+  dt_develop_t *dev = g_malloc0(sizeof(dt_develop_t)), *const before = darktable.develop;
+  dt_dev_init(dev, TRUE);
+  dev->gui_attached = FALSE;
+  dev->full.dev = dev;
+  darktable.develop = dev;
+  dt_dev_load_image(dev, id);
+  adjust_t *a = adjust_begin(dev);
   adjust_view(a, TRUE, -1);
   adjust_apply(a, adjust_stored(a));
-  if(adjust_scale(a) != 1.0f) dt_dev_write_history_ext(&dev, id);
+  if(adjust_scale(a) != 1.0f) dt_dev_write_history_ext(dev, id);
+  darktable.develop = before;
   adjust_end(a);
-  dt_dev_cleanup(&dev);
+  dt_dev_cleanup(dev);
+  g_free(dev);
   return NULL;
 }
 
