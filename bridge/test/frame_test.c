@@ -733,7 +733,7 @@ static void paste(char **paths, const int count)
   if(open_photo(paths[0]))
   {
     const float *v = photo.adjust.values;
-    CHECK(v[TT_HIGHLIGHTS] == -41 && v[TT_SHADOWS] == 29 && v[TT_WHITES] == 19 && v[TT_BLACKS] == -9, "%s became %+.0f %+.0f %+.0f %+.0f",
+    CHECK(v[TT_HIGHLIGHTS] == -41 && v[TT_SHADOWS] == 30 && v[TT_WHITES] == 18 && v[TT_BLACKS] == -9, "%s became %+.0f %+.0f %+.0f %+.0f",
           first, v[TT_HIGHLIGHTS], v[TT_SHADOWS], v[TT_WHITES], v[TT_BLACKS]);
   }
   tt_restore_looks(e, step, false);

@@ -531,6 +531,8 @@ static void films(const char *path)
   a.values[TT_GRAIN] = 60;
   set(&a);
   CHECK(difference(with, last, NULL) == 0, "Grain does nothing on top of a film's own");
+  a.values[TT_GRAIN] = 0;
+  set(&a);
   tt_close(e);
   tt_wait(e);
   open_photo(path);
