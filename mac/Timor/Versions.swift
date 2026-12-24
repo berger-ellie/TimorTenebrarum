@@ -42,7 +42,8 @@ struct VersionPick: View {
 private struct VersionName: View {
     @ObservedObject var library: Library
     let photo: Photo
-    @State private var name = "", problem: String?
+    @State private var name = ""
+    @State private var problem: String?
     @FocusState private var isTyping: Bool
 
     var body: some View {

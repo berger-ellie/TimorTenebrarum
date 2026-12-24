@@ -12,8 +12,6 @@ import SwiftUI
 
 struct Sidebar: View {
     @ObservedObject var library: Library
-    /// The colors are getting names.
-    @State private var isNaming = false
 
     var body: some View {
         ScrollView {
@@ -93,8 +91,8 @@ struct Sidebar: View {
         }
         VStack(alignment: .leading, spacing: 7) {
             title("Color label", library.name(of: photo.marks.label))
-            if isNaming {
-                LabelNames(library: library) { isNaming = false; library.takeKeys() }
+            if library.isNamingLabels {
+                LabelNames(library: library)
             } else {
                 // words of one's own need more room than "Yellow"
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: library.labelNames.isEmpty ? 3 : 2), spacing: 6) {
@@ -114,7 +112,7 @@ struct Sidebar: View {
                         .accessibilityAddTraits(photo.marks.label == label ? .isSelected : [])
                     }
                 }
-                Button("Name the colors…") { isNaming = true }.buttonStyle(.plain).focusable(false)
+                Button("Name the colors…") { library.isNamingLabels = true }.buttonStyle(.plain).focusable(false)
                     .foregroundStyle(Color.secondaryText).underline()
                     .help("Say what each color means to you, such as To the client")
             }

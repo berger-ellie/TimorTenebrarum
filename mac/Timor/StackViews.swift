@@ -177,7 +177,6 @@ extension Stacks.Place {
 /// The colors, each with a line for what it means to the user.
 struct LabelNames: View {
     @ObservedObject var library: Library
-    let close: () -> Void
     @State private var names: [Int: String] = [:]
     @FocusState private var typing: Int?
 
@@ -203,5 +202,10 @@ struct LabelNames: View {
     private func done() {
         library.setLabelNames(names)
         close()
+    }
+
+    private func close() {
+        library.isNamingLabels = false
+        library.takeKeys()
     }
 }

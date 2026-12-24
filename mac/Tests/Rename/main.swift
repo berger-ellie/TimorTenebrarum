@@ -195,9 +195,9 @@ func files(_ work: String) {
          ["IMG_1.CR3": "x_001.CR3", "IMG_1.JPG": "x_001.JPG", "IMG_1.CR3.xmp": "x_001.CR3.xmp", "IMG_1_01.CR3.xmp": "x_001_01.CR3.xmp",
           "IMG_1_12.CR3.xmp": "x_001_12.CR3.xmp", "IMG_1.CR3.dtdata": "x_001.CR3.dtdata", "IMG_1_01.CR3.dtdata": "x_001_01.CR3.dtdata",
           "IMG_1.JPG.xmp": "x_001.JPG.xmp", "IMG_1.WAV": "x_001.WAV", "IMG_1.CR3.pp3": "x_001.CR3.pp3", "IMG_2.CR3": "x_002.CR3", "IMG_2.xmp": "x_002.xmp"])
-    let versions = p.source(["IMG_2.CR3", "IMG_2.CR3", "IMG_10.CR3"])
-    same("two versions of one photo have one file, and one number", RenamePlan(versions, numbered, job: "").rows.map(\.new), ["x_001.CR3", "x_001.xmp", "x_002.CR3", "x_002.CR3.xmp"])
-    same("and count once", [versions.asked, RenamePlan(versions, numbered, job: "").photos], [2, 2])
+    let bothVersions = p.source(["IMG_2.CR3", "IMG_2.CR3", "IMG_10.CR3"])
+    same("two versions of one photo have one file, and one number", RenamePlan(bothVersions, numbered, job: "").rows.map(\.new), ["x_001.CR3", "x_001.xmp", "x_002.CR3", "x_002.CR3.xmp"])
+    same("and count once", [bothVersions.asked, RenamePlan(bothVersions, numbered, job: "").photos], [2, 2])
     var made = RenamePlan(p.source(["IMG_1.CR3", "IMG_2.CR3"]), numbered, job: "")
     check("the window tells what goes along: \(made.notes)", made.notes.count == 3 && made.photos == 3)
     same("both halves chosen count once", RenamePlan(p.source(["IMG_1.CR3", "IMG_1.JPG", "IMG_2.CR3"]), numbered, job: "").rows.map(\.new).filter { $0.hasSuffix("CR3") },

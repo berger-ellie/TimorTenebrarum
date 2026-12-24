@@ -55,6 +55,8 @@ final class Library: ObservableObject {
     @Published private(set) var albums = SmartAlbums()
     /// What the user calls the color labels, by their numbers.
     @Published private(set) var labelNames: [Int: String] = [:]
+    /// The colors are getting names, in the sidebar.
+    @Published var isNamingLabels = false
     /// All tags with how many photos have them, and the ones used last.
     @Published private(set) var tags: [String: Int] = [:]
     @Published private(set) var recentTags: [String] = []
