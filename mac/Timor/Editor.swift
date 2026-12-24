@@ -25,7 +25,7 @@ struct Edits: Equatable {
 @MainActor
 final class Editor: ObservableObject {
     enum Panel: String, CaseIterable, Codable {
-        case whiteBalance = "White balance", light = "Light", presence = "Presence", toneCurves = "Tone curves"
+        case frame = "Frame", whiteBalance = "White balance", light = "Light", presence = "Presence", toneCurves = "Tone curves"
         case color = "Color", colorCurves = "Color curves", pointColor = "Point color", finish = "Detail and finish"
 
         /// The ones an area has.
@@ -46,12 +46,18 @@ final class Editor: ObservableObject {
     /// The area that the panels are for, or nil for the photo.
     @Published private(set) var target: Int32?
     @Published private(set) var problem: String?
+    /// A look is on its way to this photo.
+    @Published var isLocked = false { didSet { if isLocked, !oldValue { finish() } } }
     /// Something to tell about the last action, until the next one.
     @Published private(set) var notice: String?
     @Published private(set) var showsOriginal = false
     /// What the next click into the photo is for.
     @Published private(set) var picking: Picking?
-    enum Picking: Equatable { case white, curve(Curve), color, areaColor }
+    enum Picking: Equatable { case white, curve(Curve), color, areaColor, level }
+    /// The whole photo shows, and the crop on it can be dragged.
+    @Published private(set) var isCropping = false
+    /// The shape has been chosen as a custom one, even if it has a name.
+    @Published private var isCustomShape = false
     @Published private(set) var isFit = true
     /// How much brighter than white the screen can go, 1 if it can't.
     @Published private(set) var brightest = 1.0
@@ -67,9 +73,12 @@ final class Editor: ObservableObject {
     @Published private var chosenColor = 0
     /// The settings one step deeper that are open.
     @Published var openDetails: Set<Detail> = []
-    enum Detail { case ranges, noise, sharpness, film, mask }
+    enum Detail { case ranges, noise, sharpness, film, mask, perspective, lens }
     /// Why the last file was no LUT, until another one is chosen.
     @Published private(set) var lutProblem: String?
+    /// Those that fit the camera of the open photo, once somebody has asked.
+    @Published var isChoosingLens = false { didSet { if isChoosingLens { findLenses() } } }
+    @Published private(set) var lenses: (camera: String, all: [Lens])?
     /// The copy of this photo's LUT is gone.
     @Published private(set) var isLUTMissing = false
     /// The films there is data for, and the papers to print them on.
@@ -84,6 +93,8 @@ final class Editor: ObservableObject {
     var onChange: ((UInt64) -> Void)? // for the measurements
     var onOpened: () -> Void = {}
 
+    /// Over the photo.
+    private(set) var crop: CropView?
     private(set) var lastChange: UInt64 = 0          // pictures say which one they show
     private var before: Edits?                       // while a slider is dragged
     private var pending: (photo: Int32, edits: Edits)? // for a photo that is not open yet
@@ -101,9 +112,11 @@ final class Editor: ObservableObject {
         self.engine = engine
         view = PhotoView(device: MTLCreateSystemDefaultDevice())
         scopes = Scopes(engine: engine)
+        crop = view.map { CropView(self, $0) }
         engine.onOpened = { [weak self] in self?.opened($0, $1) }
         engine.onFrame = { [weak self] in self?.show($0) }
         engine.onWhite = { [weak self] in self?.found($1, of: $0) }
+        engine.onUpright = { [weak self] in self?.found(upright: $1, of: $0) }
         engine.onCurve = { [weak self] in self?.told($0) }
         engine.onColor = { [weak self] in self?.found(color: $1, of: $0) }
         headroom.onChange = { [weak self] in
@@ -229,7 +242,8 @@ final class Editor: ObservableObject {
         new[TT_PRESERVE_COLOR] = Float(TT_PRESERVE_BY_BRIGHTEST.rawValue)
         new[TT_TONE] = Float(TT_SMOOTH.rawValue)
         new[TT_TEMPERATURE] = 5000
-        for (control, start) in [(TT_NOISE_BRIGHTNESS, 100), (TT_NOISE_COLOR, 100), (TT_SHARP_RADIUS, 2), (TT_SHARP_THRESHOLD, 10),
+        for (control, start) in [(TT_SHAPE_WIDTH, 1), (TT_SHAPE_HEIGHT, 1), (TT_CROP_ASPECT, 1), (TT_CROP_SIZE, 1), (TT_CROP_X, 0.5), (TT_CROP_Y, 0.5),
+                                 (TT_NOISE_BRIGHTNESS, 100), (TT_NOISE_COLOR, 100), (TT_SHARP_RADIUS, 2), (TT_SHARP_THRESHOLD, 10),
                                  (TT_LUT_STRENGTH, 100), (TT_GRAIN_SIZE, 50), (TT_VIGNETTE_SIZE, 50), (TT_VIGNETTE_SOFTNESS, 50),
                                  (TT_FILM_GLOW, 100), (TT_FILM_GRAIN, 100)] as [(tt_control, Float)] {
             new[control] = start
@@ -267,6 +281,9 @@ final class Editor: ObservableObject {
             }
             opened = new
             edits = Edits(adjust: new.adjust, areas: new.areas, retouch: new.retouch)
+            isCustomShape = false
+            outlines = []
+            keepOutline()
             areas.photoChanged()
             if let pending, pending.photo == new.id { apply(pending.edits) }
             pending = nil
@@ -287,19 +304,19 @@ final class Editor: ObservableObject {
 
     private func show(_ frame: Frame) {
         guard frame.info.photo == photo?.id, let view else { return }
-        let isFirst = view.picture == nil
+        let isFirst = view.picture == nil, before = (view.shown?.full_width, view.shown?.full_height)
         view.show(frame)
+        crop?.refresh()
         if frame.info.headroom > 1 || isHDR { headroom.pictureShown() }
         // a photo smaller than the view is not made larger
-        if isFirst { look() }
+        if isFirst || before != (frame.info.full_width, frame.info.full_height) { look() }
     }
-
-    private var lastLook = (width: 0, height: 0)
 
     /// Tell the engine what the view shows.
     private func look() {
         guard let view, view.size.width > 0 else { return }
         var (width, height) = view.size
+        if isCropping { (width, height) = (max(width - 2 * view.inset, 64), max(height - 2 * view.inset, 64)) }
         if let center = view.center { return engine.show(width: width, height: height, zoom: 1, center: center) }
         if let info = view.picture?.info, info.photo == photo?.id, info.full_width > 0 {
             let full = (width: Int(info.full_width), height: Int(info.full_height))
@@ -308,7 +325,7 @@ final class Editor: ObservableObject {
         engine.fit(width: width, height: height)
     }
 
-    func toggleZoom() { if opened != nil { view?.toggleZoom() } }
+    func toggleZoom() { if opened != nil, !isCropping { view?.toggleZoom() } }
     func fit() { view?.look(at: nil) }
 
     func setOriginal(_ shows: Bool) {
@@ -316,6 +333,7 @@ final class Editor: ObservableObject {
         showsOriginal = shows
         engine.showOriginal(shows)
         areas.maskChanged()
+        crop?.refresh()
     }
 
     /// SDR or HDR, for this photo. It only changes the view.
@@ -328,7 +346,7 @@ final class Editor: ObservableObject {
 
     /// A slider, a wheel or a point is held down. Everything until end() is one step.
     func begin() {
-        guard opened != nil, before == nil else { return }
+        guard opened != nil, !isLocked, before == nil else { return }
         prepare()
         before = edits
         view?.isHurrying = true
@@ -336,14 +354,17 @@ final class Editor: ObservableObject {
     }
 
     func set(_ values: [(tt_control, Float)]) {
-        guard opened != nil else { return }
+        guard opened != nil, !isLocked else { return }
         if before == nil { begin() } // undo in the middle of a drag has ended it
         var new = adjust
         for (control, value) in values {
             let range = Adjust.range(control)
             new[control] = min(max(value, range.lowerBound), range.upperBound)
         }
-        if let first = values.first?.0 { turnOn(first, &new) }
+        if let first = values.first?.0 {
+            turnOn(first, &new)
+            isStraightening = [TT_STRAIGHTEN, TT_VERTICAL, TT_HORIZONTAL].contains(first)
+        }
         send(new)
     }
 
@@ -354,7 +375,7 @@ final class Editor: ObservableObject {
     func set(retouch work: (inout Retouch) -> Void) { drag { work(&$0.retouch) } }
 
     private func drag(_ work: (inout Edits) -> Void) {
-        guard opened != nil else { return }
+        guard opened != nil, !isLocked else { return }
         if before == nil { begin() }
         var new = edits
         work(&new)
@@ -364,18 +385,20 @@ final class Editor: ObservableObject {
     func end() {
         guard let old = before else { return }
         before = nil
+        isStraightening = false
         view?.isHurrying = false
         engine.dragEnded()
         remember(old)
         updateRange()
         areas.dragEnded()
+        crop?.refresh()
     }
 
     var isDragging: Bool { before != nil }
 
     /// Something that happens in one go.
     func changeEdits(_ work: (inout Edits) -> Void) {
-        guard opened != nil else { return }
+        guard opened != nil, !isLocked else { return }
         end()
         prepare()
         let old = edits
@@ -426,6 +449,7 @@ final class Editor: ObservableObject {
         updateHDR()
         if isGray != wasGray { watchCurves() }
         tellEngine(from: old)
+        keepOutline()
         onChange?(lastChange)
     }
 
@@ -451,7 +475,10 @@ final class Editor: ObservableObject {
     /// The panels are for something else now.
     private func stop() {
         end()
+        setCropping(false)
         stopPicking()
+        asksForUpright = false
+        isChoosingLens = false
         selection = nil
         chosenColor = 0
     }
@@ -475,6 +502,8 @@ final class Editor: ObservableObject {
         if new.areas != old.areas { areas.show(whatChangedFrom: old.areas) }
         if new.retouch != old.retouch { retouching.open() }
         watchCurves()
+        isCustomShape = false
+        keepOutline()
     }
 
     /// Undo and redo: for the open photo at once, for another one when it is open.
@@ -483,6 +512,17 @@ final class Editor: ObservableObject {
         areas.stopHalfDone()
         prepare()
         if opened?.id == id { apply(new) } else { pending = (id, new) }
+    }
+
+    /// The engine has given the open photo another look.
+    func take(_ new: Adjust) {
+        guard opened != nil else { return }
+        lastChange += 1 // as it has counted
+        edits.adjust = new
+        updateHDR()
+        watchCurves()
+        isCustomShape = false
+        keepOutline()
     }
 
     /// An undo waits for its photo, and the next one has to wait too.
@@ -511,6 +551,7 @@ final class Editor: ObservableObject {
         for control in panel.controls where panel != .color || target != nil || Self.gray.contains(control) == isGray { new[control] = start[control] }
         for curve in panel.curves where !isGray || Curve.grays.contains(curve) { new[curve.raw] = start[curve.raw] }
         if panel == .finish { (new.lut, new.film, new.paper) = (start.lut, start.film, start.paper) }
+        if panel == .frame { new.lens = start.lens }
         if panel == .pointColor { for k in 0..<Adjust.mostColors { new[point: k] = start[point: k] } }
         new[panel.power] = 1
         if panel == .light { // the one for black and white or the one for color, whichever shows
@@ -624,8 +665,13 @@ final class Editor: ObservableObject {
         case .curve: "Click a place in the photo to get a point for it on the curve."
         case .color: "Click the color in the photo that you want to change."
         case .areaColor: "Click the color in the photo that the area should have."
+        case .level: "Draw a line along something that should be level or upright, like the horizon or a wall."
         }
-        view?.onPick = { [weak self] place in self?.picked(place) }
+        if what != .level {
+            setCropping(false)
+            view?.onPick = { [weak self] place in self?.picked(place) }
+        }
+        crop?.refresh()
     }
 
     func stopPicking() {
@@ -636,6 +682,7 @@ final class Editor: ObservableObject {
         asksForWhite = false
         asksForColor = false
         if wasForArea { areas.stop() }
+        crop?.refresh()
     }
 
     private func picked(_ place: CGPoint) {
@@ -657,8 +704,185 @@ final class Editor: ObservableObject {
         case .color, .areaColor:
             asksForColor = true
             engine.findColor(at: place)
-        case nil: break
+        case .level, nil: break
         }
+    }
+
+    // MARK: frame
+
+    /// Pictures come a little later than the changes they show. What is only about the
+    /// crop is right for all of them.
+    private var outlines: [(change: UInt64, now: Adjust)] = []
+
+    private func keepOutline() {
+        outlines = outlines.suffix(63) + [(lastChange, edits.adjust)]
+        crop?.refresh()
+    }
+
+    private static let ways = [TT_FRAME, TT_LENS, TT_LENS_FOCAL, TT_TURN, TT_STRAIGHTEN, TT_VERTICAL, TT_HORIZONTAL]
+
+    /// Where the crop is in the picture with this change.
+    func outline(at change: UInt64) -> Outline? {
+        guard let opened, let then = (outlines.last { $0.change <= change } ?? outlines.first)?.now else { return nil }
+        return Outline(opened.sheet, Self.ways.allSatisfy { then[$0] == edits.adjust[$0] } ? edits.adjust : then)
+    }
+
+    /// As it is now.
+    var outline: Outline? { opened.map { Outline($0.sheet, edits.adjust) } }
+
+    /// Lines to compare with show while one of these moves.
+    private(set) var isStraightening = false
+
+    /// Straighten the photo and its perspective by the lines that are in it.
+    func findUpright() {
+        guard opened != nil, !isLocked else { return }
+        end()
+        stopPicking()
+        prepare()
+        asksForUpright = true
+        engine.findUpright()
+    }
+    private var asksForUpright = false
+
+    private func found(upright: (straighten: Float, vertical: Float, horizontal: Float)?, of id: Int32) {
+        guard asksForUpright, id == opened?.id else { return }
+        asksForUpright = false
+        guard let upright else { notice = "There are not enough straight lines in this photo to go by."; return }
+        change {
+            $0[TT_FRAME] = 1
+            ($0[TT_STRAIGHTEN], $0[TT_VERTICAL], $0[TT_HORIZONTAL]) = upright
+        }
+        notice = nil
+    }
+
+    func setCropping(_ crops: Bool) {
+        guard crops != isCropping, opened != nil && !isLocked && !isLocal || !crops else { return }
+        end()
+        if crops {
+            stopPicking()
+            prepare()
+            if !isFit { view?.look(at: nil) }
+            if !isOn(.frame) { turn(.frame, on: true) } // else there is no crop to see
+        }
+        isCropping = crops
+        engine.showWhole(crops)
+        look()
+        crop?.refresh()
+    }
+
+    func dragCrop(_ handle: tt_handles, by way: CGSize, from start: Adjust) {
+        guard let opened else { return }
+        if before == nil { begin() }
+        let moved = start.draggingCrop(handle, by: way, opened.sheet)
+        var new = adjust
+        for control in Self.cropping { new[control] = moved[control] }
+        send(new)
+    }
+
+    private static let cropping = [TT_CROP_SHAPE, TT_SHAPE_WIDTH, TT_SHAPE_HEIGHT, TT_CROP_ASPECT, TT_CROP_SIZE, TT_CROP_X, TT_CROP_Y]
+
+    /// If a part of the photo was cut off by the user.
+    var isCropped: Bool {
+        guard let start = opened?.start else { return false }
+        return Self.cropping.contains { adjust[$0] != start[$0] }
+    }
+
+    /// Straightening stays.
+    func uncrop() {
+        isCustomShape = false
+        reset(Self.cropping)
+    }
+
+    enum Shape: Equatable {
+        case original, free, fixed(Float, Float), custom(Float, Float)
+
+        /// nil is a line between them.
+        static let menu: [Shape?] = [.original, .free, nil, .fixed(1, 1), .fixed(4, 5), .fixed(5, 4), .fixed(3, 2), .fixed(2, 3), .fixed(16, 9), .fixed(9, 16),
+                                     nil, .custom(0, 0)]
+
+        var name: String {
+            switch self {
+            case .original: "Original"
+            case .free: "Free"
+            case .fixed(let width, let height): "\(Int(width)):\(Int(height))"
+            case .custom: "Custom"
+            }
+        }
+    }
+
+    var shape: Shape {
+        let width = adjust[TT_SHAPE_WIDTH], height = adjust[TT_SHAPE_HEIGHT], fixed = Shape.fixed(width, height)
+        return switch tt_crop_shape(UInt32(adjust[TT_CROP_SHAPE])) {
+        case TT_SHAPE_FREE: .free
+        case TT_SHAPE_FIXED: isCustomShape || !Shape.menu.contains(fixed) ? .custom(width, height) : fixed
+        default: .original
+        }
+    }
+
+    /// Shows the crop too, because its place matters.
+    func use(_ shape: Shape) {
+        guard let opened else { return }
+        setCropping(true)
+        // a custom one begins as what is there
+        var (kind, width, height) = (TT_SHAPE_FIXED, Float(1), Float(1))
+        switch shape {
+        case .original: kind = TT_SHAPE_ORIGINAL
+        case .free: kind = TT_SHAPE_FREE
+        case .fixed(let w, let h): (width, height) = (w, h)
+        case .custom(0, 0):
+            if case .fixed(let w, let h) = self.shape { (width, height) = (w, h) }
+            else if let box = outline?.box { (width, height) = box.width > box.height ? (Float((box.width / box.height * 100).rounded() / 100), 1) : (1, Float((box.height / box.width * 100).rounded() / 100)) }
+        case .custom(let w, let h):
+            let range = Adjust.range(TT_SHAPE_WIDTH)
+            (width, height) = (min(max(w, range.lowerBound), range.upperBound), min(max(h, range.lowerBound), range.upperBound))
+            // the number that was typed gives way if that would be too long a strip
+            let longest = Float(TT_LONGEST_SHAPE)
+            if case .custom(w, _) = self.shape { height = min(max(height, width / longest), width * longest) }
+            else { width = min(max(width, height / longest), height * longest) }
+        }
+        if case .custom = shape { isCustomShape = true } else { isCustomShape = false }
+        change {
+            $0.shapeCrop(kind, width, height, opened.sheet)
+            $0[TT_FRAME] = 1
+        }
+    }
+
+    func swapCrop() {
+        change {
+            $0.swapCrop()
+            $0[TT_FRAME] = 1
+        }
+    }
+
+    func turn(_ how: tt_turning) {
+        guard opened != nil else { return }
+        // the same place stays in the middle at 100 %
+        if let c = view?.center {
+            let place = switch how {
+            case TT_TURN_LEFT: CGPoint(x: c.y, y: 1 - c.x)
+            case TT_TURN_RIGHT: CGPoint(x: 1 - c.y, y: c.x)
+            case TT_FLIP_ACROSS: CGPoint(x: 1 - c.x, y: c.y)
+            default: CGPoint(x: c.x, y: 1 - c.y)
+            }
+            view?.look(at: place)
+        }
+        change {
+            $0.turn(how)
+            $0[TT_FRAME] = 1
+        }
+    }
+
+    /// Somebody has drawn a line between two places in what shows; none if it was too short.
+    func level(_ line: (from: CGPoint, to: CGPoint)?) {
+        guard let opened, let line, let shown = view?.shown, let outline = outline(at: shown.change) else {
+            notice = "That was too short to tell. Draw a longer line."
+            return
+        }
+        let area = shown.uncropped ? CGRect(origin: .zero, size: outline.whole) : outline.box
+        func pixel(_ p: CGPoint) -> CGPoint { CGPoint(x: area.minX + p.x * area.width, y: area.minY + p.y * area.height) }
+        let angle = adjust.leveling(pixel(line.from), pixel(line.to), opened.sheet)
+        stopPicking()
+        set(TT_STRAIGHTEN, to: angle)
     }
 
     // MARK: curves
@@ -876,6 +1100,31 @@ final class Editor: ObservableObject {
         if missing != isLUTMissing { isLUTMissing = missing }
     }
 
+    // MARK: the lens
+
+    /// Ask for the lenses that fit the open photo. They come a moment later.
+    func findLenses() {
+        guard let opened, lenses?.camera != opened.camera else { return }
+        lenses = nil
+        let engine = engine
+        Task { [weak self] in
+            let all = await Task.detached { engine.lenses(for: opened.id) }.value
+            guard let self, self.opened?.camera == opened.camera else { return }
+            lenses = (opened.camera, all)
+        }
+    }
+
+    /// Correct the photo as one that was taken with this lens, or with nil as the file says.
+    func useLens(_ lens: Lens?) {
+        change {
+            $0.lens = lens?.id ?? ""
+            $0[TT_LENS] = lens == nil ? opened?.start[TT_LENS] ?? 0 : 1
+            // a zoom could have been at any length
+            $0[TT_LENS_FOCAL] = lens.map { $0.zooms && (opened?.focalLength ?? 0) <= 0 ? $0.lengths.lowerBound : 0 } ?? 0
+            if lens != nil { $0[TT_FRAME] = 1 }
+        }
+    }
+
     // MARK: film
 
     /// The photo's film. One that there is no data for changes nothing.
@@ -906,9 +1155,26 @@ final class Editor: ObservableObject {
 }
 
 extension Editor.Panel {
+    /// As the engine numbers them.
+    var bit: UInt32 {
+        let number = switch self {
+        case .frame: TT_PANEL_FRAME
+        case .whiteBalance: TT_PANEL_WHITE_BALANCE
+        case .light: TT_PANEL_LIGHT
+        case .presence: TT_PANEL_PRESENCE
+        case .toneCurves: TT_PANEL_TONE_CURVES
+        case .color: TT_PANEL_COLOR
+        case .colorCurves: TT_PANEL_COLOR_CURVES
+        case .pointColor: TT_PANEL_POINT_COLOR
+        case .finish: TT_PANEL_FINISH
+        }
+        return 1 << number.rawValue
+    }
+
     /// The panel's own switch.
     var power: tt_control {
         switch self {
+        case .frame: TT_FRAME
         case .whiteBalance: TT_WHITE_BALANCE
         case .light: TT_LIGHT
         case .presence: TT_PRESENCE
@@ -923,6 +1189,8 @@ extension Editor.Panel {
     /// All that Reset sets back.
     var controls: [tt_control] {
         switch self {
+        case .frame: [TT_LENS, TT_LENS_FOCAL, TT_TURN, TT_STRAIGHTEN, TT_VERTICAL, TT_HORIZONTAL, TT_CROP_SHAPE, TT_SHAPE_WIDTH, TT_SHAPE_HEIGHT,
+                      TT_CROP_ASPECT, TT_CROP_SIZE, TT_CROP_X, TT_CROP_Y]
         case .whiteBalance: [TT_WHITE_CHOSEN, TT_TEMPERATURE, TT_TINT]
         case .light: [TT_EXPOSURE, TT_HIGHLIGHTS, TT_SHADOWS, TT_WHITES, TT_BLACKS]
         case .presence: [TT_TEXTURE, TT_CLARITY, TT_DEHAZE]

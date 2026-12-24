@@ -63,7 +63,7 @@ final class MaskTools: PhotoTool {
 
     /// Where in the camera's picture a point of the view is.
     private func source(at point: CGPoint) -> Place? {
-        guard let places, let place = view.placeBeyond(at: point) else { return nil }
+        guard let places, let place = view.anyPlace(at: point) else { return nil }
         return places.source(of: Place(place.x, place.y))
     }
 

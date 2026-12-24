@@ -49,6 +49,7 @@ struct EditSidebar: View {
                             }
                         }
                     }
+                    .disabled(editor.isLocked).opacity(editor.isLocked ? 0.45 : 1)
                 }
             }
         }

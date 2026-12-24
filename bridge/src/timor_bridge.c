@@ -15,10 +15,13 @@
 #include "deliver.h"
 #include "film.h"
 #include "live_scopes.h"
+#include "lens.h"
 #include "library.h"
+#include "looks.h"
 #include "lut.h"
 #include "objects.h"
 #include "spots.h"
+#include "upright.h"
 
 #include "common/colorspaces.h"
 #include "common/darktable.h"
@@ -228,6 +231,16 @@ typedef struct _change_t
   double value;
 } _change_t;
 
+/* a look for many photos, or the way back */
+typedef struct _pasting_t
+{
+  tt_pasting news;
+  GArray *photos; // dt_imgid_t; NULL for the way back
+  char *look;
+  uint32_t panels;
+  gboolean after; // the way back: to how they were after the step
+} _pasting_t;
+
 /* a small picture of the photo as it is somewhere on its way, 4 floats a pixel */
 typedef struct picture_t { float *pixels; int width, height; } picture_t;
 
@@ -258,6 +271,9 @@ struct tt_engine
   dt_imgid_t open_id; // to open instead of a path
   gboolean close;
   GQueue *files; // what to save, in order: "e" or "s" and the path
+  GQueue *pastings; // _pasting_t, in order
+  gboolean stop_pasting;
+  int32_t steps; // how many there were
   GQueue *works; // of engine_between()
   GArray *changes;
   uint64_t change; // the newest one asked for
@@ -276,7 +292,8 @@ struct tt_engine
   gboolean adjusted; // they changed and are not in dev yet
   gboolean unstored; // they are not in the library yet
   gboolean original; // show the photo without them
-  gboolean find_white;
+  gboolean whole;    // and with what is around the crop
+  gboolean find_white, find_upright;
   int scopes_kinds;
   gboolean scopes_due; // they are not from darktable's own picture for them yet
   float white_x, white_y;
@@ -301,11 +318,14 @@ struct tt_engine
   gboolean zoomed; // the picture shown is a part
   gboolean unwritten; // settings from tt_set() are not in the library yet
   gboolean has_original; // dev is without the user's adjustments now
+  gboolean uncropped;    // and without the crop
+  tt_adjust shown;       // the adjustments that are in dev
   scopes_t *scopes;
   gboolean tells_times;  // of every render, for tests: TIMOR_TIMES in the environment
   double scopes_at, scopes_ms; // when darktable's picture for them was made
   double scopes_step_ms;       // and how long it takes in a drag of the control in focus, or 0
   tt_frame scopes_about;
+  uint64_t geometry; // where in the photo each place of the picture is, see adjust_geometry()
   picture_t plain; // the photo before white balance, or nothing
   float plain_dehaze; // how much haze was removed from it
   haze_t haze[TT_AREAS + 1]; // of the photo, and by the id of those of the areas
@@ -322,6 +342,7 @@ struct tt_engine
   char kept[64];            // the module whose full size input is in the cache
   dt_colorspaces_color_profile_type_t output_type; // the photo's own
   int full_width, full_height;
+  int full_of[2];       // for a finished photo of this size
 };
 
 static double _now_ms(void)
@@ -367,6 +388,17 @@ static void _set_display(tt_engine *e, const float headroom)
   e->shown_headroom = headroom;
 }
 
+/* The user's adjustments into darktable's modules, or only their frame. */
+static gboolean _adjust(tt_engine *e, const gboolean original, const gboolean whole)
+{
+  adjust_view(e->adjust, e->wanted.values[TT_HDR] != 0.0f && e->headroom > 1.0f, e->shown_range, whole);
+  tt_adjust values = original ? *adjust_start(e->adjust) : e->wanted;
+  for(int c = TT_FRAME; c <= TT_CROP_Y; c++) values.values[c] = e->wanted.values[c];
+  e->uncropped = whole;
+  e->shown = values;
+  return adjust_apply(e->adjust, &values, original ? NULL : e->areas);
+}
+
 /* write the waiting changes into the photo; called with the lock held */
 static gboolean _apply(tt_engine *e, const gboolean original)
 {
@@ -392,9 +424,17 @@ static gboolean _apply(tt_engine *e, const gboolean original)
   g_array_set_size(e->changes, 0);
   // the view's own part first, as what follows is made for it
   const gboolean hdr = e->wanted.values[TT_HDR] != 0.0f && e->headroom > 1.0f;
-  const gboolean seen = adjust_view(e->adjust, hdr, e->shown_range), sized = areas_coarse(adjust_areas(e->adjust), e->moving);
+  const gboolean seen = adjust_view(e->adjust, hdr, e->shown_range, e->whole), sized = areas_coarse(adjust_areas(e->adjust), e->moving);
   if(seen || sized || e->adjusted || original != e->has_original)
-    any |= original ? adjust_apply(e->adjust, adjust_start(e->adjust), NULL) : adjust_apply(e->adjust, &e->wanted, e->areas);
+    any |= _adjust(e, original, e->whole);
+  const uint64_t geometry = adjust_geometry(e->adjust);
+  if(geometry != e->geometry)
+  {
+    // it is another picture now, with a size of its own
+    e->geometry = geometry;
+    e->full_width = e->full_height = 0;
+    g_clear_pointer(&e->plain.pixels, g_free);
+  }
   e->has_original = original;
   // seen from the original, they are still to come
   if(!original) e->adjusted = FALSE;
@@ -413,11 +453,20 @@ static void _write_history(tt_engine *e)
   areas_list_t *areas = areas_copy(e->areas);
   e->unstored = FALSE;
   if(any && adjust_refine(e->adjust, TRUE)) memset(e->ready, 0, sizeof(e->ready));
+  // while the crop is changed, the view is without it
+  const gboolean whole = any && e->whole;
+  if(whole) _adjust(e, FALSE, FALSE);
   pthread_mutex_unlock(&e->lock);
   gboolean edited = FALSE;
   const char *problem = any ? adjust_store(e->adjust, &values, areas, &edited) : NULL;
   areas_free(areas);
   if(!any) return;
+  if(whole)
+  {
+    pthread_mutex_lock(&e->lock);
+    _adjust(e, FALSE, TRUE);
+    pthread_mutex_unlock(&e->lock);
+  }
   e->unwritten = problem != NULL;
   dt_mipmap_cache_remove(e->imgid); // thumbnails that show it as it was
   if(e->callbacks.adjusted) e->callbacks.adjusted(e->context, e->imgid, edited, problem);
@@ -442,7 +491,7 @@ static void _close_photo(tt_engine *e)
   e->dev = NULL;
   e->adjust = NULL;
   e->imgid = NO_IMGID;
-  e->adjusted = e->unstored = e->original = e->find_white = e->find_color = e->scopes_due = FALSE;
+  e->adjusted = e->unstored = e->original = e->whole = e->find_white = e->find_upright = e->find_color = e->scopes_due = FALSE;
   g_clear_pointer(&e->clicks, g_free);
   e->shown_range = e->shown_mask = -1;
   e->curves_area = 0;
@@ -465,6 +514,26 @@ static void _close_photo(tt_engine *e)
   dt_mipmap_cache_evict_at_size(id, DT_MIPMAP_FULL);
 }
 
+/* NULL if the picture data could not be read */
+static dt_develop_t *_load_dev(tt_engine *e, const dt_imgid_t imgid)
+{
+  // load the raw data first: a develop without it cannot be used
+  dt_mipmap_buffer_t raw;
+  dt_mipmap_cache_get(&raw, imgid, DT_MIPMAP_FULL, DT_MIPMAP_BLOCKING, 'r');
+  dt_mipmap_cache_release(&raw);
+  library_store_again(e->library, imgid);
+  if(!library_loaded(imgid)) return NULL;
+
+  dt_develop_t *dev = g_malloc0(sizeof(dt_develop_t));
+  dt_dev_init(dev, TRUE);
+  dev->gui_attached = FALSE;
+  dev->full.dev = dev;
+  darktable.develop = dev;
+  dt_dev_load_image(dev, imgid);
+  return dev;
+}
+
+#define NOT_READ "the picture data could not be read"
 static const char *_load_photo(tt_engine *e, const char *path, dt_imgid_t imgid)
 {
   const char *problem = NULL;
@@ -473,28 +542,20 @@ static const char *_load_photo(tt_engine *e, const char *path, dt_imgid_t imgid)
 
   library_rest(e->library);
   library_set_open(e->library, imgid);
-  // load the raw data first: a develop without it cannot be used
-  dt_mipmap_buffer_t raw;
-  dt_mipmap_cache_get(&raw, imgid, DT_MIPMAP_FULL, DT_MIPMAP_BLOCKING, 'r');
-  dt_mipmap_cache_release(&raw);
-  library_store_again(e->library, imgid);
-  if(!library_loaded(imgid))
+  dt_develop_t *dev = _load_dev(e, imgid);
+  if(!dev)
   {
     library_set_open(e->library, NO_IMGID);
-    return "the picture data could not be read";
+    return NOT_READ;
   }
-
-  dt_develop_t *dev = g_malloc0(sizeof(dt_develop_t));
-  dt_dev_init(dev, TRUE);
-  dev->gui_attached = FALSE;
-  dev->full.dev = dev;
-  darktable.develop = dev;
-  dt_dev_load_image(dev, imgid);
   // loading leaves the modules at their defaults: fill in what darktable chose for
   // the photo, and the user's adjustments
   adjust_t *adjust = adjust_begin(dev);
   const areas_list_t *areas = areas_stored(adjust_areas(adjust));
   adjust_apply(adjust, adjust_stored(adjust), areas);
+  e->shown = *adjust_stored(adjust);
+  e->uncropped = FALSE;
+  e->geometry = adjust_geometry(adjust);
   dev->full.pipe->cache.mem_fraction = CACHE_SHARE;
   for(int k = 0; k <= TT_AREAS; k++) e->haze[k] = (haze_t){ .whole = { 0.0f, 0.0f, 0.0f, NAN } };
   dt_introspection_type_t type;
@@ -518,6 +579,7 @@ static void _open(tt_engine *e, const char *path, const dt_imgid_t id)
   _close_photo(e);
   const char *error = _load_photo(e, path, id);
   tt_photo photo = { 0 };
+  char lens[TT_NAME];
   if(!error)
   {
     const dt_image_t *image = &e->dev->image_storage;
@@ -525,6 +587,9 @@ static void _open(tt_engine *e, const char *path, const dt_imgid_t id)
                         .camera = image->camera_makermodel,
                         .raw = dt_image_is_rawprepare_supported(image),
                         .monochrome = dt_image_is_monochrome(image),
+                        .sheet = *adjust_sheet(e->adjust),
+                        .lens = lens_find(bridge_module(e->dev, "lens"), lens), .lens_name = lens,
+                        .focal_length = image->exif_focal_length, .aperture = image->exif_aperture,
                         .adjust = *adjust_stored(e->adjust), .start = *adjust_start(e->adjust),
                         .areas = e->areas->area, .area_count = e->areas->count, .retouch = e->areas->retouch };
   }
@@ -590,8 +655,33 @@ static float _middle_of_pixel(const float at, const int whole)
   return whole > 0 ? (floor((double)at * whole) + 0.5) / whole : at;
 }
 
+/* Where a place of the finished photo is in the file's picture. In a tilted photo the way
+ * there and the way back do not quite fit together, by up to half a pixel, and darktable
+ * will go back from here: so it is this way back that has to end at the place. */
+static void _to_file(tt_engine *e, float place[2])
+{
+  dt_dev_pixelpipe_t *pipe = e->dev->full.pipe;
+  float aim[2] = { place[0], place[1] };
+  for(int k = 0; k < 3; k++)
+  {
+    float there[2] = { aim[0], aim[1] };
+    dt_dev_distort_backtransform_plus(e->dev, pipe, 0, DT_DEV_TRANSFORM_DIR_ALL_GEOMETRY, there, 1);
+    float back[2] = { there[0], there[1] };
+    dt_dev_distort_transform_plus(e->dev, pipe, 0, DT_DEV_TRANSFORM_DIR_ALL_GEOMETRY, back, 1);
+    const float off_x = back[0] - place[0], off_y = back[1] - place[1];
+    if(k == 2 || (fabsf(off_x) < 0.05f && fabsf(off_y) < 0.05f))
+    {
+      place[0] = there[0];
+      place[1] = there[1];
+      return;
+    }
+    aim[0] -= off_x;
+    aim[1] -= off_y;
+  }
+}
+
 /* one picture, or NULL if it was interrupted or failed */
-static tt_frame *_render(tt_engine *e, const tt_view *view, const char *focus,
+static tt_frame *_render(tt_engine *e, const tt_view *view, const gboolean whole, const char *focus,
                          const int part)
 {
   dt_develop_t *dev = e->dev;
@@ -609,14 +699,16 @@ static tt_frame *_render(tt_engine *e, const tt_view *view, const char *focus,
   port->zoom = view->zoom <= 0.0f ? DT_ZOOM_FIT
              : view->zoom * scale == 1.0f ? DT_ZOOM_1 : DT_ZOOM_FREE;
   port->zoom_scale = view->zoom * scale;
+  // the last changes may have made it another picture, with another size
+  if(view->zoom > 0.0f && port->pipe->changed != DT_DEV_PIPE_UNCHANGED && port->pipe->processed_width)
+    dt_dev_pixelpipe_change(port->pipe, dev);
   // darktable wants the center as a place in the file's picture, which may be
   // turned another way
   const float middle_x = _middle_of_pixel(view->center_x, view->zoom * scale * port->pipe->processed_width),
               middle_y = _middle_of_pixel(view->center_y, view->zoom * scale * port->pipe->processed_height);
   float center[2] = { middle_x * port->pipe->processed_width,
                       middle_y * port->pipe->processed_height };
-  if(view->zoom > 0.0f)
-    dt_dev_distort_backtransform_plus(dev, port->pipe, 0, DT_DEV_TRANSFORM_DIR_ALL_GEOMETRY, center, 1);
+  if(view->zoom > 0.0f) _to_file(e, center);
   port->zoom_x = center[0];
   port->zoom_y = center[1];
 
@@ -660,6 +752,7 @@ static tt_frame *_render(tt_engine *e, const tt_view *view, const char *focus,
     frame->modules_ms = end - start;
     frame->photo = e->imgid;
     frame->original = e->has_original;
+    frame->uncropped = whole;
     frame->full_width = port->pipe->processed_width;
     frame->full_height = port->pipe->processed_height;
     frame->whole_width = whole_width;
@@ -669,6 +762,12 @@ static tt_frame *_render(tt_engine *e, const tt_view *view, const char *focus,
   }
   dt_frame_unref(picture);
   return frame;
+}
+
+/* the modules that decide what is kept of the photo */
+static gboolean _is_frame(const dt_iop_module_t *m)
+{
+  return !strcmp(m->op, "ashift") || !strcmp(m->op, "flip") || !strcmp(m->op, "crop");
 }
 
 /* a mask that a module of this pipe has found, one float for each pixel */
@@ -692,7 +791,7 @@ static picture_t _mask_in(const dt_dev_pixelpipe_t *pipe, const dt_iop_module_t 
 static picture_t _picture_with(tt_engine *e, const int order, const gboolean lights, const int size, const dt_iop_module_t *only,
                                float place[4])
 {
-  const gboolean mask = only && !dt_iop_module_is(only, "hazeremoval");
+  const gboolean haze = only && dt_iop_module_is(only, "hazeremoval"), mask = only && !haze;
   picture_t picture = { NULL };
   // the render that was asked to give up for this one has done so
   pthread_mutex_lock(&e->lock);
@@ -701,7 +800,10 @@ static picture_t _picture_with(tt_engine *e, const int order, const gboolean lig
   dt_mipmap_buffer_t raw;
   dt_mipmap_cache_get(&raw, e->imgid, DT_MIPMAP_FULL, DT_MIPMAP_BLOCKING, 'r');
   dt_dev_pixelpipe_t pipe;
-  const size_t most = (size_t)e->dev->image_storage.width * e->dev->image_storage.height;
+  // straightened and not cropped it can have more pixels than the file
+  tt_outline o;
+  tt_outline_of(adjust_sheet(e->adjust), &e->shown, &o);
+  const size_t most = MAX((size_t)e->dev->image_storage.width * e->dev->image_storage.height, (size_t)o.whole_width * o.whole_height);
   const int rows = MIN((size_t)size, most / size + 1);
   if(raw.buf && dt_dev_pixelpipe_init_thumbnail(&pipe, size, rows))
   {
@@ -712,7 +814,8 @@ static picture_t _picture_with(tt_engine *e, const int order, const gboolean lig
     for(GList *l = pipe.nodes; l; l = g_list_next(l))
     {
       dt_dev_pixelpipe_iop_t *piece = l->data;
-      if(piece->module->iop_order >= order
+      // haze is looked for in what is kept of the photo, as in an export
+      if((piece->module->iop_order >= order && !(haze && _is_frame(piece->module)))
          || (!lights && (dt_iop_module_is(piece->module, "exposure") || dt_iop_module_is(piece->module, "toneequal")))
          // rawprepare cuts off what is not picture, and has to
          || (place && (piece->module->operation_tags() & IOP_TAG_DISTORT) && !dt_iop_module_is(piece->module, "rawprepare"))
@@ -792,7 +895,7 @@ static uint64_t _before_haze(const tt_engine *e, const dt_iop_module_t *haze)
   for(GList *l = e->dev->iop; l; l = g_list_next(l))
   {
     const dt_iop_module_t *m = l->data;
-    if(!m->enabled || m->iop_order >= haze->iop_order) continue;
+    if(!m->enabled || (m->iop_order >= haze->iop_order && !_is_frame(m))) continue;
     hash = dt_hash(hash, m->op, strlen(m->op));
     hash = dt_hash(hash, m->params, m->params_size);
     dt_develop_blend_params_t blend = *m->blend_params;
@@ -815,6 +918,8 @@ static void _prepare_haze(tt_engine *e, const tt_view *view)
     if(!m) continue;
     m->data = h->whole;
     if(!m->enabled || h->of == _before_haze(e, m)) continue;
+    // what is around the crop is not a part of the photo
+    if(e->uncropped && !isnan(h->whole[3])) continue;
     const float exposure = _exposure(e);
     h->of = 0;
     if(view->zoom <= 0.0f)
@@ -830,7 +935,7 @@ static void _prepare_haze(tt_engine *e, const tt_view *view)
 /* Whose haze has to be looked for, or -1; called with the lock held, as the next one. */
 static int _haze_waits(const tt_engine *e)
 {
-  for(int k = 0; k <= TT_AREAS && !e->dragging; k++)
+  for(int k = 0; k <= TT_AREAS && !e->dragging && !e->whole; k++)
   {
     const dt_iop_module_t *m = _haze_module(e, k);
     if(m && (m->enabled || (!k && !strcmp(e->focus, m->op)))
@@ -844,7 +949,7 @@ static int _haze_waits(const tt_engine *e)
 static void _keep_haze(tt_engine *e, const tt_frame *frame)
 {
   const dt_image_t *image = &e->dev->image_storage;
-  if(MAX(frame->width, frame->height) < MIN(HAZE_SIZE, MAX(image->width, image->height))) return;
+  if(e->uncropped || MAX(frame->width, frame->height) < MIN(HAZE_SIZE, MAX(image->width, image->height))) return;
   for(int k = 0; k <= TT_AREAS; k++)
   {
     const dt_iop_module_t *m = _haze_module(e, k);
@@ -932,6 +1037,20 @@ static void _find_white(tt_engine *e, const float at_x, const float at_y)
   }
   if(found) tt_xy_to_white(x, y, &temperature, &tint);
   if(e->callbacks.white) e->callbacks.white(e->context, e->imgid, found, temperature, tint);
+}
+
+/* The lines are looked for before anything is straightened, so it does not matter what is
+ * set already. */
+#define LINES_SIZE 1600
+
+static void _find_upright(tt_engine *e)
+{
+  float straighten = 0.0f, vertical = 0.0f, horizontal = 0.0f;
+  dt_iop_module_t *m = bridge_module(e->dev, "ashift");
+  picture_t p = m ? _picture_before(e, m->iop_order, TRUE, LINES_SIZE, NULL) : (picture_t){ NULL };
+  const gboolean found = p.pixels && upright_find(adjust_sheet(e->adjust), &e->shown, p.pixels, p.width, p.height, &straighten, &vertical, &horizontal);
+  g_free(p.pixels);
+  if(e->callbacks.upright) e->callbacks.upright(e->context, e->imgid, found, straighten, vertical, horizontal);
 }
 
 static void _find_color(tt_engine *e, const float x, const float y)
@@ -1251,6 +1370,18 @@ static gboolean _starts_slowly(const dt_iop_module_t *m)
   return m && !m->enabled && (!strcmp(m->op, "contrastntexture") || !strcmp(m->op, "hazeremoval") || !strcmp(m->op, "denoiseprofile"));
 }
 
+/* the part of a picture of the whole photo that is in the crop */
+static void _keep_crop(const tt_engine *e, tt_frame *frame)
+{
+  tt_outline o;
+  tt_outline_of(adjust_sheet(e->adjust), &e->shown, &o);
+  const float across = (float)frame->width / o.whole_width, down = (float)frame->height / o.whole_height;
+  const int left = CLAMP((int)roundf(o.left * across), 0, frame->width - 1), top = CLAMP((int)roundf(o.top * down), 0, frame->height - 1);
+  frame->pixels = (const char *)frame->pixels + top * frame->bytes_per_row + left * 4 * sizeof(__fp16);
+  frame->width = CLAMP((int)roundf(o.width * across), 1, frame->width - left);
+  frame->height = CLAMP((int)roundf(o.height * down), 1, frame->height - top);
+}
+
 /* called with the lock held, which it gives up while it renders */
 static void _render_next(tt_engine *e, const _reason_t reason, int part)
 {
@@ -1269,6 +1400,8 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
   e->curves_of = e->imgid;
   const float headroom = e->wanted.values[TT_HDR] != 0.0f ? e->headroom : 1.0f;
   tt_view view = e->view;
+  const gboolean whole = e->whole;
+  if(whole) view.zoom = 0.0f; // it is there to be seen around the crop
   const gboolean prepare = reason == _KEEP || reason == _TIME, dragged = e->dragged;
   const int kinds = e->scopes_kinds;
 
@@ -1300,7 +1433,7 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
 
   const double start = _now_ms(), began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
   _prepare_haze(e, &view);
-  tt_frame *frame = _render(e, &view, focus, part);
+  tt_frame *frame = _render(e, &view, whole, focus, part);
   const double end = _now_ms(), ms = end - start;
   if(start - e->busy_until > WAKE_MS) e->busy_since = start;
   e->busy_until = end;
@@ -1334,19 +1467,29 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
     g_strlcpy(e->kept, focus, sizeof(e->kept));
     if(part > 1)
     {
+      const gboolean is_new = e->full_of[0] != frame->full_width || e->full_of[1] != frame->full_height; // straightened, say
+      if(view.zoom <= 0.0f ? !e->full_width || is_new : e->full_width && is_new)
+      {
+        // as large as darktable will make it
+        const double fit = view.zoom > 0.0f ? view.zoom : fmin((double)view.width / frame->full_width, (double)view.height / frame->full_height);
+        e->full_width = MIN(view.width, (int)(fit * frame->full_width + 1e-3));
+        e->full_height = MIN(view.height, (int)(fit * frame->full_height + 1e-3));
+      }
       frame->shown_width = e->full_width ? e->full_width : frame->width * part;
       frame->shown_height = e->full_height ? e->full_height : frame->height * part;
       const float larger = (float)frame->shown_width / frame->width;
       frame->left = roundf(frame->left * larger);
       frame->top = roundf(frame->top * larger);
-      frame->whole_width = roundf(frame->whole_width * larger);
-      frame->whole_height = roundf(frame->whole_height * larger);
+      frame->whole_width = view.zoom > 0.0f ? roundf(frame->whole_width * larger) : frame->shown_width;
+      frame->whole_height = view.zoom > 0.0f ? roundf(frame->whole_height * larger) : frame->shown_height;
     }
     else
     {
       e->full_width = frame->width;
       e->full_height = frame->height;
     }
+    e->full_of[0] = frame->full_width;
+    e->full_of[1] = frame->full_height;
     if(!prepare) e->showing_reduced = part > 1;
     if(part == 1 && view.zoom <= 0.0f) _keep_haze(e, frame);
   }
@@ -1360,8 +1503,15 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
   if(frame && !prepare) _tell_places(e);
   // at once from this picture if it is the whole photo, exactly a little later
   // while a range is shown, the colors are not the photo's
-  const gboolean scopes_due = frame && !prepare && e->scopes && e->shown_range < 0;
-  if(scopes_due && kinds && view.zoom <= 0.0f) scopes_show(e->scopes, frame);
+  const gboolean has_scopes = frame && !prepare && e->scopes && e->shown_range < 0;
+  if(has_scopes && kinds && view.zoom <= 0.0f)
+  {
+    tt_frame kept = *frame;
+    if(whole) _keep_crop(e, &kept);
+    scopes_show(e->scopes, &kept);
+  }
+  // darktable would count what is around the crop
+  const gboolean scopes_due = has_scopes && !whole;
   if(frame && !prepare && e->callbacks.frame)
     e->callbacks.frame(e->context, frame);
   else
@@ -1427,6 +1577,170 @@ static void _render_scopes(tt_engine *e)
   e->scopes_at = _now_ms();
 }
 
+/* ------------------------------------------------------ many photos at once */
+
+/* these adjustments for the open photo, and into the library */
+static void _set_open(tt_engine *e, const tt_adjust *values)
+{
+  pthread_mutex_lock(&e->lock);
+  if(values->values[TT_HDR] != e->wanted.values[TT_HDR]) e->outdated = TRUE;
+  e->wanted = *values;
+  e->adjusted = e->unstored = TRUE;
+  e->change++;
+  pthread_mutex_unlock(&e->lock);
+  _write_history(e);
+}
+
+static const char *_paste_into(tt_engine *e, const _pasting_t *p, const dt_imgid_t id, gboolean *changed)
+{
+  *changed = FALSE;
+  const int step = p->news.step;
+  if(e->dev && id == e->imgid)
+  {
+    _write_history(e); // what it was before must be in the library
+    tt_adjust to;
+    pthread_mutex_lock(&e->lock);
+    const tt_adjust now = e->wanted;
+    pthread_mutex_unlock(&e->lock);
+    adjust_paste(e->adjust, &now, p->look, p->panels, &to);
+    if(!memcmp(&to, &now, sizeof(to))) return NULL;
+    if(!looks_keep(step, FALSE, id)) return "the library could not be read";
+    _set_open(e, &to);
+    if(e->unwritten) return "the library could not be written";
+    looks_keep(step, TRUE, id);
+    *changed = TRUE;
+    return NULL;
+  }
+
+  dt_develop_t *dev = _load_dev(e, id);
+  const char *problem = dev ? NULL : NOT_READ;
+  if(dev)
+  {
+    adjust_t *adjust = adjust_begin(dev);
+    const tt_adjust now = *adjust_stored(adjust);
+    tt_adjust to;
+    // an area belongs to its photo: it stays
+    areas_list_t *areas = areas_copy(areas_stored(adjust_areas(adjust)));
+    adjust_paste(adjust, &now, p->look, p->panels, &to);
+    if(memcmp(&to, &now, sizeof(to)))
+    {
+      gboolean edited = FALSE;
+      if(!looks_keep(step, FALSE, id)) problem = "the library could not be read";
+      else
+      {
+        adjust_apply(adjust, &to, areas);
+        adjust_refine(adjust, TRUE);
+        problem = adjust_store(adjust, &to, areas, &edited);
+      }
+      if(!problem)
+      {
+        looks_keep(step, TRUE, id);
+        *changed = TRUE;
+        dt_mipmap_cache_remove(id);
+        if(e->callbacks.adjusted) e->callbacks.adjusted(e->context, id, edited, NULL);
+      }
+    }
+    darktable.develop = e->dev ? e->dev : e->own_dev;
+    areas_free(areas);
+    adjust_end(adjust);
+    dt_dev_cleanup(dev);
+    g_free(dev);
+  }
+  dt_mipmap_cache_evict_at_size(id, DT_MIPMAP_FULL);
+  return problem;
+}
+
+static void _tell_pasting(tt_engine *e, const tt_pasting *news)
+{
+  if(e->callbacks.pasting) e->callbacks.pasting(e->context, news);
+}
+
+/* The way back takes only a moment: the library still knows how all of them were. */
+static void _restore_looks(tt_engine *e, _pasting_t *p)
+{
+  tt_pasting *news = &p->news;
+  int count = 0;
+  dt_imgid_t *photos = looks_photos(news->step, p->after, &count);
+  // the open one gets its adjustments as if the user had made them
+  char *look = e->dev ? looks_kept(news->step, p->after, e->imgid) : NULL;
+  if(look) _write_history(e);
+  if(!looks_restore(news->step, p->after, look ? e->imgid : NO_IMGID))
+    news->problem = "the library could not be written";
+  else
+  {
+    if(look)
+    {
+      tt_adjust values;
+      adjust_from_look(e->adjust, look, &values);
+      _set_open(e, &values);
+    }
+    for(int k = 0; k < count; k++)
+    {
+      if(look && photos[k] == e->imgid) continue;
+      dt_mipmap_cache_remove(photos[k]);
+      if(e->callbacks.adjusted) e->callbacks.adjusted(e->context, photos[k], looks_edited(photos[k]), NULL);
+    }
+    news->photos_changed = count;
+  }
+  news->done = news->total = count;
+  news->photo = look ? e->imgid : 0;
+  news->changed = look != NULL && !news->problem;
+  news->open = news->changed ? &e->wanted : NULL;
+  news->failed = news->problem != NULL ? count : 0;
+  news->finished = true;
+  _tell_pasting(e, news);
+  g_free(look);
+  g_free(photos);
+}
+
+static void _pasting_free(void *data)
+{
+  _pasting_t *p = data;
+  if(p->photos) g_array_free(p->photos, TRUE);
+  g_free(p->look);
+  g_free(p);
+}
+
+/* the next photo; called without the lock */
+static void _paste_next(tt_engine *e)
+{
+  pthread_mutex_lock(&e->lock);
+  _pasting_t *p = g_queue_peek_head(e->pastings);
+  const gboolean stop = e->stop_pasting && p->photos;
+  e->stop_pasting = FALSE;
+  pthread_mutex_unlock(&e->lock);
+  tt_pasting *news = &p->news;
+  if(!p->photos) _restore_looks(e, p);
+  else if(stop || news->done >= news->total)
+  {
+    news->finished = true;
+    news->photo = 0;
+    news->changed = false;
+    news->open = NULL;
+    news->problem = NULL;
+    _tell_pasting(e, news);
+  }
+  else
+  {
+    library_rest(e->library);
+    gboolean changed;
+    news->photo = g_array_index(p->photos, dt_imgid_t, news->done);
+    news->problem = _paste_into(e, p, news->photo, &changed);
+    news->changed = changed;
+    news->open = changed && e->dev && news->photo == e->imgid ? &e->wanted : NULL;
+    news->done++;
+    news->photos_changed += changed;
+    news->failed += news->problem != NULL;
+    news->finished = news->done == news->total;
+    _tell_pasting(e, news);
+  }
+  if(!news->finished) return;
+  pthread_mutex_lock(&e->lock);
+  g_queue_remove(e->pastings, p);
+  pthread_mutex_unlock(&e->lock);
+  _pasting_free(p);
+}
+
 static const char *_start_darktable(tt_engine *e)
 {
   if(dt_init(e->arguments->len - 1, (char **)e->arguments->pdata, FALSE, TRUE, NULL))
@@ -1451,6 +1765,7 @@ static const char *_start_darktable(tt_engine *e)
   objects_begin(models, &e->callbacks, e->context);
   g_free(models);
   areas_begin_masks();
+  lens_begin();
   return library_begin(e->library);
 }
 
@@ -1560,6 +1875,13 @@ static void *_run(void *data)
       _find_white(e, x, y);
       pthread_mutex_lock(&e->lock);
     }
+    else if(e->find_upright && e->dev)
+    {
+      e->find_upright = FALSE;
+      pthread_mutex_unlock(&e->lock);
+      _find_upright(e);
+      pthread_mutex_lock(&e->lock);
+    }
     // the sharp picture after a drag and what the next drag needs come first
     else if(reason == _SETTLE || (reason == _KEEP && strcmp(e->kept, e->focus)))
       _render_next(e, reason, part);
@@ -1576,6 +1898,12 @@ static void *_run(void *data)
       const tt_curve curve = __builtin_ctz(e->curves_due);
       e->curves_due &= ~(1u << curve);
       _tell_curve(e, curve);
+    }
+    else if(!g_queue_is_empty(e->pastings) && !e->dragging)
+    {
+      pthread_mutex_unlock(&e->lock);
+      _paste_next(e);
+      pthread_mutex_lock(&e->lock);
     }
     else if(!g_queue_is_empty(e->files))
     {
@@ -1659,6 +1987,7 @@ tt_engine *tt_start(const tt_config *config, const tt_callbacks *callbacks, void
   e->library = library_new(&e->callbacks, context);
   e->changes = g_array_new(FALSE, FALSE, sizeof(_change_t));
   e->files = g_queue_new();
+  e->pastings = g_queue_new();
   e->works = g_queue_new();
   pthread_mutex_init(&e->lock, NULL);
   pthread_cond_init(&e->wake, NULL);
@@ -1736,12 +2065,14 @@ void tt_stop(tt_engine *e)
   library_free(e->library);
   g_free(e->open_path);
   g_queue_free_full(e->files, g_free);
+  g_queue_free_full(e->pastings, _pasting_free);
   g_queue_free_full(e->works, g_free);
   g_free(e->clicks);
   g_array_free(e->changes, TRUE);
   g_ptr_array_free(e->arguments, TRUE);
   g_free(e->luts);
   film_end();
+  lens_end();
   pthread_mutex_destroy(&e->lock);
   pthread_cond_destroy(&e->wake);
   pthread_cond_destroy(&e->idle);
@@ -1802,6 +2133,15 @@ void tt_set_headroom(tt_engine *e, const float headroom)
     pthread_cond_signal(&e->wake);
   }
   pthread_mutex_unlock(&e->lock);
+}
+
+void tt_lenses(tt_engine *e, const int32_t photo, void (*each)(void *context, const tt_lens *lens), void *context)
+{
+  dt_image_t *stored = dt_image_cache_get(photo, 'r');
+  if(!stored) return;
+  dt_image_t image = *stored;
+  dt_image_cache_read_release(stored);
+  lens_each(&image, each, context);
 }
 
 const char *tt_add_lut(tt_engine *e, const char *path, char name[TT_NAME])
@@ -2001,6 +2341,28 @@ void tt_show_original(tt_engine *e, const bool original)
   pthread_mutex_unlock(&e->lock);
 }
 
+void tt_show_whole(tt_engine *e, const bool whole)
+{
+  pthread_mutex_lock(&e->lock);
+  if(e->dev && e->whole != whole)
+  {
+    e->whole = whole;
+    e->outdated = TRUE;
+    if(e->extra) _interrupt(e);
+    pthread_cond_signal(&e->wake);
+  }
+  pthread_mutex_unlock(&e->lock);
+}
+
+void tt_find_upright(tt_engine *e)
+{
+  pthread_mutex_lock(&e->lock);
+  e->find_upright = TRUE;
+  if(e->extra) _interrupt(e);
+  pthread_cond_signal(&e->wake);
+  pthread_mutex_unlock(&e->lock);
+}
+
 void tt_find_white(tt_engine *e, const float x, const float y)
 {
   pthread_mutex_lock(&e->lock);
@@ -2167,11 +2529,71 @@ void tt_save_settings(tt_engine *e, const char *path)
   _save(e, 's', path);
 }
 
+char *tt_copy_look(tt_engine *e, const int32_t photo)
+{
+  char *look = NULL;
+  pthread_mutex_lock(&e->lock);
+  const gboolean open = e->dev && e->imgid == photo && !_leaving(e);
+  if(open) look = adjust_look(e->adjust, &e->wanted);
+  pthread_mutex_unlock(&e->lock);
+  if(!open) look = adjust_stored_look(photo);
+  char *mine = strdup(look ? look : "");
+  g_free(look);
+  return mine;
+}
+
+static void _add_pasting(tt_engine *e, _pasting_t *p)
+{
+  g_queue_push_tail(e->pastings, p);
+  if(e->extra) _interrupt(e);
+  pthread_cond_signal(&e->wake);
+}
+
+int32_t tt_paste_look(tt_engine *e, const int32_t *ids, const int32_t count, const char *look, const uint32_t panels)
+{
+  _pasting_t *p = g_malloc0(sizeof(_pasting_t));
+  p->photos = g_array_new(FALSE, FALSE, sizeof(dt_imgid_t));
+  g_array_append_vals(p->photos, ids, count);
+  p->look = g_strdup(look);
+  p->panels = panels;
+  p->news.total = count;
+  pthread_mutex_lock(&e->lock);
+  const int32_t step = p->news.step = ++e->steps;
+  _add_pasting(e, p);
+  pthread_mutex_unlock(&e->lock);
+  return step;
+}
+
+void tt_stop_pasting(tt_engine *e)
+{
+  pthread_mutex_lock(&e->lock);
+  const _pasting_t *p = g_queue_peek_head(e->pastings);
+  e->stop_pasting = p && p->photos;
+  pthread_mutex_unlock(&e->lock);
+}
+
+void tt_restore_looks(tt_engine *e, const int32_t step, const bool after)
+{
+  _pasting_t *p = g_malloc0(sizeof(_pasting_t));
+  p->news.step = step;
+  p->after = after;
+  pthread_mutex_lock(&e->lock);
+  _add_pasting(e, p);
+  pthread_mutex_unlock(&e->lock);
+}
+
+void tt_forget_looks(tt_engine *e, const int32_t step)
+{
+  (void)e;
+  looks_forget(step);
+}
+
 void tt_wait(tt_engine *e)
 {
   pthread_mutex_lock(&e->lock);
   while(!e->over && (e->busy || _leaving(e) || !g_queue_is_empty(e->files) || !g_queue_is_empty(e->works)
-                     || (e->unstored && !e->dragging) || (e->find_white && e->dev)
+                     || (!g_queue_is_empty(e->pastings) && !e->dragging)
+                     || (e->unstored && !e->dragging) || ((e->find_white || e->find_upright) && e->dev)
                      || (e->find_color && e->dev) || (e->clicks && e->dev) || _curve_waits(e) || _mask_waits(e, FALSE) || _small_mask_waits(e)
                      || (e->scopes_due && e->scopes_kinds && !e->dragging)
                      || _next_render(e, &(int){ 0 }) != _NOTHING))

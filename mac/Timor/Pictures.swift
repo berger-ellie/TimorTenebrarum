@@ -44,6 +44,8 @@ final class Pictures {
         /// There is nothing in the file to show.
         fileprivate var isEmpty = false
         fileprivate var used = 0
+        /// How large the photo is with its edits, once the engine has made it: it may be cropped.
+        var finished: CGSize?
     }
 
     /// The longer side of the views, in screen pixels.
@@ -191,7 +193,8 @@ final class Pictures {
             let large = Decoder.compact(surface) ?? Picture(surface: surface, turn: 1)
             let shot = Decoder.finish(large, pixels: pixels, peaking: peaking, isComplete: true)
             DispatchQueue.main.async {
-                self.shots[id] = Shot(small: shot.small, large: shot.large, peaking: shot.peaking, detail: .all, isComplete: true, used: self.clock)
+                self.shots[id] = Shot(small: shot.small, large: shot.large, peaking: shot.peaking, detail: .all, isComplete: true, used: self.clock,
+                                      finished: CGSize(width: large.width, height: large.height))
                 self.onChange(id)
                 self.clean()
             }

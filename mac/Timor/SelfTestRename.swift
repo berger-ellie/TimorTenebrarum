@@ -89,10 +89,10 @@ extension SelfTest {
                                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1).map { NSApp.postEvent($0, atStart: false) }
                 await pause(0.03)
             }
-            // fewer blocks make the window smaller, which takes a moment, or longer on a busy Mac
-            model.pattern = .usual
-            var size = NSRect.zero
-            for _ in 0..<20 where size != sheet.frame { size = sheet.frame; await pause(0.3) }
+            model.pattern = .usual; await pause(0.3)
+            // if another program came to the front meanwhile, macOS would use the first click only to bring this window back
+            if !sheet.isKeyWindow { NSApp.activate(ignoringOtherApps: true); sheet.makeKeyAndOrderFront(nil) }
+            check("the window is in front", await wait(5) { sheet.isKeyWindow })
             if let from = at(.sequence), let to = at(.date) {
                 await mouse(.leftMouseDown, from)
                 for k in 1...8 { let t = Double(k) / 8; await mouse(.leftMouseDragged, NSPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)) }

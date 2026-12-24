@@ -430,7 +430,7 @@ static const char *_edits_for_hdr(const dt_imgid_t id, const char *controls)
   darktable.develop = dev;
   dt_dev_load_image(dev, id);
   adjust_t *a = adjust_begin(dev);
-  adjust_view(a, TRUE, -1);
+  adjust_view(a, TRUE, -1, FALSE);
   adjust_apply(a, adjust_stored(a), areas_stored(adjust_areas(a)));
   if(adjust_scale(a) != 1.0f) adjust_write_as_shown(a);
   darktable.develop = before;

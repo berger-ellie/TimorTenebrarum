@@ -185,8 +185,7 @@ struct SurveyView: View {
             let height = (size.height - Double(rows - 1) * Self.gap) / Double(rows) - Self.caption
             guard width > 0, height > 0 else { return 0 }
             return photos.reduce(0) { sum, photo in
-                let turned = photo.orientation >= 5, w = Double(max(turned ? photo.height : photo.width, 1))
-                let h = Double(max(turned ? photo.width : photo.height, 1)), scale = min(width / w, height / h)
+                let shape = library.shape(of: photo), w = shape.width, h = shape.height, scale = min(width / w, height / h)
                 return sum + w * h * scale * scale
             }
         }

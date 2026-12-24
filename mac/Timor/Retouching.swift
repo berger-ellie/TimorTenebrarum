@@ -239,7 +239,7 @@ final class SpotTools: PhotoTool {
     // MARK: places
 
     private func source(at point: CGPoint) -> Place? {
-        guard let places, let place = view.placeBeyond(at: point) else { return nil }
+        guard let places, let place = view.anyPlace(at: point) else { return nil }
         return places.source(of: Place(place.x, place.y))
     }
 

@@ -251,7 +251,7 @@ static char *_as_text(const areas_t *s, const areas_list_t *list)
       if(mask->object[0]) _add_words(text, "object", mask->object);
       if(mask->count) _add_numbers(text, "numbers", mask->numbers, mask->count);
     }
-    char *adjust = adjust_as_text(s->adjust, &a->adjust);
+    char *adjust = adjust_look(s->adjust, &a->adjust);
     if(adjust[0]) g_string_append_printf(text, "\nadjust %s", adjust);
     g_free(adjust);
   }

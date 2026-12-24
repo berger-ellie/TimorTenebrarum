@@ -50,6 +50,7 @@ typedef struct tt_frame {
   bool reduced;            // rendered smaller to keep up with a drag
   bool original;           // without the user's changes, see tt_show_original()
   bool overview;           // the whole photo, small, while the view shows a part of it
+  bool uncropped;          // see tt_show_whole()
   int32_t full_width, full_height; // the finished photo's own pixels
   // where it lies in the whole photo as shown_width and shown_height measure it
   float left, top, whole_width, whole_height;
@@ -154,6 +155,18 @@ typedef enum tt_control {
   TT_FILM_GLOW, TT_FILM_GRAIN, // 0 to 200, where 100 is as this film has it
   TT_PRINT_BRIGHTNESS, TT_PRINT_CONTRAST, // of the paper, for films that are printed
   TT_PRINT_WARMTH, TT_PRINT_TINT, // blue to yellow, green to magenta
+
+  TT_FRAME,                // the switch of Frame, see below
+  TT_LENS,                 // 1: what is known about the lens is corrected
+  TT_LENS_FOCAL,           // mm, for a lens that was chosen, or 0: what the file says
+  TT_TURN,                 // which way up, see tt_turn()
+  TT_STRAIGHTEN,           // -45 to 45 degrees, to the right
+  TT_VERTICAL, TT_HORIZONTAL, // perspective: more than 0 makes the top wider, or the left side higher
+  TT_CROP_SHAPE,           // one of tt_crop_shape
+  TT_SHAPE_WIDTH, TT_SHAPE_HEIGHT, // of a fixed one
+  TT_CROP_ASPECT,          // width by height of a free one
+  TT_CROP_SIZE,            // 1 is the largest one of this shape
+  TT_CROP_X, TT_CROP_Y,    // where its middle is in the photo, 0 to 1
   TT_CONTROLS
 } tt_control;
 
@@ -217,6 +230,7 @@ typedef struct tt_adjust {
   // and its contrast, whose values stay as they are for when it is taken out again
   char film[TT_STOCK];
   char paper[TT_STOCK];    // "" for the one the film is usually printed on
+  char lens[TT_NAME];      // the id of a tt_lens that was chosen, or "" for what the file says
 } tt_adjust;
 
 /* ---- areas: adjustments for a part of the photo. An area is one or more masks, and
@@ -340,7 +354,74 @@ typedef struct tt_object {
 #define TT_PART_LUT TT_PART_RANGE(TT_POINTS) // which one
 #define TT_PART_FILM (TT_PART_LUT + 1)
 #define TT_PART_PAPER (TT_PART_LUT + 2)
-#define TT_PARTS (TT_PART_LUT + 3)
+#define TT_PART_LENS (TT_PART_LUT + 3)
+#define TT_PARTS (TT_PART_LUT + 4)
+
+/* ---- Frame. The three numbers of the crop and its shape are a wish: what is kept is
+ * the largest crop of that shape, up to the wished size, without any empty corners
+ * after straightening and perspective, as close to the wished place as possible. So the
+ * crop comes back when the photo is straightened back. Use the functions below to change
+ * them. Any thread. */
+typedef enum tt_crop_shape {
+  TT_SHAPE_ORIGINAL, TT_SHAPE_ORIGINAL_SWAPPED, // as the photo, or that turned
+  TT_SHAPE_FREE, TT_SHAPE_FIXED
+} tt_crop_shape;
+// how many times as long as wide a crop can be: in a small picture darktable never comes to
+// an end with less than one row of pixels
+enum { TT_LONGEST_SHAPE = 30 };
+
+/* The photo as it lies in its file; from tt_photo. */
+typedef struct tt_sheet {
+  int32_t width, height;
+  int32_t turned;          // how the camera was held
+} tt_sheet;
+
+/* The whole photo after it was straightened, with its empty corners, and what is kept
+ * of it, both in pixels of the photo. */
+typedef struct tt_outline {
+  int32_t whole_width, whole_height;
+  int32_t left, top, width, height;
+  float corners[4][2];     // of the photo itself in the whole, from one to the next
+} tt_outline;
+
+void tt_outline_of(const tt_sheet *sheet, const tt_adjust *adjust, tt_outline *outline);
+/* Drag a side, a corner (two sides), or with 0 the crop itself, by this many pixels of
+ * the photo. from is how it was when the drag began. */
+enum tt_handles { TT_LEFT = 1, TT_RIGHT = 2, TT_TOP = 4, TT_BOTTOM = 8 };
+void tt_drag_crop(const tt_sheet *sheet, const tt_adjust *from, int32_t handle, float x, float y, tt_adjust *to);
+/* Another shape for it. width and height are for a fixed one, as 3 and 2. */
+void tt_shape_crop(const tt_sheet *sheet, tt_adjust *adjust, tt_crop_shape shape, float width, float height);
+/* Portrait instead of landscape, and back. */
+void tt_swap_crop(tt_adjust *adjust);
+/* Turn the photo with everything in Frame, so that the same part of it is kept. */
+typedef enum tt_turning { TT_TURN_LEFT, TT_TURN_RIGHT, TT_FLIP_ACROSS, TT_FLIP_DOWN } tt_turning;
+void tt_turn(tt_adjust *adjust, tt_turning how);
+/* What TT_STRAIGHTEN has to be for a line between these two places to be level, or
+ * upright if it is closer to that. In pixels of the whole, as it is now. */
+float tt_level(const tt_sheet *sheet, const tt_adjust *adjust, const float from[2], const float to[2]);
+
+/* What is known about the lens of a photo. */
+typedef enum tt_lens_state {
+  TT_LENS_NOT_TOLD,        // the file does not say which one it was
+  TT_LENS_UNKNOWN,         // it does, but there is no data for it
+  TT_LENS_KNOWN,           // it is in the database
+  TT_LENS_IN_FILE          // the camera has written into the file what to correct
+} tt_lens_state;
+
+/* A lens to choose if the file does not say which one it was. */
+typedef struct tt_lens {
+  const char *id;          // for tt_adjust
+  const char *maker, *model;
+  float shortest, longest; // mm; the same if it does not zoom
+  bool adapter;            // it is not made for this camera's mount
+} tt_lens;
+
+/* The panels that adjustments belong to. */
+typedef enum tt_panel {
+  TT_PANEL_FRAME, TT_PANEL_WHITE_BALANCE, TT_PANEL_LIGHT, TT_PANEL_PRESENCE, TT_PANEL_TONE_CURVES,
+  TT_PANEL_COLOR, TT_PANEL_COLOR_CURVES, TT_PANEL_POINT_COLOR, TT_PANEL_FINISH,
+  TT_PANELS
+} tt_panel;
 
 /* A film, or a paper that films are printed on. */
 typedef struct tt_stock {
@@ -371,6 +452,10 @@ typedef struct tt_photo {
   const char *camera;
   bool raw;                // others have no as shot, and no tone mapping at first
   bool monochrome;         // made by a camera without color: no white balance
+  tt_sheet sheet;
+  tt_lens_state lens;
+  const char *lens_name;   // "" if it is not told
+  float focal_length, aperture; // 0 if they are not told
   tt_adjust adjust;        // as it is now
   tt_adjust start;         // what the photo looks like without any changes
   const tt_area *areas;    // only valid during the call
@@ -427,6 +512,18 @@ typedef struct tt_thumbnail {
   bool adobe_rgb;          // sRGB if not set
 } tt_thumbnail;
 
+/* How far tt_paste_look() or tt_restore_looks() is, after each photo. */
+typedef struct tt_pasting {
+  int32_t step;            // the number that they returned or got
+  int32_t photo;           // the last one, or 0
+  bool changed;            // whether it looks different now
+  const tt_adjust *open;   // its adjustments if it is the open one, else NULL
+  const char *problem;     // why it could not be done, or NULL
+  int32_t done, total;
+  int32_t photos_changed, failed;
+  bool finished;           // the last call for this step; also after tt_stop_pasting()
+} tt_pasting;
+
 /* error is NULL when it worked. Strings are only valid during the call. */
 typedef struct tt_callbacks {
   void (*started)(void *context, const char *error);
@@ -438,6 +535,8 @@ typedef struct tt_callbacks {
   void (*unsaved)(void *context, int32_t id); // marks could not be stored
   // the photo's adjustments are in the library now; edited as in tt_item
   void (*adjusted)(void *context, int32_t id, bool edited, const char *error);
+  // the answer to tt_find_upright(); found is false if there are too few lines to go by
+  void (*upright)(void *context, int32_t id, bool found, float straighten, float vertical, float horizontal);
   // the answer to tt_find_white(); found is false if there is nothing to go by
   void (*white)(void *context, int32_t id, bool found, float temperature, float tint);
   // see tt_watch_curves(); only valid during the call
@@ -450,6 +549,8 @@ typedef struct tt_callbacks {
   void (*mask)(void *context, const tt_mask_picture *mask);
   // the answer to tt_find_object(); only valid during the call, on another thread than the rest
   void (*object)(void *context, const tt_object *object);
+  // see tt_paste_look()
+  void (*pasting)(void *context, const tt_pasting *pasting);
   // everything in it is only valid during the call, on another thread than the rest
   void (*scopes)(void *context, const tt_scopes *scopes);
 } tt_callbacks;
@@ -521,13 +622,31 @@ void tt_focus_area(tt_engine *engine, int32_t area, int32_t part);
 void tt_show_mask(tt_engine *engine, int32_t area);
 /* The same for small pictures of all areas' masks, but not during a drag. */
 void tt_watch_masks(tt_engine *engine, bool watch);
-/* Show the photo without the user's changes, without changing anything. */
+/* Show the photo without the user's changes, without changing anything. Its frame stays. */
 void tt_show_original(tt_engine *engine, bool original);
+/* Show the whole photo as it is before the crop, see tt_outline_of(). */
+void tt_show_whole(tt_engine *engine, bool whole);
+
+/* ---- the look of many photos. A look is what was changed in a photo, as text, without
+ * what is only for the view. free() it. It is empty if nothing was changed. */
+char *tt_copy_look(tt_engine *engine, int32_t photo);
+uint32_t tt_look_panels(const char *look); // that have changes, 1 << TT_PANEL_LIGHT and so on
+/* Set these panels in photos to what they are in the look; those that have no changes in
+ * it to what each photo started with, so that an empty one resets. All of it is one step.
+ * Goes on by itself between other work and tells pasting(). Returns the step's number. */
+int32_t tt_paste_look(tt_engine *engine, const int32_t *ids, int32_t count, const char *look, uint32_t panels);
+/* End it after the photo it is at. What is done stays, and the step has only that. */
+void tt_stop_pasting(tt_engine *engine);
+/* Undo such a step, or with after do it again. The photos must be as it has left them. */
+void tt_restore_looks(tt_engine *engine, int32_t step, bool after);
+void tt_forget_looks(tt_engine *engine, int32_t step); // it will not be undone any more
 
 /* A white balance that makes something neutral: the place at x, y, which go from
  * 0 to 1 over the whole photo as shown, or, if x is negative, what is probably
  * gray in the photo. The answer comes to white(). */
 void tt_find_white(tt_engine *engine, float x, float y);
+/* Look for lines in the open photo that should be upright or level. */
+void tt_find_upright(tt_engine *engine);
 
 /* Tell curve() about these curves now and whenever the photo has changed, but not
  * during a drag. One bit for each: 1 << TT_HUE_LUM. */
@@ -559,6 +678,10 @@ void tt_xy_to_white(float x, float y, float *temperature, float *tint);
 /* A look from a .cube or .png file. The engine keeps a copy in its own folder and gives
  * it a name for tt_adjust, which ends with the file's own name after a "/". Returns
  * NULL, or in plain words why the file can't be used. Any thread. */
+/* All lenses that there is data for and that fit this photo's camera, or by an adapter one
+ * with a sensor of its size. Everything is only valid during the call of each. */
+void tt_lenses(tt_engine *engine, int32_t photo, void (*each)(void *context, const tt_lens *lens), void *context);
+
 const char *tt_add_lut(tt_engine *engine, const char *path, char name[TT_NAME]);
 bool tt_has_lut(tt_engine *engine, const char *name); // or has the copy been deleted?
 bool tt_lut(tt_engine *engine, int number, char name[TT_NAME]); // all there are, from 0 on

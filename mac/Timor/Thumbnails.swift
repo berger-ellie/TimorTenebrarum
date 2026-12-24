@@ -66,6 +66,14 @@ final class Thumbnails {
         stale.insert(photo.id)
         if rendering.contains(photo.id) { late[photo.id] = photo } else if photo.edited { askEngine(photo.id) } else { onStale() }
     }
+    /// The same for many: only those that somebody looks at are made at once.
+    func renew(_ photos: [Photo]) {
+        for photo in photos {
+            stale.insert(photo.id)
+            if rendering.contains(photo.id) { late[photo.id] = photo }
+        }
+        onStale()
+    }
     /// Pictures that show the photo as it was, and what changed while the engine made one.
     private var stale: Set<Int32> = [], late: [Int32: Photo] = [:]
     /// Somebody has to ask again for what is on screen.

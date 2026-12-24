@@ -295,5 +295,35 @@ extension SelfTest {
         await go(.culling); library.select(id); await settle()
         await go(.edit); _ = await ready()
         check("opened again, everything is there and the photo looks the same", isSame(await brightnessOfColors(), colors, within: 0.001) && editor.edits == edits)
+        await framed(edits)
+    }
+
+    /// What Adjust does to the whole photo: areas and spots go with what they are on, and a new look leaves them alone.
+    private func framed(_ edits: Edits) async {
+        guard let face = areas.list.last, let start = editor.opened?.start else { return }
+        press("c"); await settle()
+        check("the crop belongs to Adjust: C does nothing here", !editor.isCropping)
+        /// The middle of the last area's handles and of the spot, in the photo as it shows.
+        func places() async -> [CGPoint] {
+            areas.select(face.id); await settle(); _ = await ready()
+            guard let view = editor.view, let mask = areas.chosenMask, let dot = retouching.dots.first?.place,
+                  let grip = areas.tools?.grips(of: mask).first(where: { $0.grip == .middle })?.point, let middle = view.anyPlace(at: grip) else { return [] }
+            return [middle, dot]
+        }
+        let old = await places()
+        await go(.adjust); _ = await ready()
+        editor.turn(TT_TURN_RIGHT); await settle(); _ = await ready()
+        await go(.edit); _ = await ready()
+        let turned = await places()
+        check("turned to the right in Adjust, the area and the spot turn with the photo", old.count == 2 && turned.count == 2
+              && zip(old, turned).allSatisfy { abs($1.x - (1 - $0.y)) < 0.01 && abs($1.y - $0.x) < 0.01 })
+        await pictureIfAsked("edit-turned")
+        press("R", [.command, .shift])
+        check("Reset all: Adjust is as at first, and the areas and the spot stay", await wait(20) { !library.isPasting && editor.edits.adjust == start }
+              && editor.edits.areas == edits.areas && editor.edits.retouch == edits.retouch)
+        press("z", .command)
+        check("undo turns it again", await wait(20) { !library.isPasting && editor.edits.adjust[TT_TURN] != 0 })
+        press("z", .command); await settle(); _ = await ready()
+        check("and once more: all as before", await wait(20) { editor.edits == edits })
     }
 }

@@ -19,6 +19,7 @@
  */
 
 #include "library.h"
+#include "looks.h"
 
 #include "common/collection.h"
 #include "common/colorlabels.h"
@@ -1061,6 +1062,7 @@ const char *library_begin(library_t *l)
   sqlite3_exec(_db(), "PRAGMA main.journal_mode = WAL; PRAGMA main.synchronous = NORMAL;"
                       "PRAGMA data.journal_mode = WAL; PRAGMA data.synchronous = NORMAL",
                NULL, NULL, NULL);
+  looks_correct_unchanged();
   l->busy = l->running = TRUE;
   dt_pthread_create(&l->thread, _run, l);
   return NULL;
