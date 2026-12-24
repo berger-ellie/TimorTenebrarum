@@ -113,16 +113,23 @@ private struct AreaRow: View {
         HStack(spacing: 10) {
             Button { areas.select(isSelected ? nil : area.id) } label: {
                 HStack(spacing: 10) {
-                    ZStack {
-                        Color(nsColor: Look.color(0x0c0c0c))
-                        if let picture = areas.previews[area.id] {
-                            Image(decorative: picture, scale: 1).resizable().aspectRatio(contentMode: .fit)
+                    Group {
+                        if let picture = areas.previews[area.id] { // nothing next to a tall one, as black means not selected
+                            Image(decorative: picture, scale: 1).resizable().aspectRatio(contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 3))
+                        } else {
+                            RoundedRectangle(cornerRadius: 3).fill(Color(nsColor: Look.color(0x0c0c0c)))
                         }
                     }
-                    .frame(width: 54, height: 36).clipShape(RoundedRectangle(cornerRadius: 3))
+                    .frame(width: 54, height: 36)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(area.name).fontWeight(.semibold)
-                        Text(changes.isEmpty ? "No changes yet" : changes.joined(separator: ", ")).foregroundStyle(Color.secondaryText)
+                        ViewThatFits(in: .horizontal) {
+                            Text(changes.isEmpty ? "No changes yet" : changes.joined(separator: ", "))
+                            Text(short(changes, 3))
+                            Text(short(changes, 2))
+                            Text(short(changes, 1))
+                        }
+                        .foregroundStyle(Color.secondaryText)
                     }
                     .lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 0)
@@ -137,6 +144,12 @@ private struct AreaRow: View {
         }
         .padding(.leading, 5).padding(.trailing, 8).padding(.vertical, 5)
         .background(RoundedRectangle(cornerRadius: 7).fill(isSelected ? Color(nsColor: Look.color(0x444444)) : .clear))
+    }
+
+    /// "Exposure -1, 2 more"
+    private func short(_ changes: [String], _ count: Int) -> String {
+        let rest = changes.count - count
+        return changes.prefix(count).joined(separator: ", ") + (rest > 0 ? ", \(rest) more" : "")
     }
 }
 
@@ -164,11 +177,16 @@ private struct AreaSettings: View {
                     .help("Red shows where the area is (M)")
             }
             if area.masks.count == 1, let mask = area.masks.first { MaskSettings(editor: editor, areas: areas, mask: mask) }
-            if area.masks.contains(where: { $0.kind != .linear }) {
-                slider("Feather", area.feather, "How soft the edge is.", standard: area.masks.first?.kind.feather ?? 0, shaping: true) { $0.feather = $1 }
-            }
+            // painted areas have the softness of the brush, and so the adjustments are in sight there
+            let isPainted = area.masks.allSatisfy { $0.kind == .brush }
+            if !isPainted, area.masks.contains(where: { $0.kind != .linear }) { feather }
             slider("Opacity", area.opacity, "How strong everything is that you adjust here.", standard: 100) { $0.opacity = $1 }
             Deeper(editor: editor, detail: .mask, title: "Combine, invert, duplicate") {
+                if areas.task == .paint {
+                    BrushSlider(editor: editor, areas: areas, title: "Strength", value: \.strength, standard: 100,
+                                help: "Less than 100 selects only a part. Paint again for more.")
+                }
+                if isPainted { feather }
                 if area.masks.count > 1 {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(area.masks.indices, id: \.self) { MaskRow(editor: editor, areas: areas, area: area, number: $0) }
@@ -196,6 +214,10 @@ private struct AreaSettings: View {
             guard !isOn else { return }
             if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { name = area.name } else if name != area.name { areas.rename(area.id, to: name) }
         }
+    }
+
+    private var feather: some View {
+        slider("Feather", area.feather, "How soft the edge is.", standard: area.masks.first?.kind.feather ?? 0, shaping: true) { $0.feather = $1 }
     }
 
     /// More masks for the same area.
@@ -269,6 +291,19 @@ private struct MaskRow: View {
     }
 }
 
+/// Of the brush. It changes nothing in the photo.
+private struct BrushSlider: View {
+    @ObservedObject var editor: Editor
+    @ObservedObject var areas: Areas
+    let title: String, value: WritableKeyPath<Areas.Brush, Float>, standard: Float, help: String
+
+    var body: some View {
+        func change(_ new: Float) { areas.brush[keyPath: value] = min(max(new, 0), 100) }
+        return ValueSlider(editor: editor, name: title, value: areas.brush[keyPath: value], range: 0...100, format: .plain, help: help,
+                           spoken: "Brush: \(title.lowercased())", drag: change, type: change, reset: { change(standard) }, hover: {})
+    }
+}
+
 private struct MaskSettings: View {
     @ObservedObject var editor: Editor
     @ObservedObject var areas: Areas
@@ -285,9 +320,8 @@ private struct MaskSettings: View {
                     .disabled(!isPainting).help("Hold Option while you paint for the other one")
             }
             if isPainting {
-                slider("Size", \.size, 45, "Keys: [ and ]")
-                slider("Softness", \.softness, 60, "How soft the brush’s edge is.")
-                slider("Strength", \.strength, 100, "Less than 100 selects only a part. Paint again for more.")
+                BrushSlider(editor: editor, areas: areas, title: "Size", value: \.size, standard: 45, help: "Keys: [ and ]")
+                BrushSlider(editor: editor, areas: areas, title: "Softness", value: \.softness, standard: 60, help: "How soft the brush’s edge is.")
             }
         case .linear: note("Drag the points on the photo. The space between the two lines is how softly it goes over.")
         case .radial: note("Drag the points on the photo. The open one turns it, and Shift keeps its proportions.")
@@ -311,13 +345,6 @@ private struct MaskSettings: View {
             range("Darkest", 0, 0...100, 100, 0, "Everything darker than this is left out. 0 is black.")
             range("Brightest", 1, 0...100, 100, 100, "Everything brighter than this is left out. 100 is white, and everything that is brighter still.")
         }
-    }
-
-    /// Of the brush. It changes nothing in the photo.
-    private func slider(_ title: String, _ value: WritableKeyPath<Areas.Brush, Float>, _ standard: Float, _ help: String) -> some View {
-        func change(_ new: Float) { areas.brush[keyPath: value] = min(max(new, 0), 100) }
-        return ValueSlider(editor: editor, name: title, value: areas.brush[keyPath: value], range: 0...100, format: .plain, help: help,
-                           spoken: "Brush: \(title.lowercased())", drag: change, type: change, reset: { change(standard) }, hover: {})
     }
 
     /// One of the mask's numbers, which is shown this many times as large.

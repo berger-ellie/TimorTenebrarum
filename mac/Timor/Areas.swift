@@ -485,7 +485,9 @@ final class Areas: ObservableObject {
         func isOn(_ panel: Editor.Panel) -> Bool { new[panel.power] != 0 }
         func add(_ controls: [(tt_control, String)]) {
             for (control, name) in controls where new[control] != start[control] {
-                words.append("\(name) " + ControlSlider.format(control).text(new[control]).replacingOccurrences(of: " stops", with: ""))
+                var number = ControlSlider.format(control).text(new[control]).replacingOccurrences(of: " stops", with: "")
+                if number.contains(".") { while let last = number.last, last == "0" || last == "." { number.removeLast(); if last == "." { break } } }
+                words.append("\(name) \(number)")
             }
         }
         if isOn(.whiteBalance), new[TT_WHITE_CHOSEN] != 0 {

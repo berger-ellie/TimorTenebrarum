@@ -278,6 +278,7 @@ extension SelfTest {
         await settle(); _ = await ready()
         check("two areas with names, and a spot: \(areas.list.map { "\($0.name) (\(areas.changes(of: $0).joined(separator: ", ")))" }.joined(separator: ", "))",
               areas.list.map(\.name) == ["Sky", "Face"] && retouching.spots.count == 1)
+        check("  each area has its small picture", await wait(10) { areas.list.allSatisfy { areas.previews[$0.id] != nil } })
         await pictureIfAsked("edit-together")
         let edits = editor.edits, colors = await brightnessOfColors()
         await go(.adjust); _ = await ready()
