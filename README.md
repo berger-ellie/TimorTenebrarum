@@ -223,6 +223,7 @@ numbers. `lens.c` looks a lens up, and `looks.c` does the pasting.
 | Exposure | exposure, added to what darktable gives a raw photo |
 | Contrast | the contrast setting of the chosen tone mapping. At 100 it is 1.87 times (sigmoid), 1.72 times (filmic rgb) or 1.79 times (agx) its default, which makes the slope at middle gray 1.7 times as steep in all three. At -100 it is that much smaller, but filmic rgb has a least contrast, which is reached there |
 | Highlights, Shadows | tone equalizer, both together |
+| Brightness in nine steps | the same tone equalizer, on top of these two |
 | Whites, Blacks | a `rgb curve` of its own, right after the tone mapping or the film |
 
 Highlights and Shadows are curves in stops from middle gray, which hardly moves (a tenth of a stop at most):
@@ -234,6 +235,12 @@ Highlights and Shadows are curves in stops from middle gray, which hardly moves 
 
 The tone equalizer can't do more than 2. It gets the result at its nine points and follows edges, so there are no halos.
 
+The nine steps are its nine points, one stop apart, from 4.8 stops below middle gray to 3.2 above it. What is darker than the first or
+brighter than the last changes like it. 100 is 1.5 stops at the step's own brightness, about 1 stop one stop away, and 0.2 two
+stops away. The module draws a smooth curve through its points, and through a single one that stands out it swings
+as far to the other side next to it, by up to 1.8 stops. So each step also moves its neighbors a little (`_steps` in `adjust.c`): then nothing goes the
+other way by more than 0.1 stops, and one step alone never makes something darker brighter than what was brighter before.
+
 Whites and Blacks move the ends of the finished picture, here from 0 for black to 1 for white in even steps as
 the eye sees them. Middle gray, everything on the other side of it, and the colors stay as they are:
 
@@ -244,8 +251,8 @@ the eye sees them. Middle gray, everything on the other side of it, and the colo
 
 In HDR what is brighter than white gets brighter or darker by the same factor as white.
 
-Each curve rises everywhere, so every combination does: what is brighter stays brighter, but for what
-Whites and Blacks turn all white or black.
+Each of the four curves rises everywhere, so every combination of them does: what is brighter stays brighter, but for what
+Whites and Blacks turn all white or black. Steps that go in opposite directions next to each other can turn that around.
 
 In the first version all four were in the tone equalizer and did much less, Whites and Blacks at most 8 and
 5 of 100 steps of brightness. Values from then are read as those that look the same now (`FIRST` in `adjust.c`), and at the first
@@ -295,7 +302,7 @@ leaves grays alone. `color equalizer` was compared with it on real photos: it ha
 noise, but only eight fixed places on the hue axis (a bump can't be narrower than about 60°),
 broke saturated neon colors into flat and black areas, and takes 38 ms instead of 3. Sat vs Sat and Sat
 vs Lum are one `saturation curve`; Lum vs Sat is `color zones` after the tone mapping, where
-everything above SDR white follows the right end of the curve. Softness blurs a curve along its axis
+everything above SDR white follows the right end of the curve, as the tone curves do. Softness blurs a curve along its axis
 and keeps its height; the line in the panel is the result.
 
 **Point color**
@@ -321,11 +328,18 @@ has a tone mapping and a contrast of its own.
 
 **Presence**
 
+Texture and Clarity each work on everything, and on highs, mids and lows alone.
+
 | Control | darktable's module |
 | --- | --- |
 | Texture | contrast & texture, the medium and the fine band: details of about 20 and 3 pixels in a photo 7000 pixels wide |
 | Clarity | contrast & texture, the coarse band, about 100 pixels and more, with a little of the medium one |
 | Dehaze | haze removal, from -100 (more haze) to +100 |
+
+Highs, Mids and Lows are three more instances of contrast & texture right after the first, each with darktable's own mask by
+brightness (its Jz). The three masks add up to the whole photo, so the same number in all three is what "All" does. As seen
+on screen, Lows end between 20 and 45 % of the way to white, and Highs begin between 55 and 80 %. The masks are blurred by 4
+pixels of the photo, so noise does not decide what is bright. An instance only exists while its tab has a number that is not 0.
 
 The bands follow edges, so there are no halos. Below 0 they are weaker than above, which softens
 skin without making it look like wax.
@@ -362,8 +376,13 @@ meanwhile and keep their values. Without the film data (see Building) the app ha
 | Light on the film | film exposure. The print makes up for it ("auto print exposure"), so the look changes and the brightness does not. Slides have no print, and Exposure does the same for them |
 | Development | push/pull, without the stop less light that belongs to it in darktable: only more or less contrast. With the missing light, strong reds became flat patches |
 | Glow around lights, Grain of the film | halation and grain; 100 is what the film has |
+| Film size | film format, the long side in millimeters. Grain and glow are larger in a photo from smaller film |
+| Mist filter | diffusion filter: light parts glow softly into dark ones, as with a mist filter in front of the lens |
 
 ### Scopes
+
+One or two are in the sidebar, or all four in a window of their own, which can be on a second screen. The app remembers which, and where
+the window was. Closing it brings the scopes back.
 
 Histogram, waveform, parade and vectorscope are calculated by darktable's own source
 files (`src/libs/scopes/`), which the bridge compiles without changes. When nothing moves, they
@@ -417,6 +436,9 @@ modules that Adjust uses, with two exceptions: Contrast is the one of `color bal
 have one tone mapping, and areas have none of Adjust's black and white, film, grain and vignette. Each area sees the
 colors of the photo and not what another area made of them, so color ranges don't depend on the others.
 
+While a range is dragged, the mask shown over the photo is made from a smaller picture, so that it keeps up with the mouse;
+the exact one follows as soon as the drag ends. The photo and the export always use the exact one.
+
 darktable gets masks as pictures that the app draws (`masks.c`, and the patch 0005 for darktable). So a mask costs the
 same however much was painted, and is the same in the export. All places are kept as parts of the picture that the camera
 recorded; areas stay on their things if the photo is cropped or straightened later. Areas and spots are lines of text in a table
@@ -433,6 +455,12 @@ where Contrast, the tone mapping, a film or the turn of a JPEG was changed first
 `adjust_begin()` puts such an entry right, and `looks_correct_first()` has these photos stored again once, at the first start.
 They keep their look: opened again, a contrast of 45 had been added to a first one of 30, so it is 75 now. Only a contrast that
 was set back to 0 is really 0 now.
+
+darktable deletes and writes back a photo's history each time it loads it, and before the patch 0006 that was not one
+transaction: a forced quit in between left a photo without the end of its history. `looks_correct_half()` finds such photos
+once, at the first start: what is there does not fit `history_end`, or the last of the engine's own entries is missing. They become
+photos that nobody has opened, get the engine's own entries anew, and the user's come from the text in `timor_edits` and
+`timor_areas`, which has all of them. A photo from before there was lens correction stays without it.
 
 Objects are found by "Segment Anything 2.1", a model that runs on this Mac and that darktable uses, too (`objects.c`). It looks at the
 photo once, when Object is chosen. That takes about a second and 2 GB of memory on the CPU of an M4, where Apple's CoreML
@@ -622,6 +650,13 @@ folder with a few raw files, which it copies, and a new folder to work in.
 WORK_DIR=$WORK/library-test bridge/test/library-test.sh raw-files
 ```
 
+That no photo is left with half of its edits when the program is stopped while it loads photos (which takes the patch 0006),
+and that photos are mended that an earlier version left like that. One of the six should be a JPEG:
+
+```sh
+WORK_DIR=$WORK/half-test bridge/test/half-test.sh a.nef b.arw c.cr2 d.cr3 e.raf f.jpg
+```
+
 The filters, smart albums and the rules for stacks, without a window and without the engine:
 
 ```sh
@@ -700,11 +735,12 @@ what each picture took and why it was made.
 
 Presence, and Detail and finish, without a window. `screen` compares what is on screen at 100 % with
 the export and tells how much memory the export took; `lut` tries good and broken files; `hdr`
-looks at what each step leaves of the highlights:
+looks at what each step leaves of the highlights; `parts` checks that Highs, Mids and Lows change only their part of the photo:
 
 ```sh
 $BUILD_DIR/finish_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder screen photo.nef
 HEADROOM=4 $BUILD_DIR/finish_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder hdr photo.nef
+$BUILD_DIR/finish_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder parts photo.nef
 ```
 
 In the app, `--finish` tries the LUT files and `--finish-speed` measures these sliders: alone, with all of
@@ -716,7 +752,7 @@ objects. The program's own text lists its suites. `stored` makes up areas from a
 
 ```sh
 $BUILD_DIR/areas_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder \
-  masks ranges same photo.nef stored 1 photo.nef places photo.nef framed photo.nef alone photo.nef retouch spots photo.nef \
+  masks ranges follow photo.nef same photo.nef stored 1 photo.nef places photo.nef framed photo.nef alone photo.nef retouch spots photo.nef \
   paste photo.nef other.nef objects speed photo.nef
 ```
 
@@ -882,8 +918,9 @@ events that only the app gets, writes a report, and closes.
 - With Dehaze, a change to white balance, noise reduction, the lens or the crop is exact one to four seconds after the drag,
   when the haze has been looked for again. The picture can then change very slightly.
 - With the whole photo in the window, strong Dehaze and Sharpness look a little different than in the export, because
-  they then work on a smaller picture. This goes for Adjust and for areas. 100 % looks like the export.
-- Lum vs Sat only knows SDR: everything brighter than white is treated like white.
+  they then work on a smaller picture. This goes for Adjust and for areas. 100 % looks like the export. The scopes show
+  the picture in the window: with Dehaze at 25 their histogram lies 1 to 4 of 256 steps beside the export's, at 100
+  mostly 3 to 8 and once 21.
 - A hue curve that darkens one color strongly leaves a lighter rim where that color fades
   into another, for example around treetops in front of the sky. Point color hardly does. A
   softer mask would remove it, but pale skin and leaves would then follow the curve less.

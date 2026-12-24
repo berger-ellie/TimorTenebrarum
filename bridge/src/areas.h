@@ -89,8 +89,16 @@ int areas_order(const areas_t *s, const tt_area *area, tt_curve curve);
 /* As adjust_place(), for those of the areas. */
 int areas_place(const areas_t *s, const char *name);
 
-/* How far around a pixel the areas' modules look, as adjust_around(). */
-gboolean areas_look_around(const areas_t *s, gboolean *far);
+/* How far modules look around a pixel: at least so many pixels, and some a share of the photo's longer
+ * side. The largest details are found relative to it. Shadows and the like smooth the brightness over
+ * 5 % of it, several times: with less around the view, strong ones looked up to 30 of 256 steps unlike
+ * the export (finish_test screen). */
+#define AROUND_LEAST 40.0f
+#define AROUND_DETAILS 0.04f
+#define AROUND_TONES 0.075f
+
+/* How far the areas' modules look, in pixels of a photo with this longer side; as adjust_around(). */
+float areas_around(const areas_t *s, float side);
 
 /* A mask over the whole photo as shown, where places tells what is where, for areas without
  * ranges. pixels has a byte for each pixel. */

@@ -956,7 +956,11 @@ static void _render(library_t *l, const _wish_t *wish)
   const gboolean full = wish->at_least == INT32_MAX;
   const dt_mipmap_size_t size =
     full ? DT_MIPMAP_LDR_MAX : dt_mipmap_cache_get_matching_size(wish->at_least, wish->at_least);
-  library_lock_database(); // the photo's adjustments may be on their way in
+  // The photo's adjustments may be on their way in. The lock covers the whole picture, not only the reading of
+  // them: whoever stores a change then throws the photo's old pictures away, and darktable cannot do that with
+  // one that is being made, so an outdated picture would stay. A shorter lock does not make storing faster
+  // either, as a change has to wait for the graphics chip and not for this
+  library_lock_database();
   dt_mipmap_cache_get(&buffer, wish->id, size, DT_MIPMAP_BLOCKING, 'r');
   library_unlock_database();
   tt_thumbnail thumbnail = { .id = wish->id, .full = full };
@@ -1250,6 +1254,7 @@ const char *library_begin(library_t *l)
   if(sqlite3_exec(_db(), "CREATE TABLE IF NOT EXISTS main.timor_stacks (imgid INTEGER PRIMARY KEY, stack INTEGER NOT NULL)",
                   NULL, NULL, NULL) != SQLITE_OK)
     return "The library can’t be changed. Is the disk full?";
+  looks_correct_half();
   looks_correct_unchanged();
   looks_correct_areas();
   looks_correct_first();

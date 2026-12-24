@@ -343,6 +343,8 @@ struct tt_engine
   int shown_mask;      // the area whose mask is shown, or -1
   gboolean watch_masks; // the window shows a small picture of every area's
   gboolean mask_due;    // they have changed since the window heard of them
+  gboolean mask_rough;  // the one it shows was made quickly for a drag
+  double mask_at, mask_ms; // when the last one with a range was made, and how long it took
   uint32_t masks_due;   // one bit for each area
   uint32_t moving;      // the areas whose masks are being changed by a drag, too
   uint32_t curves;     // the ones the window shows, one bit each
@@ -551,7 +553,7 @@ static void _close_photo(tt_engine *e)
   g_clear_pointer(&e->clicks, g_free);
   e->shown_range = e->shown_mask = -1;
   e->curves_area = 0;
-  e->mask_due = FALSE;
+  e->mask_due = e->mask_rough = FALSE;
   e->masks_due = e->moving = 0;
   g_clear_pointer(&e->areas, areas_free);
   e->places.photo = NO_IMGID;
@@ -958,7 +960,10 @@ static picture_t _picture_with(tt_engine *e, const int order, const gboolean lig
         piece->enabled = FALSE;
       if(piece->module != only) continue;
       piece->enabled = TRUE;
-      if(mask) ((dt_develop_blend_params_t *)piece->blendop_data)->opacity = 100.0f; // what is selected, not how much it counts
+      if(!mask) continue;
+      dt_develop_blend_params_t *blend = piece->blendop_data;
+      blend->opacity = 100.0f; // what is selected, not how much it counts
+      blend->blur_radius = ADJUST_MASK_BLUR; // which the last picture for the view may have done without
     }
     dt_dev_pixelpipe_get_dimensions(&pipe, e->dev, pipe.iwidth, pipe.iheight,
                                     &pipe.processed_width, &pipe.processed_height);
@@ -1258,6 +1263,7 @@ static void _find_object(tt_engine *e, const float *clicks, const int count)
 #define MASK_SIZE 1600       // the longer side of the picture for tt_show_mask()
 #define MASK_SIZE_RANGE 1024 // and if darktable has to look at the photo for it
 #define MASK_SIZE_SMALL 160  // for tt_watch_masks()
+#define MASK_MS 90.0         // at least this between two with a range while it is dragged
 
 /* After a picture for the view, whose pipe knows what is where. */
 static void _tell_places(tt_engine *e)
@@ -1320,7 +1326,11 @@ static uint8_t *_mask_of(tt_engine *e, const tt_area *area, const int size, cons
   return pixels;
 }
 
-/* called with the lock held, which it gives up in between */
+/* A mask with a range takes a render of the whole photo: 0.15 s, and with an X-Trans sensor 0.37 s, almost
+ * all of it to make colors out of the sensor's pattern. In a drag it would never be done before the next
+ * step, so there it begins with darktable's small raw picture, takes 0.04 s and cannot be interrupted. It
+ * is a little different at hard edges, so the exact one follows after the drag.
+ * Called with the lock held, which it gives up in between. */
 static void _tell_mask(tt_engine *e, const int id, const gboolean small)
 {
   const tt_area *area = _area(e->areas, id);
@@ -1328,18 +1338,19 @@ static void _tell_mask(tt_engine *e, const int id, const gboolean small)
   areas_list_t *copy = areas_from(area, 1);
   const uint64_t change = e->change;
   const gboolean range = areas_has_range(area);
+  const gboolean rough = range && !small && e->dragging;
   const int size = small ? MASK_SIZE_SMALL : range ? MASK_SIZE_RANGE : MASK_SIZE;
   if(range)
   {
     e->rendering = TRUE;
-    e->extra = TRUE;
+    e->extra = !rough;
   }
   pthread_mutex_unlock(&e->lock);
 
   const double start = _now_ms();
   int width = 0, height = 0;
-  uint8_t *pixels = _mask_of(e, &copy->area[0], size, FALSE, &width, &height);
-  if(e->tells_times) fprintf(stderr, "%.0f mask: area %d, %d x %d, %.1f ms\n", _now_ms(), id, width, height, _now_ms() - start);
+  uint8_t *pixels = _mask_of(e, &copy->area[0], size, rough, &width, &height);
+  if(e->tells_times) fprintf(stderr, "%.0f mask: area %d, %d x %d%s, %.1f ms\n", _now_ms(), id, width, height, rough ? ", rough" : "", _now_ms() - start);
   if(pixels && e->callbacks.mask)
     e->callbacks.mask(e->context, &(tt_mask_picture){ .photo = e->imgid, .area = id, .change = change, .small = small,
                                                       .pixels = pixels, .width = width, .height = height });
@@ -1348,6 +1359,12 @@ static void _tell_mask(tt_engine *e, const int id, const gboolean small)
   pthread_mutex_lock(&e->lock);
   if(!range) return;
   e->rendering = e->extra = FALSE;
+  if(!small)
+  {
+    e->mask_rough = rough;
+    e->mask_at = _now_ms();
+    e->mask_ms = e->mask_at - start;
+  }
   if(!pixels && e->dev->gui_leaving) // it was interrupted
   {
     if(small) e->masks_due |= 1u << id; else e->mask_due = TRUE;
@@ -1409,8 +1426,16 @@ static void _tell_curve(tt_engine *e, const tt_curve curve)
  * that is no work; called with the lock held, as the next one */
 static gboolean _mask_waits(const tt_engine *e, const gboolean first)
 {
-  const tt_area *a = e->mask_due && e->dev && e->places.photo == e->imgid ? _area(e->areas, e->shown_mask) : NULL;
+  // after a drag the exact one is still to come, whatever ended it
+  const gboolean due = e->mask_due || (e->mask_rough && !e->dragging);
+  const tt_area *a = due && e->dev && e->places.photo == e->imgid ? _area(e->areas, e->shown_mask) : NULL;
   return a && a->mask_count && (!first || !areas_has_range(a));
+}
+
+/* whether one with a range gets its turn between two steps of a drag */
+static gboolean _mask_is_late(const tt_engine *e)
+{
+  return e->dragging && _mask_waits(e, FALSE) && _now_ms() - e->mask_at > MAX(MASK_MS, 2.0 * e->mask_ms);
 }
 
 /* the next area whose small picture is out of date, or 0 */
@@ -2082,9 +2107,10 @@ static void *_run(void *data)
     // zoomed in they cost a render of their own: a few times a second in a drag
     else if(_scopes_wait(e) && _scopes_are_fast(e) && _now_ms() - e->scopes_at > MAX(SCOPES_MS, 2.0 * e->scopes_ms))
       _render_scopes(e);
-    else if(_mask_waits(e, TRUE) || (reason != _NEWS && _mask_waits(e, FALSE)))
+    // after a drag the sharp photo comes before the exact mask
+    else if(_mask_waits(e, TRUE) || (reason != _NEWS && reason != _SETTLE && _mask_waits(e, FALSE)) || _mask_is_late(e))
     {
-      e->mask_due = FALSE;
+      e->mask_due = e->mask_rough = FALSE;
       _tell_mask(e, e->shown_mask, FALSE);
     }
     else if(reason == _NEWS)
@@ -2553,6 +2579,7 @@ void tt_show_mask(tt_engine *e, const int32_t area)
   pthread_mutex_lock(&e->lock);
   e->shown_mask = area;
   e->mask_due = area > 0;
+  e->mask_rough = FALSE;
   if(e->extra) _interrupt(e);
   pthread_cond_signal(&e->wake);
   pthread_mutex_unlock(&e->lock);

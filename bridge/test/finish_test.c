@@ -214,10 +214,97 @@ static void screen(const char *path, const char *text)
   if(!open_photo(path)) { failures++; return; }
   printf("%s, %s\n", photo.camera, text ? text : "the view at 100 % against the export");
   static const char *const all[] = { "", "texture=100", "texture=-100", "clarity=100", "clarity=-100", "dehaze=60", "dehaze=-60",
+    "texture-highs=100 clarity-highs=100", "texture-mids=100 clarity-mids=-100", "texture-lows=100 clarity-lows=100",
     "noise=100", "sharpness=100", "grain=50", "vignette=80",
     "texture=40 clarity=30 dehaze=30 noise=50 sharpness=50 grain=30 vignette=30" };
   if(text) screen_at(text);
   else for(size_t k = 0; k < sizeof(all) / sizeof(all[0]); k++) screen_at(all[k]);
+}
+
+/* -------------------------------------------- highs, mids and lows */
+
+static tt_frame *shown(const char *text)
+{
+  tt_adjust a = photo.start;
+  if(!values_from(text, &a)) failures++;
+  set(&a);
+  return tt_frame_retain(last);
+}
+
+/* Texture and Clarity for a part of the brightnesses: the rest stays as it is, and the three parts
+ * together do what the sliders for everything do. By how bright a pixel is before it, in stops. */
+/* 0 for a pixel that is bright with everything around it, 1 for the middle, 2 for a dark one,
+ * and -1 for others. Where one part of the photo ends the change fades out over a few pixels. */
+static int part_of(const tt_frame *f, const int x, const int y)
+{
+  static const float from[] = { 0.88f, 0.47f, 0.0f }, to[] = { 0.99f, 0.53f, 0.15f };
+  int in = -1;
+  for(int dy = -8; dy <= 8; dy += 4)
+    for(int dx = -8; dx <= 8; dx += 4)
+    {
+      const int at_x = x + dx, at_y = y + dy;
+      if(at_x < 0 || at_y < 0 || at_x >= f->width || at_y >= f->height) return -1;
+      const __fp16 *p = (const __fp16 *)((const char *)f->pixels + (size_t)at_y * f->bytes_per_row) + 4 * (size_t)at_x;
+      const float bright = encoded(0.2627f * p[0] + 0.678f * p[1] + 0.0593f * p[2]) / 255.0f;
+      if(in < 0) for(int k = 0; k < 3; k++) if(bright >= from[k] && bright <= to[k]) in = k;
+      // the middle varies too much for all to be in it
+      if(in < 0 || (in == 0 && bright < 0.8f) || (in == 1 && (bright < 0.35f || bright > 0.65f)) || (in == 2 && bright > 0.25f)) return -1;
+    }
+  return in;
+}
+
+static void parts(const char *path)
+{
+  static const char *const names[] = { "highs", "mids", "lows" };
+  if(!open_photo(path)) { failures++; return; }
+  printf("%s, Texture and Clarity by brightness\n", photo.camera);
+  for(int clarity = 0; clarity < 2; clarity++)
+    for(int amount = -80; amount <= 80; amount += 160)
+    {
+      const char *what = clarity ? "clarity" : "texture";
+      char text[200];
+      snprintf(text, sizeof(text), "%s=%d", what, amount);
+      tt_frame *before = shown(""), *all = shown(text), *part[3], *sum;
+      for(int k = 0; k < 3; k++)
+      {
+        snprintf(text, sizeof(text), "%s-%s=%d", what, names[k], amount);
+        part[k] = shown(text);
+      }
+      snprintf(text, sizeof(text), "%s-highs=%d %s-mids=%d %s-lows=%d", what, amount, what, amount, what, amount);
+      sum = shown(text);
+      // how much changes in the darkest, the middle and the brightest pixels: all, each part, and what the sum leaves over
+      double did[3][5] = { { 0 } };
+      int count[3] = { 0 };
+      for(int y = 0; y < before->height; y++)
+        for(int x = 0; x < before->width; x++)
+        {
+          const size_t at = (size_t)y * before->bytes_per_row + 8 * (size_t)x;
+          const int in = part_of(before, x, y);
+          if(in < 0) continue;
+          float value[6];
+          const tt_frame *frames[6] = { before, all, part[0], part[1], part[2], sum };
+          for(int k = 0; k < 6; k++)
+          {
+            const __fp16 *p = (const __fp16 *)((const char *)frames[k]->pixels + at);
+            value[k] = encoded(0.2627f * p[0] + 0.678f * p[1] + 0.0593f * p[2]);
+          }
+          count[in]++;
+          for(int k = 0; k < 4; k++) did[in][k] += fabsf(value[k + 1] - value[0]);
+          did[in][4] += fabsf(value[5] - value[1]);
+        }
+      for(int in = 0; in < 3; in++)
+      {
+        if(count[in] < 2000) { printf("  (hardly any %s in this photo)\n", names[in]); continue; }
+        for(int k = 0; k < 5; k++) did[in][k] /= count[in];
+        const double own = did[in][1 + in], others = did[in][1] + did[in][2] + did[in][3] - own;
+        const double limit = 0.12;
+        CHECK(fabs(own - did[in][0]) < limit * did[in][0] + 0.02 && others < limit * did[in][0] + 0.02 && did[in][4] < 0.12 * did[in][0] + 0.02,
+              "%s %d, %s: %.2f steps for everything, %.2f for these, %.2f for the others, %.2f left over with all three",
+              what, amount, names[in], did[in][0], own, others, did[in][4]);
+      }
+      tt_frame_release(before); tt_frame_release(all); tt_frame_release(sum);
+      for(int k = 0; k < 3; k++) tt_frame_release(part[k]);
+    }
 }
 
 /* -------------------------------------------------------------------- lut */
@@ -494,7 +581,8 @@ static void films(const char *path)
     tt_frame *plain = tt_frame_retain(last);
     const tone_t was = tone();
     static const struct { int control; float to; int what; } moves[] = {
-      { TT_FILM_PUSH, 1, 1 }, { TT_FILM_GLOW, 200, -1 }, { TT_FILM_GRAIN, 200, -1 }, { TT_FILM_EXPOSURE, 1, -1 },
+      { TT_FILM_PUSH, 1, 1 }, { TT_FILM_GLOW, 200, -1 }, { TT_FILM_GRAIN, 200, -1 }, { TT_FILM_SIZE, 18, -1 },
+      { TT_FILM_MIST, 60, -1 }, { TT_FILM_EXPOSURE, 1, -1 },
       { TT_PRINT_BRIGHTNESS, 50, 0 }, { TT_PRINT_CONTRAST, 50, 1 }, { TT_PRINT_WARMTH, 50, 2 }, { TT_PRINT_TINT, 50, 3 } };
     for(size_t m = 0; m < sizeof(moves) / sizeof(*moves) - (k ? 5 : 0); m++)
     {
@@ -551,7 +639,7 @@ static void films(const char *path)
 static void above_white(const char *path)
 {
   static const char *steps[] = { "", "texture=60", "clarity=60", "clarity=-60", "dehaze=50", "dehaze=-50", "noise=80", "sharpness=80", "grain=60",
-                                 "vignette=60", "vignette=-60" };
+                                 "vignette=60", "vignette=-60", "lum-sat" };
   if(!open_photo(path)) { failures++; return; }
   printf("%s, brighter than white\n", photo.camera);
   float start = 0;
@@ -561,6 +649,9 @@ static void above_white(const char *path)
     char text[100];
     snprintf(text, sizeof(text), "hdr=1 exposure=2.5 %s", steps[k]);
     tt_adjust a = photo.start;
+    // half as colorful in the brightest parts, and gray in none
+    const bool is_curve = !strcmp(steps[k], "lum-sat");
+    if(is_curve) { text[strlen(text) - strlen(steps[k])] = 0; a.curves[TT_LUM_SAT] = (tt_shape){ 3, { 0, 0.7f, 1 }, { 0, 0, -0.5f } }; }
     if(!values_from(text, &a)) failures++;
     set(&a);
     float most;
@@ -655,6 +746,7 @@ int main(int argc, char **argv)
       screen(argv[k + 1], own ? argv[k + 2] : NULL);
       k += 1 + own;
     }
+    else if(!strcmp(argv[k], "parts") && k + 1 < argc) parts(argv[++k]);
     else if(!strcmp(argv[k], "lut") && k + 1 < argc) luts(argv[++k]);
     else if(!strcmp(argv[k], "film") && k + 1 < argc) films(argv[++k]);
     else if(!strcmp(argv[k], "hdr") && k + 1 < argc) above_white(argv[++k]);

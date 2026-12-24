@@ -55,6 +55,7 @@ final class Window: NSWindow {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
     private let library = Library()
     private var window: NSWindow?
+    private var scopesWindow: ScopesWindow?
     private var test: SelfTest?
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -82,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
         library.start(folders())
         window.makeKeyAndOrderFront(nil)
+        scopesWindow = ScopesWindow(scopes: library.editor.scopes, main: window, grid: grid)
         NSApp.activate(ignoringOtherApps: true)
         test?.start()
     }
@@ -179,7 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
              + [.separator(), item("100%", #selector(toggleZoom), "z", []), item("Focus peaking", #selector(togglePeaking), "p", []),
                 item("Show clipping", #selector(toggleClipping), "j", []),
                 item("Show original", #selector(toggleOriginal), "o", []), item("Crop", #selector(toggleCrop), "c", []),
-                item("Row of photos", #selector(toggleStrip)),
+                item("Row of photos", #selector(toggleStrip)), item("Scopes in a window", #selector(toggleScopesWindow)),
                 .separator(), item("Show rejected", #selector(toggleRejected)), item("Move on after marking", #selector(toggleMovesOn))])
         menu("Window", [item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m", mine: false)])
         NSApp.mainMenu = bar
@@ -259,6 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc private func toggleCrop() { library.editor.setCropping(!library.editor.isCropping) }
     @objc private func toggleStrip() { library.editor.showsStrip.toggle() }
     @objc private func togglePeaking() { library.showsPeaking.toggle() }
+    @objc private func toggleScopesWindow() { library.editor.scopes.setApart(!library.editor.scopes.isApart) }
     @objc private func toggleClipping() { library.editor.clipping.toggle() }
     @objc private func setStars(_ item: NSMenuItem) { library.mark(.stars(item.tag)) }
     @objc private func reject() { library.mark(.reject) }
@@ -329,6 +332,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case #selector(toggleCrop):
             item.state = editor.isCropping && adjusting ? .on : .off
             return adjusting && library.tab == .adjust && editor.opened != nil
+        case #selector(toggleScopesWindow):
+            item.state = editor.scopes.isApart ? .on : .off
+            return adjusting || editor.scopes.isApart
         case #selector(toggleStrip):
             item.state = editor.showsStrip ? .on : .off
             return adjusting

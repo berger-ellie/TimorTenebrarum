@@ -197,6 +197,38 @@ void looks_correct_unchanged(void)
   _do("DROP TABLE IF EXISTS memory.unchanged", 0, 0, 0);
 }
 
+void looks_correct_half(void)
+{
+  adjust_begin_library();
+  _do("CREATE TABLE IF NOT EXISTS main.timor_done (what TEXT PRIMARY KEY)", 0, 0, 0);
+  gboolean good = _do("SAVEPOINT timor_half", 0, 0, 0);
+  _do("INSERT OR IGNORE INTO main.timor_done VALUES ('half')", 0, 0, 0);
+  if(good && sqlite3_changes(_db()))
+  {
+    // the end is missing: some of all entries, or the last of the engine's own if the photo was stored again since
+    good = _do("CREATE TABLE memory.half AS SELECT id FROM main.images AS i WHERE flags & ?1"
+               " AND (history_end <> (SELECT COUNT(operation) FROM main.history AS h WHERE h.imgid = i.id)"
+               "   OR NOT EXISTS (SELECT 1 FROM main.history AS h WHERE h.imgid = i.id AND multi_priority = 0"
+               "                  AND operation = CASE WHEN flags & ?2 THEN 'sigmoid' ELSE 'flip' END"
+               "                  AND num < IFNULL((SELECT basis FROM main.timor_edits AS e WHERE e.imgid = i.id), 1000000)))",
+               DT_IMAGE_AUTO_PRESETS_APPLIED, DT_IMAGE_RAW, 0)
+      // for adjust_begin(): how many entries of its own the engine had, if there was no lens correction among them
+      && _do("UPDATE main.timor_edits SET basis = CASE WHEN EXISTS (SELECT 1 FROM main.history AS h"
+             " WHERE h.imgid = timor_edits.imgid AND operation = 'lens') THEN 1000000 ELSE -1 - basis END"
+             " WHERE basis >= 0 AND imgid IN (SELECT id FROM memory.half)", 0, 0, 0)
+      && _do("CREATE TABLE IF NOT EXISTS main.timor_again (imgid INTEGER PRIMARY KEY)", 0, 0, 0)
+      && _do("INSERT OR IGNORE INTO main.timor_again SELECT id FROM memory.half", 0, 0, 0);
+    // then they are as if nobody had ever opened them, but the text with the user's changes is still there
+    for(size_t t = 0; t < G_N_ELEMENTS(TABLES) - 1 && good; t++)
+      good = _do_for("DELETE FROM main.$T WHERE imgid IN (SELECT id FROM memory.half)", TABLES[t], 0, 0, 0);
+    good = good && _do("UPDATE main.images SET history_end = 0, flags = flags & ~?1 WHERE id IN (SELECT id FROM memory.half)",
+                       DT_IMAGE_AUTO_PRESETS_APPLIED, 0, 0);
+    if(!good) _do("ROLLBACK TO timor_half", 0, 0, 0); // and the next start tries again
+  }
+  _do("RELEASE timor_half", 0, 0, 0);
+  _do("DROP TABLE IF EXISTS memory.half", 0, 0, 0);
+}
+
 void looks_correct_areas(void)
 {
   adjust_begin_library();

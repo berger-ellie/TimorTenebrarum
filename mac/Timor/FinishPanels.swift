@@ -17,11 +17,25 @@ struct PresencePanel: View {
     @ObservedObject var editor: Editor
 
     var body: some View {
-        ControlSlider(editor: editor, name: "Texture", control: TT_TEXTURE,
-                      help: "Fine detail like skin, fabric and bark: stronger to the right, softer to the left. Best judged at 100%.")
-        ControlSlider(editor: editor, name: "Clarity", control: TT_CLARITY,
-                      help: "The contrast of larger shapes: stronger to the right, softer to the left.")
+        // an area is a part of the photo already
+        let tones = editor.target == nil ? editor.presenceTab : .all
+        if editor.target == nil {
+            Choice(values: Tones.allCases.map { ($0, $0.rawValue) }, selected: tones, isTight: true, changed: changed) { editor.presenceTab = $0 }
+                .disabled(editor.opened == nil)
+            note(tones.help)
+        }
+        ControlSlider(editor: editor, name: "Texture", control: tones.texture,
+                      help: "Fine detail like skin, fabric and bark: stronger to the right, softer to the left. Best judged at 100%.",
+                      spoken: tones == .all ? nil : "Texture: \(tones.rawValue.lowercased())")
+        ControlSlider(editor: editor, name: "Clarity", control: tones.clarity,
+                      help: "The contrast of larger shapes: stronger to the right, softer to the left.",
+                      spoken: tones == .all ? nil : "Clarity: \(tones.rawValue.lowercased())")
         ControlSlider(editor: editor, name: "Dehaze", control: TT_DEHAZE, help: "To the right haze goes away, to the left there is more of it.")
+    }
+
+    private var changed: Set<Tones> {
+        guard let start = editor.start else { return [] }
+        return Set(Tones.allCases.filter { tones in [tones.texture, tones.clarity].contains { editor.adjust[$0] != start[$0] } })
     }
 }
 
@@ -119,7 +133,8 @@ private struct FilmPart: View {
             Text("Film look").font(.system(size: 13, weight: .semibold)).opacity(isReady ? 1 : 0.45)
                 .help("How the photo would look on this film. It takes the place of Tone mapping and Contrast.")
             Spacer()
-            Pick(title: film?.name ?? "None", items: [("None", { editor.useFilm(nil) })] + groups).frame(width: 180)
+            // room for the longest name: the pushed films differ only at its end
+            Pick(title: film?.name ?? "None", items: [("None", { editor.useFilm(nil) })] + groups).frame(width: 204)
         }
         .disabled(!isReady)
         if isMissing { note("The data for this photo’s film is not there, so the photo shows without it.") }
@@ -129,10 +144,9 @@ private struct FilmPart: View {
                 if film.isSlide {
                     note("This is a slide film. It is seen as it is, without paper.")
                 } else {
-                    HStack {
+                    VStack(alignment: .leading, spacing: 5) {
                         Text("Print paper").opacity(isReady ? 1 : 0.45)
-                        Spacer()
-                        Pick(title: paperTitle, items: papers).frame(width: 180)
+                        Pick(title: paperTitle, items: papers)
                     }
                     .disabled(!isReady)
                     ControlSlider(editor: editor, name: "Print brightness", control: TT_PRINT_BRIGHTNESS, help: "To the right the print gets brighter.")
@@ -146,6 +160,16 @@ private struct FilmPart: View {
                               help: "To the right the film is developed for longer, known as push, for more contrast. To the left shorter, known as pull, for less.")
                 ControlSlider(editor: editor, name: "Glow around lights", control: TT_FILM_GLOW, help: "100 is as this film has it.")
                 ControlSlider(editor: editor, name: "Grain of the film", control: TT_FILM_GRAIN, help: "100 is as this film has it.")
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Film size").opacity(isReady ? 1 : 0.45)
+                    Choice(values: [(24, "Half frame"), (36, "35 mm"), (70, "Medium"), (127, "Large")], selected: editor.adjust[TT_FILM_SIZE], isTight: true) {
+                        editor.set(TT_FILM_SIZE, to: $0)
+                    }
+                    .disabled(!isReady)
+                }
+                .help("How large the piece of film in the camera is. On larger film the same photo has finer grain and more detail.")
+                ControlSlider(editor: editor, name: "Mist filter", control: TT_FILM_MIST,
+                              help: "A filter in front of the lens that softens contrast and lets bright things glow.")
             }
         }
     }

@@ -150,6 +150,7 @@ final class Library: ObservableObject {
                 editor.openPanels = Set(panels.compactMap(Editor.Panel.init) + (settings.knowsFrame == nil ? [.frame] : []))
             }
             if let scopes = settings.scopes { editor.scopes.restore(scopes.compactMap(Scopes.Kind.init)) }
+            editor.scopes.restore(isApart: settings.scopesApart ?? false, frame: settings.scopesFrame)
             editor.showsStrip = settings.showsStrip ?? true
         }
         editor.onSettings = { [weak self] in self?.save() }
@@ -234,6 +235,8 @@ final class Library: ObservableObject {
         var panels: [String]?, scopes: [String]?, showsStrip: Bool?
         /// Written since there is a Frame. It begins open.
         var knowsFrame: Bool?
+        /// The scopes are in a window of their own, and where it was.
+        var scopesApart: Bool?, scopesFrame: NSRect?
         var labelNames: [Int: String]?, renamesImports: Bool?
     }
 
@@ -242,6 +245,7 @@ final class Library: ObservableObject {
         try? JSONEncoder().encode(Settings(movesOn: movesOn, recentTags: recentTags, filter: filter,
                                            panels: Editor.Panel.allCases.filter(editor.openPanels.contains).map(\.rawValue),
                                            scopes: editor.scopes.shown.map(\.rawValue), showsStrip: editor.showsStrip, knowsFrame: true,
+                                           scopesApart: editor.scopes.isApart, scopesFrame: editor.scopes.frame,
                                            labelNames: labelNames, renamesImports: renamesImports))
             .write(to: data.appendingPathComponent("app.json"), options: .atomic)
     }

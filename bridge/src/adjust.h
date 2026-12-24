@@ -59,6 +59,9 @@ void adjust_paste(const adjust_t *a, const tt_adjust *now, const char *look, uin
 /* Without numbers that make no sense. The two functions that follow need it so. */
 void adjust_valid(tt_adjust *values);
 
+/* What darktable calls a brightness that looks like this one, from black at 0 to white at 1. */
+float adjust_as_Jz(float brightness);
+
 /* Masks are blurred by this many pixels of the photo, so that noise does not decide for each
  * pixel whether it belongs. (A mask that follows the photo's edges, "feathering", leaves a
  * seam of the old color around things, and makes a step take twice as long.) In a picture

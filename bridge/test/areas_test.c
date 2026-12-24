@@ -405,6 +405,33 @@ static void together(const int tries, const bool ranges, const double tolerance)
         mean += d / (ROWS * COLUMNS);
       }
     CHECK(mean < 0.01, "the mask that the window shows, %d x %d: at most %.4f, mean %.4f", mask_now.width, mask_now.height, most, mean);
+
+    // while a range is dragged a quick one comes, and after that the same as if it had been set at once
+    tt_mask *range = NULL;
+    for(int m = 0; m < a.mask_count; m++)
+      if(a.masks[m].kind == TT_BRIGHTNESS_RANGE) range = &a.masks[m];
+    if(range && mask_now.came)
+    {
+      const size_t size = (size_t)mask_now.width * mask_now.height;
+      uint8_t *exact = malloc(size);
+      memcpy(exact, mask_now.pixels, size);
+      const float first = range->values[0];
+      tt_drag_began(e);
+      for(int step = 4; step >= 0; step--)
+      {
+        mask_now.came = 0;
+        range->values[0] = first + 0.02f * step;
+        tt_set_areas(e, photo.id, &a, 1);
+        for(int k = 0; k < 2000 && !mask_now.came; k++) usleep(1000);
+        CHECK(mask_now.came > 0, "a mask comes during the drag");
+      }
+      mask_now.came = 0;
+      tt_drag_ended(e);
+      tt_wait(e);
+      CHECK(mask_now.came > 0 && (size_t)mask_now.width * mask_now.height == size && !memcmp(exact, mask_now.pixels, size),
+            "after the drag the exact mask comes");
+      free(exact);
+    }
     tt_show_mask(e, -1);
     free_masks(&a);
   }
@@ -1306,6 +1333,109 @@ static void framed(const char *path)
   set(&photo.start);
 }
 
+/* the mask that the window has now, for free() */
+static uint8_t *shown_mask(size_t *size)
+{
+  *size = (size_t)mask_now.width * mask_now.height;
+  uint8_t *copy = malloc(*size + 1);
+  if(*size) memcpy(copy, mask_now.pixels, *size);
+  return copy;
+}
+
+/* While the range of a mask is dragged the window gets quick masks, which are a little different. Whatever
+ * happens then, the last one has to be the exact one. */
+static void follow(const char *path)
+{
+  if(!open_photo(path)) { failures++; return; }
+  printf("%s: the exact mask follows a drag\n", path);
+  set(&photo.start);
+  const tt_view whole = { 1600, 1000, 0, 0.5f, 0.5f }, close = { 1600, 1000, 1, 0.3f, 0.4f };
+  tt_set_view(e, &whole);
+  tt_area areas[3] = { area(1), area(2), area(3) };
+  areas[0].masks[0] = (tt_mask){ .kind = TT_BRIGHTNESS_RANGE, .values = { 0.2, 0.5 } };
+  areas[1].masks[0] = (tt_mask){ .kind = TT_BRIGHTNESS_RANGE, .values = { 0.5, 1 } };
+  areas[2].masks[0] = radial(0.5, 0.35, 0.3, 0.2, 0);
+  uint8_t *exact[3];
+  size_t size[3];
+  for(int k = 0; k < 3; k++)
+  {
+    areas[k].mask_count = 1;
+    areas[k].feather = 10;
+    areas[k].adjust.values[TT_EXPOSURE] = 0.5f;
+  }
+  set_areas(areas, 3);
+  for(int k = 0; k < 3; k++)
+  {
+    tt_show_mask(e, areas[k].id);
+    tt_wait(e);
+    exact[k] = shown_mask(&size[k]);
+  }
+  static const char *const cases[] = {
+    "it ends without a last movement", "it ends right after a step", "the view is zoomed in at once", "the view is zoomed in during it",
+    "the view is moved after it", "another area is shown during it", "another area is shown after it", "an area with a drawn mask is shown",
+    "the mask is hidden and shown again", "the next drag begins at once", "another area is chosen", "another photo is opened in between" };
+  for(int round = 0; round < 3; round++)
+    for(int k = 0; k < (int)(sizeof(cases) / sizeof(cases[0])); k++)
+    {
+      tt_show_mask(e, 1);
+      tt_wait(e);
+      int expected = 0;
+      tt_drag_began(e);
+      for(int step = 6; step >= 0; step--)
+      {
+        mask_now.came = 0;
+        areas[0].masks[0].values[1] = 0.5f + 0.03f * step;
+        tt_set_areas(e, photo.id, areas, 3);
+        usleep(16000);
+      }
+      if(k == 0)
+      {
+        usleep(400000);
+        size_t now;
+        uint8_t *quick = shown_mask(&now);
+        // otherwise this test could not tell them apart
+        CHECK(mask_now.came > 0 && (now != size[0] || memcmp(quick, exact[0], now)), "the one during the drag is another");
+        free(quick);
+      }
+      if(k == 3) tt_set_view(e, &close);
+      if(k == 5) tt_show_mask(e, 1 + (expected = 1));
+      if(k == 8) { tt_show_mask(e, -1); usleep(random() % 50000); tt_show_mask(e, 1); }
+      tt_drag_ended(e);
+      if(k > 1) usleep(random() % 300000);
+      if(k == 2) tt_set_view(e, &close);
+      for(int move = 0; k == 4 && move < 10; move++)
+      {
+        tt_set_view(e, &(tt_view){ 1600, 1000, 1, 0.3f + 0.03f * move, 0.4f });
+        usleep(random() % 60000);
+      }
+      if(k == 6) tt_show_mask(e, 1 + (expected = 1));
+      if(k == 7) tt_show_mask(e, 1 + (expected = 2));
+      if(k == 9) { tt_drag_began(e); usleep(random() % 100000); tt_drag_ended(e); }
+      if(k == 10) tt_focus_area(e, 2, -1);
+      if(k == 11)
+      {
+        tt_close(e);
+        open_photo(path);
+        tt_set_areas(e, photo.id, areas, 3);
+        tt_show_mask(e, 1);
+      }
+      tt_wait(e);
+      size_t now;
+      uint8_t *last_one = shown_mask(&now);
+      // a drawn one goes by the places, and those of a lens correction are rounded another way at another zoom
+      const double off = expected == 2 ? 0.5 : 0;
+      double mean = 0;
+      for(size_t i = 0; now == size[expected] && i < now; i++) mean += abs(last_one[i] - exact[expected][i]) / (double)now;
+      CHECK(mask_now.area == areas[expected].id && now == size[expected] && mean <= off, "exact at the end: %s, %.4f of 255 away", cases[k], mean);
+      free(last_one);
+      tt_focus_area(e, 0, -1);
+      tt_set_view(e, &whole);
+    }
+  for(int k = 0; k < 3; k++) free(exact[k]);
+  tt_show_mask(e, -1);
+  set_areas(NULL, 0);
+}
+
 /* a photo with nothing but an area or a spot, and nothing changed in Adjust */
 static void alone(const char *path)
 {
@@ -2093,6 +2223,7 @@ int main(int argc, char **argv)
   {
     if(!strcmp(argv[k], "-v")) verbose = true;
     else if(!strcmp(argv[k], "masks")) masks();
+    else if(!strcmp(argv[k], "follow") && k + 1 < argc) follow(argv[++k]);
     else if(!strcmp(argv[k], "ranges")) ranges();
     else if(!strcmp(argv[k], "same") && k + 1 < argc) same(argv[++k]);
     else if(!strcmp(argv[k], "stored") && k + 2 < argc) { stored_areas(argv[k + 2], atoi(argv[k + 1])); k += 2; }

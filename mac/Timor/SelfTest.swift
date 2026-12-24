@@ -22,7 +22,7 @@ import QuartzCore
 ///                             [--finish] [--finish-speed] [--frame] [--frame-speed] [--lens] [--looks] [--looks-many N]
 ///                             [--saved-looks] [--versions]
 ///                             [--stacks] [--stacked FILE] [--similar] [--import-rename FOLDER]
-///                             [--camera-speed] [--shoot] [--edit]
+///                             [--camera-speed] [--shoot] [--edit] [--panels]
 ///                             [--export] [--export-leave N] [--exported N]
 ///
 /// Keys are events that only this app gets, so it needs no permission from
@@ -242,7 +242,10 @@ final class SelfTest: NSObject {
         await pause(0.6) // Stage Manager may move the window at first
         if let screen = window.screen { window.setFrame(screen.visibleFrame, display: true) }
         await pause(0.3)
-        say("window \(Int(window.frame.width)) x \(Int(window.frame.height)), \(grid.onScreen) photos on screen, up to \(Int((1 / (link?.duration ?? 1)).rounded())) frames a second")
+        // nothing is drawn while the display is asleep, and its link has never ticked
+        let length = link?.duration ?? 0, perSecond = length > 0 ? Int((1 / length).rounded()) : 0
+        check("the display is awake", perSecond > 0)
+        say("window \(Int(window.frame.width)) x \(Int(window.frame.height)), \(grid.onScreen) photos on screen, up to \(perSecond) frames a second")
         say("memory: \(memory())")
         if let folder = options["--import"] { await importing(folder) }
         if options["--pictures"] != nil { await picture("grid") }
@@ -256,6 +259,7 @@ final class SelfTest: NSObject {
         if options["--rename"] != nil { await renaming() }
         if options["--stage"] != nil { await stage() }
         if let file = options["--adjusted"] { await afterRestart(file) }
+        if options["--panels"] != nil { await panels() }
         if options["--adjust"] != nil { await adjusting() }
         if options["--clipping"] != nil { await clipping() }
         if options["--adjust-files"] != nil { await odd() }

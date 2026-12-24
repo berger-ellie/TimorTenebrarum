@@ -107,15 +107,20 @@ struct Choice<Value: Hashable>: View {
     var width: CGFloat?, height = 26.0
     /// For many words in a row.
     var isTight = false
+    /// Those with something in them get a dot, so that a change behind another word is not forgotten.
+    var changed: Set<Value> = []
     let choose: (Value) -> Void
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         HStack(spacing: 0) {
             ForEach(values, id: \.0) { value, name in
-                let isOn = value == selected
+                let isOn = value == selected, isChanged = changed.contains(value)
                 Button { if !isOn { choose(value) } } label: {
-                    Text(name).fontWeight(isOn ? .semibold : .regular).lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text(name).fontWeight(isOn ? .semibold : .regular).lineLimit(1)
+                        if isChanged { Circle().fill(isOn ? Color.window : .accent).frame(width: 5, height: 5) }
+                    }
                         .foregroundStyle(isOn ? Color.window : .primaryText)
                         .font(.system(size: isTight ? 12 : 13))
                         .padding(.horizontal, width != nil ? 0 : isTight ? 4 : 10)
@@ -124,6 +129,7 @@ struct Choice<Value: Hashable>: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(Plain()).focusable(false)
+                .accessibilityLabel(isChanged ? "\(name), changed" : name)
                 .accessibilityAddTraits(isOn ? .isSelected : [])
             }
         }
@@ -377,6 +383,25 @@ private struct LightPanel: View {
         ControlSlider(editor: editor, name: "Shadows", control: TT_SHADOWS, help: "Dark parts that still have detail.")
         ControlSlider(editor: editor, name: "Whites", control: TT_WHITES, help: "The bright end of the photo. To the right bright parts become white, to the left they turn gray.")
         ControlSlider(editor: editor, name: "Blacks", control: TT_BLACKS, help: "The dark end of the photo. To the left dark parts become black, to the right they get lighter.")
+        Deeper(editor: editor, detail: .steps, title: "Brightness in nine steps") {
+            note("Each slider is for one brightness, about as gray as the field beside it. They come on top of Highlights and Shadows.")
+            ForEach(Self.steps.indices.reversed(), id: \.self) { k in
+                HStack(alignment: .center, spacing: 10) {
+                    RoundedRectangle(cornerRadius: 3).fill(Color(white: Self.gray(tt_step_stops(Int32(k)))))
+                        .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color(nsColor: Look.color(0x4c4c4c))))
+                        .frame(width: 26, height: 26).accessibilityHidden(true)
+                    ControlSlider(editor: editor, name: Self.steps[k], control: Editor.Panel.steps[k],
+                                  help: "Makes this brightness lighter or darker, and what is close to it a little less. 100 is one and a half stops.")
+                }
+            }
+        }
+    }
+
+    private static let steps = ["Darkest", "Nearly black", "Very dark", "Dark", "Fairly dark", "Middle gray", "Bright", "Very bright", "Brightest"]
+    /// About how bright a photo shows this light, in stops from middle gray.
+    private static func gray(_ stops: Float) -> Double {
+        let gray = 0.1845, light = pow(gray * pow(2, Double(stops)), 1.5), shown = light / (light + pow(gray, 1.5) * (1 - gray) / gray)
+        return shown <= 0.0031308 ? 12.92 * shown : 1.055 * pow(shown, 1 / 2.4) - 0.055
     }
 
     @ViewBuilder private func toneMapping(_ names: [(value: tt_tone, name: String)], _ isReady: Bool, _ isFilm: Bool) -> some View {

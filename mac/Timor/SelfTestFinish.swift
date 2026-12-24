@@ -150,7 +150,7 @@ extension SelfTest {
         let filmSliders: [(name: String, control: tt_control, to: Float)] = [
             ("Exposure", TT_EXPOSURE, 0), ("Print brightness", TT_PRINT_BRIGHTNESS, 0), ("Print contrast", TT_PRINT_CONTRAST, 0), ("Print warmth", TT_PRINT_WARMTH, 0),
             ("Print tint", TT_PRINT_TINT, 0), ("Light on the film", TT_FILM_EXPOSURE, 0), ("Development", TT_FILM_PUSH, 0), ("Glow around lights", TT_FILM_GLOW, 0),
-            ("Grain of the film", TT_FILM_GRAIN, 0)]
+            ("Grain of the film", TT_FILM_GRAIN, 0), ("Mist filter", TT_FILM_MIST, 0)]
         for state in ["one", "all", "100", "film", "film100"] where wants(state) {
             editor.change { $0 = start }
             let isFilm = state.hasPrefix("film")
