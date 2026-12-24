@@ -10,6 +10,7 @@
 
 #include "timor_bridge.h"
 #include "adjust.h"
+#include "curves.h"
 #include "live_scopes.h"
 #include "library.h"
 
@@ -50,7 +51,7 @@
 // between two pictures for the scopes in a drag
 #define SCOPES_MS 150.0
 // the longer side of the picture that the white balance is taken from
-#define PLAIN_SIZE 1200
+#define SMALL_SIZE 1200
 
 /* ----------------------------------------------------------------- frames */
 
@@ -203,6 +204,9 @@ typedef struct _change_t
   double value;
 } _change_t;
 
+/* a small picture of the photo as it is somewhere on its way, 4 floats a pixel */
+typedef struct picture_t { float *pixels; int width, height; } picture_t;
+
 struct tt_engine
 {
   tt_callbacks callbacks;
@@ -228,7 +232,7 @@ struct tt_engine
   gboolean dragging;
   gboolean dragged; // the waiting changes were made during a drag
   gboolean rendering, extra; // extra: nobody needs this render if there is news
-  char focus[32];
+  char focus[64];
   dt_develop_t *dev; // the open photo; its parameters are only written under the lock
   adjust_t *adjust;  // it is as long there as dev
   dt_imgid_t imgid;  // its id
@@ -240,6 +244,11 @@ struct tt_engine
   int scopes_kinds;
   gboolean scopes_due; // they are not from darktable's own picture for them yet
   float white_x, white_y;
+  int shown_range; // the point color whose range is shown, or -1
+  tt_curve curve; // the one the window shows, or TT_CURVES
+  gboolean curve_due; // the window does not know enough about it
+  gboolean find_color;
+  float color_x, color_y;
 
   // only the engine's thread uses the rest
   dt_develop_t *own_dev; // the one darktable made for itself
@@ -249,8 +258,7 @@ struct tt_engine
   scopes_t *scopes;
   double scopes_at; // when darktable's picture for them was made
   tt_frame scopes_about;
-  float *plain; // the photo before white balance, small, or NULL
-  int plain_width, plain_height;
+  picture_t plain; // the photo before white balance, or nothing
   uint64_t applied;
   float shown_headroom;
   gboolean showing_reduced; // the last picture was a reduced one
@@ -258,7 +266,7 @@ struct tt_engine
   gboolean ready[SMALLEST + 1]; // what a step needs is in the cache
   double step_ms[SMALLEST + 1]; // what a step takes, 0 if not known
   double busy_since, busy_until; // the last stretch of rendering without a pause
-  char kept[32];            // the module whose full size input is in the cache
+  char kept[64];            // the module whose full size input is in the cache
   dt_colorspaces_color_profile_type_t output_type; // the photo's own
   int full_width, full_height;
 };
@@ -329,7 +337,9 @@ static gboolean _apply(tt_engine *e, const gboolean original)
     if(!more) adjust_commit(e->dev, m, adjust_basis(e->adjust));
   }
   g_array_set_size(e->changes, 0);
-  if(e->adjusted || original != e->has_original)
+  // the view's own part first, as what follows is made for it
+  const gboolean hdr = e->wanted.values[TT_HDR] != 0.0f && e->headroom > 1.0f;
+  if(adjust_view(e->adjust, hdr, e->shown_range) || e->adjusted || original != e->has_original)
     any |= adjust_apply(e->adjust, original ? adjust_start(e->adjust) : &e->wanted);
   e->has_original = original;
   // seen from the original, they are still to come
@@ -374,7 +384,8 @@ static void _close_photo(tt_engine *e)
   e->dev = NULL;
   e->adjust = NULL;
   e->imgid = NO_IMGID;
-  e->adjusted = e->unstored = e->original = e->find_white = e->scopes_due = FALSE;
+  e->adjusted = e->unstored = e->original = e->find_white = e->find_color = e->scopes_due = FALSE;
+  e->shown_range = -1;
   g_array_set_size(e->changes, 0);
   pthread_mutex_unlock(&e->lock);
   darktable.develop = e->own_dev;
@@ -382,8 +393,8 @@ static void _close_photo(tt_engine *e)
   adjust_end(adjust);
   dt_dev_cleanup(dev);
   g_free(dev);
-  g_free(e->plain);
-  e->plain = NULL;
+  g_free(e->plain.pixels);
+  e->plain.pixels = NULL;
   e->unwritten = e->has_original = FALSE;
   library_set_open(e->library, NO_IMGID);
   dt_mipmap_cache_evict_at_size(id, DT_MIPMAP_FULL);
@@ -487,6 +498,20 @@ static const char *_save_settings(tt_engine *e, const char *path)
   return dt_exif_xmp_write(e->imgid, path, TRUE) ? "the settings could not be written" : NULL;
 }
 
+/* the module that is being changed. A copy may not be there yet: then the first one
+ * that comes after its place, as that gets the same picture */
+static dt_iop_module_t *_module_of(tt_engine *e, const char *focus)
+{
+  dt_iop_module_t *m = bridge_module(e->dev, focus);
+  const int order = m ? 0 : adjust_place(e->adjust, focus);
+  for(GList *l = order ? e->dev->iop : NULL; l && !m; l = g_list_next(l))
+  {
+    dt_iop_module_t *other = l->data;
+    if(other->enabled && other->iop_order >= order) m = other;
+  }
+  return m;
+}
+
 /* one picture, or NULL if it was interrupted or failed */
 static tt_frame *_render(tt_engine *e, const tt_view *view, const char *focus,
                          const int part)
@@ -515,7 +540,7 @@ static tt_frame *_render(tt_engine *e, const tt_view *view, const char *focus,
   // with these two darktable keeps the input of the module that is being
   // changed in its cache, which is what makes the next step fast. A module that is
   // still off has none, but the next one that is on gets the same picture
-  dt_iop_module_t *next = bridge_module(dev, focus);
+  dt_iop_module_t *next = _module_of(e, focus);
   for(GList *l = next && !next->enabled ? dev->iop : NULL; l; l = g_list_next(l))
   {
     dt_iop_module_t *m = l->data;
@@ -551,64 +576,99 @@ static tt_frame *_render(tt_engine *e, const tt_view *view, const char *focus,
   return frame;
 }
 
-/* The photo as the white balance gets it, small: what is neutral there tells the
- * color of the light. The two adjustments before it do not change colors and are
- * left out, so one picture is enough for as long as the photo is open. */
-static gboolean _make_plain(tt_engine *e)
+/* The photo as the module at this place in the order gets it. Exposure and the tone
+ * equalizer can be left out. */
+static picture_t _picture_before(tt_engine *e, const int order, const gboolean lights)
 {
-  if(e->plain) return TRUE;
+  picture_t picture = { NULL };
   dt_mipmap_buffer_t raw;
   dt_mipmap_cache_get(&raw, e->imgid, DT_MIPMAP_FULL, DT_MIPMAP_BLOCKING, 'r');
   dt_dev_pixelpipe_t pipe;
-  if(raw.buf && dt_dev_pixelpipe_init_thumbnail(&pipe, PLAIN_SIZE, PLAIN_SIZE))
+  if(raw.buf && dt_dev_pixelpipe_init_thumbnail(&pipe, SMALL_SIZE, SMALL_SIZE))
   {
     dt_dev_pixelpipe_set_input(&pipe, e->dev, (float *)raw.buf, raw.width, raw.height, raw.iscale);
     dt_dev_pixelpipe_create_nodes(&pipe, e->dev);
     dt_dev_pixelpipe_synch_all(&pipe, e->dev);
-    const int order = bridge_module(e->dev, "channelmixerrgb")->iop_order;
     for(GList *l = pipe.nodes; l; l = g_list_next(l))
     {
       dt_dev_pixelpipe_iop_t *piece = l->data;
-      if(piece->module->iop_order >= order || dt_iop_module_is(piece->module, "exposure")
-         || dt_iop_module_is(piece->module, "toneequal"))
+      if(piece->module->iop_order >= order
+         || (!lights && (dt_iop_module_is(piece->module, "exposure") || dt_iop_module_is(piece->module, "toneequal"))))
         piece->enabled = FALSE;
     }
     dt_dev_pixelpipe_get_dimensions(&pipe, e->dev, pipe.iwidth, pipe.iheight,
                                     &pipe.processed_width, &pipe.processed_height);
-    const float scale = fminf(1.0f, PLAIN_SIZE / (float)MAX(pipe.processed_width, pipe.processed_height));
+    const float scale = fminf(1.0f, SMALL_SIZE / (float)MAX(pipe.processed_width, pipe.processed_height));
     const int width = scale * pipe.processed_width, height = scale * pipe.processed_height;
     if(width > 0 && height > 0
        && !dt_dev_pixelpipe_process(&pipe, e->dev, 0, 0, width, height, scale, DT_DEVICE_NONE)
        && pipe.backbuf)
-    {
-      e->plain = bridge_copy(pipe.backbuf, sizeof(float) * 4 * width * height);
-      e->plain_width = width;
-      e->plain_height = height;
-    }
+      picture = (picture_t){ bridge_copy(pipe.backbuf, sizeof(float) * 4 * width * height), width, height };
     dt_dev_pixelpipe_cleanup(&pipe);
   }
   dt_mipmap_cache_release(&raw);
-  return e->plain != NULL;
+  return picture;
 }
 
+/* the colors around a place that goes from 0 to 1, added up */
+static void _look(const picture_t *p, const float x, const float y, float sum[3])
+{
+  const int column = CLAMP((int)(x * p->width), 1, p->width - 2);
+  const int row = CLAMP((int)(y * p->height), 1, p->height - 2);
+  sum[0] = sum[1] = sum[2] = 0.0f;
+  for(int i = row - 1; i <= row + 1; i++)
+    for(int j = column - 1; j <= column + 1; j++)
+      for(int c = 0; c < 3; c++) sum[c] += fmaxf(p->pixels[4 * (i * p->width + j) + c], 0.0f);
+}
+
+/* What is neutral before the white balance tells the color of the light. The two
+ * adjustments that come before it do not change colors and are left out, so one
+ * picture is enough for as long as the photo is open. */
 static void _find_white(tt_engine *e, const float at_x, const float at_y)
 {
-  float x = 0.0f, y = 0.0f, temperature = 0.0f, tint = 0.0f;
-  gboolean found = _make_plain(e);
+  float x = 0.0f, y = 0.0f, temperature = 0.0f, tint = 0.0f, sum[3];
+  if(!e->plain.pixels) e->plain = _picture_before(e, bridge_module(e->dev, "channelmixerrgb")->iop_order, FALSE);
+  const picture_t *p = &e->plain;
+  gboolean found = p->pixels != NULL;
   if(found && at_x < 0.0f)
-    found = adjust_find_light(e->dev, e->plain, e->plain_width, e->plain_height, &x, &y);
+    found = adjust_find_light(e->dev, p->pixels, p->width, p->height, &x, &y);
   else if(found)
   {
-    const int column = CLAMP((int)(at_x * e->plain_width), 1, e->plain_width - 2);
-    const int row = CLAMP((int)(at_y * e->plain_height), 1, e->plain_height - 2);
-    float sum[3] = { 0.0f };
-    for(int i = row - 1; i <= row + 1; i++)
-      for(int j = column - 1; j <= column + 1; j++)
-        for(int c = 0; c < 3; c++) sum[c] += fmaxf(e->plain[4 * (i * e->plain_width + j) + c], 0.0f);
+    _look(p, at_x, at_y, sum);
     found = adjust_light_of(e->dev, sum, &x, &y);
   }
   if(found) tt_xy_to_white(x, y, &temperature, &tint);
   if(e->callbacks.white) e->callbacks.white(e->context, e->imgid, found, temperature, tint);
+}
+
+static void _find_color(tt_engine *e, const float x, const float y)
+{
+  picture_t p = _picture_before(e, adjust_order(e->adjust, TT_CURVES), TRUE);
+  float hue = 0.0f, chroma = 0.0f, lightness = 0.0f, sum[3];
+  gboolean found = p.pixels != NULL;
+  if(found)
+  {
+    _look(&p, x, y, sum);
+    for(int c = 0; c < 3; c++) sum[c] /= 9.0f;
+    found = curves_find_color(e->dev, sum, &hue, &chroma, &lightness);
+  }
+  g_free(p.pixels);
+  if(e->callbacks.color) e->callbacks.color(e->context, e->imgid, found, hue, chroma, lightness);
+}
+
+static void _tell_curve(tt_engine *e, const tt_curve curve, const gboolean preserve)
+{
+  picture_t p = _picture_before(e, adjust_order(e->adjust, curve), TRUE);
+  if(!p.pixels) return;
+  const float top = curve > TT_CURVE_BLUE ? 1.0f : e->shown_headroom > 1.0f ? TT_CURVE_TOP : 1.0f;
+  const float scale = curve <= TT_CURVE_BLUE ? adjust_scale(e->adjust) : 1.0f;
+  float *places = g_malloc(sizeof(float) * p.width * p.height), histogram[TT_CURVE_STEPS];
+  curves_find_places(e->dev, curve, preserve, p.pixels, (size_t)p.width * p.height, scale, top, places, histogram);
+  e->callbacks.curve(e->context, &(tt_curve_photo){ .photo = e->imgid, .curve = curve, .from = 0.0f, .to = top,
+                                                    .histogram = histogram, .places = places,
+                                                    .width = p.width, .height = p.height });
+  g_free(places);
+  g_free(p.pixels);
 }
 
 /* The engine uses its free time for the next drag. A step is fast if the input
@@ -651,7 +711,7 @@ static _reason_t _next_render(const tt_engine *e, int *part)
   }
   if(e->dragging) return _NOTHING;
   if(e->showing_reduced) return _SETTLE;
-  if(!bridge_module(e->dev, e->focus)) return _NOTHING;
+  if(!e->focus[0]) return _NOTHING;
   if(strcmp(e->kept, e->focus)) return _KEEP;
   *part = _drag_part(e);
   if(!e->ready[*part]) return _KEEP;
@@ -665,7 +725,7 @@ static _reason_t _next_render(const tt_engine *e, int *part)
 /* called with the lock held, which it gives up while it renders */
 static void _render_next(tt_engine *e, const _reason_t reason, int part)
 {
-  char focus[32];
+  char focus[64];
   const gboolean changed = _apply(e, e->original);
   const uint64_t change = e->applied;
   const float headroom = e->wanted.values[TT_HDR] != 0.0f ? e->headroom : 1.0f;
@@ -682,9 +742,9 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
     part = 1;
   }
   if(e->outdated) e->full_width = e->full_height = 0;
-  if(prepare) // do the work again from this module on, as a step would
-    dt_dev_pixelpipe_cache_invalidate_later(e->dev->full.pipe,
-                                            bridge_module(e->dev, focus)->iop_order, "timor: ");
+  dt_iop_module_t *next = prepare ? _module_of(e, focus) : NULL;
+  if(next) // do the work again from this module on, as a step would
+    dt_dev_pixelpipe_cache_invalidate_later(e->dev->full.pipe, next->iop_order, "timor: ");
   e->outdated = e->dragged = FALSE;
   // the size of the finished photo is only known after its first picture
   if(view.zoom > 0.0f && !e->dev->full.pipe->processed_width)
@@ -744,7 +804,7 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
     g_strlcpy(e->kept, focus, sizeof(e->kept));
   }
   // at once from this picture if it is the whole photo, exactly a little later
-  const gboolean scopes_due = frame && !prepare && e->scopes;
+  const gboolean scopes_due = frame && !prepare && e->scopes, news = frame && reason == _NEWS;
   if(scopes_due && kinds && view.zoom <= 0.0f) scopes_show(e->scopes, frame);
   if(frame && !prepare && e->callbacks.frame)
     e->callbacks.frame(e->context, frame);
@@ -753,6 +813,7 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
 
   pthread_mutex_lock(&e->lock);
   if(scopes_due) e->scopes_due = TRUE;
+  if(news) e->curve_due = TRUE;
   e->zoomed = view.zoom > 0.0f;
   e->rendering = e->extra = FALSE;
 }
@@ -830,6 +891,11 @@ static gboolean _leaving(const tt_engine *e)
   return e->open_path || dt_is_valid_imgid(e->open_id) || e->close;
 }
 
+static gboolean _curve_waits(const tt_engine *e)
+{
+  return e->curve_due && e->curve < TT_CURVES && e->dev && !e->dragging && !e->original && e->callbacks.curve;
+}
+
 static void *_run(void *data)
 {
   tt_engine *e = data;
@@ -870,12 +936,29 @@ static void *_run(void *data)
     }
     else if(e->scopes_due && e->scopes_kinds && !e->dragging && e->dev)
       _render_scopes(e);
+    else if(e->find_color && e->dev)
+    {
+      const float x = e->color_x, y = e->color_y;
+      e->find_color = FALSE;
+      pthread_mutex_unlock(&e->lock);
+      _find_color(e, x, y);
+      pthread_mutex_lock(&e->lock);
+    }
     else if(e->find_white && e->dev)
     {
       const float x = e->white_x, y = e->white_y;
       e->find_white = FALSE;
       pthread_mutex_unlock(&e->lock);
       _find_white(e, x, y);
+      pthread_mutex_lock(&e->lock);
+    }
+    else if(_curve_waits(e))
+    {
+      const tt_curve curve = e->curve;
+      const gboolean preserve = e->wanted.values[TT_PRESERVE_COLOR] != 0.0f;
+      e->curve_due = FALSE;
+      pthread_mutex_unlock(&e->lock);
+      _tell_curve(e, curve, preserve);
       pthread_mutex_lock(&e->lock);
     }
     else if(!g_queue_is_empty(e->files))
@@ -942,6 +1025,8 @@ tt_engine *tt_start(const tt_config *config, const tt_callbacks *callbacks, void
   e->change = 1; // 0 says that a change was refused
   e->budget_ms = config->drag_budget_ms > 0.0 ? config->drag_budget_ms : DEFAULT_BUDGET_MS;
   e->headroom = 1.0f;
+  e->shown_range = -1;
+  e->curve = TT_CURVES;
   e->imgid = NO_IMGID;
   e->pool = _pool_new();
   e->overviews = _pool_new();
@@ -1061,22 +1146,35 @@ void tt_set_headroom(tt_engine *e, const float headroom)
   pthread_mutex_unlock(&e->lock);
 }
 
-uint64_t tt_set_adjust(tt_engine *e, const int32_t photo, const tt_adjust *adjust)
+/* whether a part is the same in both */
+static gboolean _same(const tt_adjust *a, const tt_adjust *b, const int part)
+{
+  if(part < TT_CONTROLS) return a->values[part] == b->values[part];
+  if(part >= TT_CONTROLS + TT_CURVES)
+    return !memcmp(&a->points[part - TT_CONTROLS - TT_CURVES], &b->points[part - TT_CONTROLS - TT_CURVES], sizeof(tt_point));
+  const tt_shape *s = &a->curves[part - TT_CONTROLS], *t = &b->curves[part - TT_CONTROLS];
+  const int count = CLAMP(s->count, 0, TT_CURVE_POINTS);
+  return s->count == t->count && !memcmp(s->x, t->x, count * sizeof(float)) && !memcmp(s->y, t->y, count * sizeof(float));
+}
+
+uint64_t tt_set_adjust(tt_engine *e, const int32_t photo, const tt_adjust *values)
 {
   uint64_t number = 0;
+  tt_adjust valid = *values, *adjust = &valid;
+  adjust_valid(adjust);
   pthread_mutex_lock(&e->lock);
   if(e->dev && e->imgid == photo && !_leaving(e))
   {
     int c = 0;
-    while(c < TT_CONTROLS && adjust->values[c] == e->wanted.values[c]) c++;
+    while(c < TT_PARTS && _same(adjust, &e->wanted, c)) c++;
     number = e->change;
-    if(c < TT_CONTROLS)
+    if(c < TT_PARTS)
     {
       if(adjust->values[TT_HDR] != e->wanted.values[TT_HDR]) e->outdated = TRUE;
       e->wanted = *adjust;
       e->adjusted = e->unstored = TRUE;
       number = ++e->change;
-      g_strlcpy(e->focus, adjust_module(e->adjust, adjust, c), sizeof(e->focus));
+      adjust_module(e->adjust, adjust, c, e->focus);
       e->dragged |= e->dragging;
       library_rest(e->library);
       if(e->extra) _interrupt(e);
@@ -1087,12 +1185,12 @@ uint64_t tt_set_adjust(tt_engine *e, const int32_t photo, const tt_adjust *adjus
   return number;
 }
 
-void tt_focus_control(tt_engine *e, const tt_control control)
+void tt_focus_control(tt_engine *e, const int32_t part)
 {
   pthread_mutex_lock(&e->lock);
-  if(e->adjust && control < TT_CONTROLS)
+  if(e->adjust && part >= 0 && part < TT_PARTS)
   {
-    g_strlcpy(e->focus, adjust_module(e->adjust, &e->wanted, control), sizeof(e->focus));
+    adjust_module(e->adjust, &e->wanted, part, e->focus);
     pthread_cond_signal(&e->wake);
   }
   pthread_mutex_unlock(&e->lock);
@@ -1127,6 +1225,41 @@ void tt_find_white(tt_engine *e, const float x, const float y)
   e->white_y = y;
   if(e->extra) _interrupt(e);
   pthread_cond_signal(&e->wake);
+  pthread_mutex_unlock(&e->lock);
+}
+
+void tt_watch_curve(tt_engine *e, const tt_curve curve)
+{
+  pthread_mutex_lock(&e->lock);
+  if(curve != e->curve) e->curve_due = TRUE;
+  e->curve = curve;
+  if(e->extra) _interrupt(e);
+  pthread_cond_signal(&e->wake);
+  pthread_mutex_unlock(&e->lock);
+}
+
+void tt_find_color(tt_engine *e, const float x, const float y)
+{
+  pthread_mutex_lock(&e->lock);
+  e->find_color = TRUE;
+  e->color_x = x;
+  e->color_y = y;
+  if(e->extra) _interrupt(e);
+  pthread_cond_signal(&e->wake);
+  pthread_mutex_unlock(&e->lock);
+}
+
+void tt_show_range(tt_engine *e, const int32_t point)
+{
+  pthread_mutex_lock(&e->lock);
+  const int wanted = point >= 0 && point < TT_POINTS ? point : -1;
+  if(wanted != e->shown_range)
+  {
+    e->shown_range = wanted;
+    e->adjusted = TRUE; // but it is nothing to store
+    if(e->extra) _interrupt(e);
+    pthread_cond_signal(&e->wake);
+  }
   pthread_mutex_unlock(&e->lock);
 }
 
@@ -1241,6 +1374,7 @@ void tt_wait(tt_engine *e)
   pthread_mutex_lock(&e->lock);
   while(!e->over && (e->busy || _leaving(e) || !g_queue_is_empty(e->files)
                      || (e->unstored && !e->dragging) || (e->find_white && e->dev)
+                     || (e->find_color && e->dev) || _curve_waits(e)
                      || (e->scopes_due && e->scopes_kinds && !e->dragging)
                      || _next_render(e, &(int){ 0 }) != _NOTHING))
     pthread_cond_wait(&e->idle, &e->lock);

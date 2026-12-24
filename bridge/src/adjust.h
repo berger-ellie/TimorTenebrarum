@@ -35,8 +35,25 @@ gboolean adjust_apply(adjust_t *a, const tt_adjust *values);
  * without what only the view uses. Returns what went wrong, or NULL. */
 const char *adjust_store(adjust_t *a, const tt_adjust *values, gboolean *edited);
 
-/* The module a control changes. */
-const char *adjust_module(const adjust_t *a, const tt_adjust *values, tt_control control);
+/* Without numbers that make no sense. The two functions that follow need it so. */
+void adjust_valid(tt_adjust *values);
+
+/* What only the view needs: if it can be brighter than white, and the point color whose
+ * range is to be shown, or -1. Returns whether that is new; it counts from the next
+ * adjust_apply() on. */
+gboolean adjust_view(adjust_t *a, gboolean hdr, int shown);
+/* What to multiply the values with that the tone curves' modules get now. */
+float adjust_scale(const adjust_t *a);
+
+/* The module a part changes, as bridge_module() knows it. It may not be there yet. */
+void adjust_module(const adjust_t *a, const tt_adjust *values, int part, char name[64]);
+
+/* Where a copy with this name would come in the order, or 0 if there is none such. */
+int adjust_place(const adjust_t *a, const char *name);
+
+/* A curve works on the picture as it is before all modules with this place in the
+ * order or a later one. TT_CURVES is for point color. */
+int adjust_order(const adjust_t *a, tt_curve curve);
 
 /* What a slider in darktable's own darkroom does with a new value. basis is how
  * many entries at the beginning of the history have to stay as they are. */
