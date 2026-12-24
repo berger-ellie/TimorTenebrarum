@@ -2025,7 +2025,18 @@ adjust_t *adjust_begin(dt_develop_t *dev)
 
   int basis = a->basis;
   char *text = _stored_text(image->id, &basis);
-  a->basis = CLAMP(basis, 0, a->basis);
+  // a negative one is what it was before looks_correct_half(), and everything in the history is the engine's own
+  const int before = -1 - basis;
+  a->basis = basis < 0 ? a->basis : MIN(basis, a->basis);
+  for(GList *l = before == a->basis - 1 ? dev->history : NULL; l; l = g_list_next(l))
+  {
+    if(strcmp(((dt_dev_history_item_t *)l->data)->op_name, "lens")) continue;
+    // the photo is from before there was lens correction, and keeps its look
+    dt_dev_free_history_item(l->data);
+    dev->history = g_list_delete_link(dev->history, l);
+    a->basis--;
+    break;
+  }
 
   for(GList *l = dev->history; l; l = g_list_next(l)) areas_drop_forms(&((dt_dev_history_item_t *)l->data)->forms);
   float contrast;

@@ -35,6 +35,11 @@ gboolean looks_edited(dt_imgid_t id);
  * never changed, get it as new ones do. Before any photo is loaded. */
 void looks_correct_unchanged(void);
 
+/* Once for each library, before the others: photos that have lost a part of their history, because an
+ * earlier version was forced to quit while it loaded them (see the patch 0006 for darktable). The
+ * engine's own entries are made again, and the user's come from the text that is kept beside them. */
+void looks_correct_half(void);
+
 /* Once for each library: photos with areas or spots, but without anything changed in Adjust, had no
  * note of where the user's part of their history begins. Before any photo is loaded. */
 void looks_correct_areas(void);

@@ -367,6 +367,12 @@ where Contrast, the tone mapping, a film or the turn of a JPEG was changed first
 They keep their look: opened again, a contrast of 45 had been added to a first one of 30, so it is 75 now. Only a contrast that
 was set back to 0 is really 0 now.
 
+darktable deletes and writes back a photo's history each time it loads it, and before the patch 0006 that was not one
+transaction: a forced quit in between left a photo without the end of its history. `looks_correct_half()` finds such photos
+once, at the first start: what is there does not fit `history_end`, or the last of the engine's own entries is missing. They become
+photos that nobody has opened, get the engine's own entries anew, and the user's come from the text in `timor_edits` and
+`timor_areas`, which has all of them. A photo from before there was lens correction stays without it.
+
 Objects are found by "Segment Anything 2.1", a model that runs on this Mac and that darktable uses, too (`objects.c`). It looks at the
 photo once, when Object is chosen. That takes about a second and 2 GB of memory on the CPU of an M4, where Apple's CoreML
 took 5 to 15 seconds and 8 GB. What it finds is kept as a picture with the area, so neither opening the photo again nor an
@@ -544,6 +550,13 @@ folder with a few raw files, which it copies, and a new folder to work in.
 
 ```sh
 WORK_DIR=$WORK/library-test bridge/test/library-test.sh raw-files
+```
+
+That no photo is left with half of its edits when the program is stopped while it loads photos (which takes the patch 0006),
+and that photos are mended that an earlier version left like that. One of the six should be a JPEG:
+
+```sh
+WORK_DIR=$WORK/half-test bridge/test/half-test.sh a.nef b.arw c.cr2 d.cr3 e.raf f.jpg
 ```
 
 The filters and smart albums, without a window and without the engine:
