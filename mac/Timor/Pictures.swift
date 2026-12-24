@@ -99,12 +99,21 @@ final class Pictures {
         shots = [:]
     }
 
+    /// The photo looks different now.
+    func forget(_ id: Int32) {
+        shots[id] = nil
+        asked.removeAll { $0 == id }
+    }
+
     private func update() {
         clock += 1
+        // the camera knows nothing of the user's changes: these wait for the engine
+        for photo in shown + ahead where photo.edited && shots[photo.id] == nil { shots[photo.id] = Shot() }
         for photo in shown + ahead { shots[photo.id]?.used = clock }
         let pixels = viewPixels
         let missing = (shown + ahead).filter { photo in
             guard let shot = shots[photo.id] else { return true }
+            if photo.edited, shot.large == nil { return false }
             if case .problem = shot.detail, shot.small == nil { return false }
             if shot.isEmpty { return false }
             // a view of another size needs another small one
@@ -154,13 +163,14 @@ final class Pictures {
 
     /// Only for photos that stay on screen for a moment: it takes a second.
     private func askEngine() {
+        let edited = Set((shown + ahead).filter(\.edited).map(\.id))
         let wanted = shown.map(\.id).filter { id in
-            guard short.contains(id), let shot = shots[id], !shot.isComplete, case .loading = shot.detail else { return false }
+            guard short.contains(id) || edited.contains(id), let shot = shots[id], !shot.isComplete, case .loading = shot.detail else { return false }
             return true
         } + ahead.prefix(2).map(\.id).filter { id in
             // the camera's picture is there, but not large enough
             guard let shot = shots[id], !shot.isComplete, case .loading = shot.detail else { return false }
-            return isZoomed || showsPeaking || (shot.large?.longer ?? 0) < viewPixels / 2
+            return edited.contains(id) || isZoomed || showsPeaking || (shot.large?.longer ?? 0) < viewPixels / 2
         }
         guard wanted != asked else { return }
         asked = wanted

@@ -39,6 +39,7 @@
 #include <unistd.h>
 
 #define LABELS 5
+#define REST_MS 700 // after the last change to an open photo
 #define MARK_FLAGS (DT_IMAGE_REJECTED | DT_VIEW_RATINGS_MASK)
 #define OWN_TAGS "darktable|" // the engine's, not the user's
 
@@ -80,6 +81,8 @@ struct library_t
   gboolean stop_import;
   GQueue *wishes;       // thumbnails to render, the newest first
   GQueue *full;         // the same at full size, only ids, in order
+  dt_imgid_t open;      // keeps its raw data
+  gint64 rest_until;    // no pictures before this time, in microseconds
 };
 
 /* -------------------------------------------------------------- database */
@@ -87,6 +90,18 @@ struct library_t
 static sqlite3 *_db(void)
 {
   return dt_database_get(darktable.db);
+}
+
+static pthread_mutex_t database = PTHREAD_MUTEX_INITIALIZER;
+
+void library_lock_database(void)
+{
+  pthread_mutex_lock(&database);
+}
+
+void library_unlock_database(void)
+{
+  pthread_mutex_unlock(&database);
 }
 
 static sqlite3_stmt *_query(const char *sql, const int id)
@@ -747,13 +762,29 @@ void tt_import_stop(tt_engine *e)
 
 /* ------------------------------------------------------------ thumbnails */
 
+void library_set_open(library_t *l, const dt_imgid_t id)
+{
+  pthread_mutex_lock(&l->lock);
+  l->open = id;
+  pthread_mutex_unlock(&l->lock);
+}
+
+void library_rest(library_t *l)
+{
+  pthread_mutex_lock(&l->lock);
+  l->rest_until = g_get_monotonic_time() + REST_MS * 1000;
+  pthread_mutex_unlock(&l->lock);
+}
+
 static void _render(library_t *l, const _wish_t *wish)
 {
   dt_mipmap_buffer_t buffer;
   const gboolean full = wish->at_least == INT32_MAX;
   const dt_mipmap_size_t size =
     full ? DT_MIPMAP_LDR_MAX : dt_mipmap_cache_get_matching_size(wish->at_least, wish->at_least);
+  library_lock_database(); // the photo's adjustments may be on their way in
   dt_mipmap_cache_get(&buffer, wish->id, size, DT_MIPMAP_BLOCKING, 'r');
+  library_unlock_database();
   tt_thumbnail thumbnail = { .id = wish->id, .full = full };
   if(buffer.buf && buffer.width > 8 && buffer.height > 8) // smaller ones stand for an error
   {
@@ -764,7 +795,10 @@ static void _render(library_t *l, const _wish_t *wish)
   }
   if(l->callbacks->thumbnail) l->callbacks->thumbnail(l->context, &thumbnail);
   dt_mipmap_cache_release(&buffer);
-  dt_mipmap_cache_evict_at_size(wish->id, DT_MIPMAP_FULL);
+  pthread_mutex_lock(&l->lock);
+  const gboolean open = wish->id == l->open;
+  pthread_mutex_unlock(&l->lock);
+  if(!open) dt_mipmap_cache_evict_at_size(wish->id, DT_MIPMAP_FULL);
   if(full) dt_mipmap_cache_evict_at_size(wish->id, size); // the program has its own copy
   library_store_again(l, wish->id);
 }
@@ -852,6 +886,7 @@ bool tt_set_names(tt_engine *e, const tt_name *names, const int32_t count)
   }
   if(good)
   {
+    library_lock_database();
     dt_database_start_transaction(darktable.db);
     for(int k = 0; k < count; k++)
       if(old[k])
@@ -860,6 +895,7 @@ bool tt_set_names(tt_engine *e, const tt_name *names, const int32_t count)
         _set_name(names[k].id, names[k].name);
       }
     dt_database_release_transaction(darktable.db);
+    library_unlock_database();
     // none of darktable's functions tells whether it worked
     for(int k = 0; k < count; k++)
     {
@@ -913,6 +949,8 @@ static void *_run(void *data)
   {
     GHashTableIter iter;
     gpointer id;
+    const gint64 rest = l->rest_until - g_get_monotonic_time(); // microseconds
+    const gboolean pictures = !l->end && (!g_queue_is_empty(l->wishes) || !g_queue_is_empty(l->full));
     g_hash_table_iter_init(&iter, l->unsaved);
     if(g_hash_table_iter_next(&iter, &id, NULL))
     {
@@ -936,14 +974,14 @@ static void *_run(void *data)
       if(!import_time) import_time = dt_datetime_now_to_gtimespan();
       import = _import_begin(l, folder, import_time);
     }
-    else if(!l->end && !g_queue_is_empty(l->wishes))
+    else if(pictures && rest <= 0 && !g_queue_is_empty(l->wishes))
     {
       _wish_t *wish = g_queue_pop_head(l->wishes);
       pthread_mutex_unlock(&l->lock);
       _render(l, wish);
       g_free(wish);
     }
-    else if(!l->end && !g_queue_is_empty(l->full))
+    else if(pictures && rest <= 0)
     {
       const _wish_t wish = { .id = GPOINTER_TO_INT(g_queue_pop_head(l->full)), .at_least = INT32_MAX };
       pthread_mutex_unlock(&l->lock);
@@ -953,6 +991,12 @@ static void *_run(void *data)
     {
       pthread_mutex_unlock(&l->lock);
       import = _import_next(l, import);
+    }
+    else if(pictures)
+    {
+      const struct timespec time = { .tv_sec = rest / 1000000, .tv_nsec = rest % 1000000 * 1000 };
+      pthread_cond_timedwait_relative_np(&l->wake, &l->lock, &time);
+      continue;
     }
     else
     {

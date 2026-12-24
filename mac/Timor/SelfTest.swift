@@ -17,6 +17,8 @@ import QuartzCore
 ///                             [--views] [--filters] [--speed] [--cull MINUTES]
 ///                             [--rename] [--stage] [--undo-rename]
 ///                             [--pictures] [--compare FILE] [--kill]
+///                             [--adjust] [--adjust-speed] [--adjust-looks PHOTOS [--edges X/Y,X/Y]]
+///                             [--adjust-many N] [--adjusted FILE] [--adjust-files]
 ///
 /// Keys are events that only this app gets, so it needs no permission from
 /// macOS. OUT_DIR gets report.txt, marks.txt with all marks at the end, and
@@ -233,6 +235,12 @@ final class SelfTest: NSObject {
         if options["--undo-rename"] != nil { await undoAfterRestart() }
         if options["--rename"] != nil { await renaming() }
         if options["--stage"] != nil { await stage() }
+        if let file = options["--adjusted"] { await afterRestart(file) }
+        if options["--adjust"] != nil { await adjusting() }
+        if options["--adjust-files"] != nil { await odd() }
+        if options["--adjust-speed"] != nil { await adjustSpeed() }
+        if let names = options["--adjust-looks"] { await looks(names) }
+        if let n = options["--adjust-many"].flatMap({ Int($0) }) { await many(n) }
         if options["--speed"] != nil { await speed() }
         if let minutes = options["--cull"].flatMap({ Double($0) }) { await culling(minutes) }
         if options["--kill"] != nil { await lastChanges() }
@@ -398,10 +406,13 @@ final class SelfTest: NSObject {
 
         library.select(photo(30).id); await settle()
         let seen = marks()
-        library.tab = .adjust; await settle()
+        library.tab = .export; await settle()
         press("5"); press("x"); arrow(NSRightArrowFunctionKey); press("z", .command); await settle()
-        check("keys do nothing while another tab shows", marks() == seen && library.current?.id == photo(30).id)
-        if options["--pictures"] != nil { await picture("adjust") }
+        check("keys do nothing while a tab without photos shows", marks() == seen && library.current?.id == photo(30).id)
+        library.tab = .adjust; await settle()
+        press("5"); press("x"); arrow(NSRightArrowFunctionKey); await settle()
+        check("in Adjust the marking keys do nothing, and the arrows go to the next photo", marks() == seen && library.current?.id == photo(31).id)
+        arrow(NSLeftArrowFunctionKey); await settle()
         library.tab = .culling; await settle()
         window.makeFirstResponder(nil)
         press("4"); await settle(); steps += 1
@@ -445,6 +456,14 @@ final class SelfTest: NSObject {
             context.scaleBy(x: 1, y: -1)
         }
         layer.render(in: context)
+        if let photo = library.editor.view, photo.window == window { // Metal draws it, not the layers
+            context.concatenate(context.ctm.inverted())
+            let place = photo.convert(photo.bounds, to: nil), base = view.convert(view.bounds, to: nil)
+            if let drawn = await drawnPhoto() {
+                context.draw(drawn, in: CGRect(x: (place.minX - base.minX) * scale, y: (place.minY - base.minY) * scale,
+                                               width: place.width * scale, height: place.height * scale))
+            }
+        }
         guard let image = context.makeImage(),
               let file = CGImageDestinationCreateWithURL(URL(fileURLWithPath: out + "/\(name).png") as CFURL, "public.png" as CFString, 1, nil)
         else { return }

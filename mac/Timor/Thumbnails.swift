@@ -53,11 +53,23 @@ final class Thumbnails {
     /// Load these, the first one first. What was wanted before and has not
     /// begun is forgotten, so a fast scroll does not leave work behind.
     func want(_ photos: [Photo]) {
-        let missing = photos.filter { entries[$0.id] == nil && !rendering.contains($0.id) }
+        let missing = photos.filter { (entries[$0.id] == nil || stale.contains($0.id)) && !rendering.contains($0.id) }
         let pixels = pixels
-        queue.want(missing, limit: workers) { Decoder.picture(of: $0, pixels: pixels) }
+        // the camera knows nothing of the user's changes
+        for photo in missing where photo.edited { askEngine(photo.id) }
+        queue.want(missing.filter { !$0.edited }, limit: workers) { Decoder.picture(of: $0, pixels: pixels) }
             done: { [weak self] photo, result in self?.loaded(photo, result) }
     }
+
+    /// The photo looks different now. The old picture stays until the new one is there.
+    func renew(_ photo: Photo) {
+        stale.insert(photo.id)
+        if rendering.contains(photo.id) { late[photo.id] = photo } else if photo.edited { askEngine(photo.id) } else { onStale() }
+    }
+    /// Pictures that show the photo as it was, and what changed while the engine made one.
+    private var stale: Set<Int32> = [], late: [Int32: Photo] = [:]
+    /// Somebody has to ask again for what is on screen.
+    var onStale: () -> Void = {}
 
     /// Photos whose files were not found may be there now.
     func forgetProblems() {
@@ -85,12 +97,17 @@ final class Thumbnails {
 
     func rendered(_ id: Int32, _ image: CGImage?) {
         rendering.remove(id)
+        if let photo = late.removeValue(forKey: id) {
+            if !photo.edited { return onStale() } // the camera's picture is right again
+            askEngine(id)
+        }
         if let image { keep(id, .image(image)) } else if entries[id] == nil { keep(id, .problem("Can’t be shown")) }
         onLoaded([id])
     }
 
     private func keep(_ id: Int32, _ picture: Picture) {
         clock += 1
+        stale.remove(id)
         bytes -= entries[id]?.bytes ?? 0
         var size = 0
         if case .image(let image) = picture { size = image.bytesPerRow * image.height }

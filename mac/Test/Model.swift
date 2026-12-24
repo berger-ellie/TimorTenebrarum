@@ -10,6 +10,7 @@
 
 import AppKit
 import SwiftUI
+import TimorBridge
 import UniformTypeIdentifiers
 
 /// What the window shows and does.
@@ -41,9 +42,15 @@ final class Model: ObservableObject {
             message = error ?? "Open a raw file"
             if let waiting { open(waiting) }
         }
-        engine.onOpened = { [weak self] camera, error in
+        engine.onOpened = { [weak self] opened, error in
             guard let self else { return }
-            message = error ?? camera ?? ""
+            message = error ?? opened?.camera ?? ""
+            if let opened {
+                // this app always shows a photo as bright as the screen can
+                var adjust = opened.adjust
+                adjust[TT_HDR] = 1
+                engine.set(adjust, of: opened.id)
+            }
             if error != nil { photo = nil }
             loading = true
             exposure = engine.get("exposure", "exposure") ?? 0

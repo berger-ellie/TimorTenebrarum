@@ -41,20 +41,108 @@ typedef struct tt_engine tt_engine;
  * The memory starts on a page and is a whole number of pages long, so Metal
  * can use it without a copy. Never changes; release it when done. */
 typedef struct tt_frame {
+  int32_t photo;           // its id in the library
   const void *pixels;
   size_t length;           // bytes, whole pages
   size_t bytes_per_row;
   int32_t width, height;
   int32_t shown_width, shown_height; // the size to show it at, larger if reduced
   bool reduced;            // rendered smaller to keep up with a drag
+  bool original;           // without the user's changes, see tt_show_original()
+  bool overview;           // the whole photo, small, while the view shows a part of it
+  int32_t full_width, full_height; // the finished photo's own pixels
+  // where it lies in the whole photo as shown_width and shown_height measure it
+  float left, top, whole_width, whole_height;
   float headroom;          // the brightest value the picture may contain
   uint64_t change;         // the newest change it includes, as tt_set() returned it
   double render_ms;        // time spent rendering and converting it
 } tt_frame;
 
+/* ---- scopes of the whole photo as it looks now, made by darktable's functions.
+ * Brightness goes from 0 to 1, where 1 is the brightest that a picture can be:
+ * the screen's normal white, or in HDR 16 times that. */
+enum tt_scope_kinds { TT_HISTOGRAM = 1, TT_WAVEFORM = 2, TT_VECTORSCOPE = 4 };
+#define TT_RING 288
+
+typedef struct tt_scopes {
+  int32_t photo;
+  uint64_t change;         // as in tt_frame
+  bool original;
+  int32_t kinds;           // only these are there
+  bool hdr;
+  float white;             // where normal white lies on the way from 0 to 1
+  float top;               // how many times brighter than that 1 is
+
+  const uint32_t *histogram; // 256 steps with 4 numbers: red, green, blue, unused
+  uint32_t histogram_highest;
+
+  // one picture for each color, 1 byte a pixel. The lowest row is black and comes
+  // first; 1 lies at waveform_top of the height. It serves the parade, too
+  const uint8_t *waveform[3];
+  int32_t waveform_width, waveform_height, waveform_bytes_per_row;
+  float waveform_top;
+
+  // square pictures, 1 byte a pixel and the colors to draw them in (blue, green,
+  // red, unused). The first row is the lowest
+  const uint8_t *vectorscope, *vectorscope_colors;
+  int32_t vectorscope_size;
+  float vectorscope_reach; // the chroma at the rim, u*v*
+  float ring[TT_RING][2];  // the strongest colors of sRGB, from red over yellow; -1 to 1
+  float circles[3];        // the radius for a chroma of 100, 200 and 300, or 0
+} tt_scopes;
+
+/* ---- what can be adjusted in a photo. Every control is a number. Sliders go
+ * from -100 to 100 and 0 changes nothing, except where a unit is given. */
+typedef enum tt_control {
+  // each panel's switch: 0 shows the photo as if nothing had been changed in it
+  TT_LIGHT,
+  TT_TONE,                 // one of tt_tone
+  TT_CONTRAST,             // of that tone mapping
+  TT_EXPOSURE,             // -4 to 4 stops
+  TT_HIGHLIGHTS, TT_SHADOWS, TT_WHITES, TT_BLACKS,
+
+  TT_WHITE_BALANCE,
+  TT_WHITE_CHOSEN,         // 0: as the camera has set it; 1: the two below
+  TT_TEMPERATURE,          // kelvin, 2000 to 20000
+  TT_TINT,                 // -150 (green) to 150 (magenta)
+
+  TT_COLOR,
+  TT_BLACK_AND_WHITE,      // 0 or 1
+  // four color wheels: the angle in degrees, 0 to 360, how far from the middle,
+  // 0 to 100, and the brightness
+  TT_SHADOWS_HUE, TT_SHADOWS_STRENGTH, TT_SHADOWS_BRIGHTNESS,
+  TT_MIDS_HUE, TT_MIDS_STRENGTH, TT_MIDS_BRIGHTNESS,
+  TT_HIGHS_HUE, TT_HIGHS_STRENGTH, TT_HIGHS_BRIGHTNESS,
+  TT_OVERALL_HUE, TT_OVERALL_STRENGTH, TT_OVERALL_BRIGHTNESS,
+  TT_VIBRANCE, TT_SATURATION,
+  TT_MIDDLE,               // where shadows and highs meet, -4 to 4 stops from middle gray
+  TT_SHADOWS_REACH, TT_HIGHS_REACH, // how far they go beyond it
+
+  // black and white has a tone mapping of its own; 0: the same as in color
+  TT_GRAY_TONE, TT_GRAY_CONTRAST,
+  TT_GRAY_RED, TT_GRAY_GREEN, TT_GRAY_BLUE, // how bright each becomes in gray
+
+  TT_HDR,                  // 1: highlights may be brighter than white in the view
+  TT_CONTROLS
+} tt_control;
+
+typedef enum tt_tone {
+  TT_SMOOTH = 1, TT_FILMIC, TT_AGX,
+  TT_AS_IN_FILE            // none: only for pictures that are finished already
+} tt_tone;
+
+typedef struct tt_adjust {
+  float values[TT_CONTROLS];
+} tt_adjust;
+
 typedef struct tt_photo {
+  int32_t id;              // in the library
   int32_t width, height;   // pixels in the file
   const char *camera;
+  bool raw;                // others have no as shot, and no tone mapping at first
+  bool monochrome;         // made by a camera without color: no white balance
+  tt_adjust adjust;        // as it is now
+  tt_adjust start;         // what the photo looks like without any changes
 } tt_photo;
 
 /* What the user thinks of a photo. label: 0 none, 1 red, 2 yellow, 3 green,
@@ -115,6 +203,12 @@ typedef struct tt_callbacks {
   void (*importing)(void *context, const tt_import_step *step);
   void (*thumbnail)(void *context, const tt_thumbnail *thumbnail);
   void (*unsaved)(void *context, int32_t id); // marks could not be stored
+  // the photo's adjustments are in the library now; edited as in tt_item
+  void (*adjusted)(void *context, int32_t id, bool edited, const char *error);
+  // the answer to tt_find_white(); found is false if there is nothing to go by
+  void (*white)(void *context, int32_t id, bool found, float temperature, float tint);
+  // everything in it is only valid during the call, on another thread than the rest
+  void (*scopes)(void *context, const tt_scopes *scopes);
 } tt_callbacks;
 
 /* All folders are required. The bridge refuses to start without them, so it
@@ -144,12 +238,37 @@ tt_engine *tt_start(const tt_config *config, const tt_callbacks *callbacks, void
 void tt_stop(tt_engine *engine);
 
 void tt_open(tt_engine *engine, const char *path);
+void tt_open_photo(tt_engine *engine, int32_t id); // one that is in the library
+void tt_close(tt_engine *engine);
 void tt_set_view(tt_engine *engine, const tt_view *view);
 
 /* How much brighter than normal white the screen can go. 1 renders for a
- * normal screen, above 1 lets highlights use the extra range. Only the view
- * changes: exports stay as the photo's own settings say. */
+ * normal screen, above 1 lets highlights use the extra range in photos where
+ * TT_HDR is on. Only the view changes: exports stay as the photo's own settings
+ * say. */
 void tt_set_headroom(tt_engine *engine, float headroom);
+
+/* Adjust the open photo. All values count, not only the ones that changed. Stored
+ * by itself as soon as no drag is going on. Returns the change's number, or 0 if
+ * this photo is not open. */
+uint64_t tt_set_adjust(tt_engine *engine, int32_t photo, const tt_adjust *adjust);
+/* The control the user will probably move next, see tt_focus(). */
+void tt_focus_control(tt_engine *engine, tt_control control);
+/* Show the photo without the user's changes, without changing anything. */
+void tt_show_original(tt_engine *engine, bool original);
+
+/* A white balance that makes something neutral: the place at x, y, which go from
+ * 0 to 1 over the whole photo as shown, or, if x is negative, what is probably
+ * gray in the photo. The answer comes to white(). */
+void tt_find_white(tt_engine *engine, float x, float y);
+
+/* What the engine's wheels do in a direction, as sRGB from 0 to 1. Any thread. */
+void tt_wheel_color(float hue, float strength, float rgb[3]);
+/* The light of a temperature and tint, as CIE 1931 x and y, and back. Any thread. */
+void tt_white_to_xy(float temperature, float tint, float *x, float *y);
+void tt_xy_to_white(float x, float y, float *temperature, float *tint);
+/* "exposure" for TT_EXPOSURE and so on, and which values it can have. */
+const char *tt_control_name(tt_control control, float *lowest, float *highest);
 
 /* Module and parameter names are darktable's own, e.g. "exposure","exposure".
  * Setting a parameter also turns the module on. Returns the change's number,
@@ -157,6 +276,11 @@ void tt_set_headroom(tt_engine *engine, float headroom);
 uint64_t tt_set(tt_engine *engine, const char *module, const char *parameter, double value);
 uint64_t tt_set_enabled(tt_engine *engine, const char *module, bool enabled);
 bool tt_get(tt_engine *engine, const char *module, const char *parameter, double *value);
+
+/* Which scopes to make, 0 for none. While something changes they are made from the
+ * pictures that are shown, as fast as they can be. Once it is quiet they are made
+ * from the picture that darktable's own scopes get, and are the same as those. */
+void tt_set_scopes(tt_engine *engine, int32_t kinds);
 
 /* The module the next changes will come from. The engine keeps what that
  * module needs in memory, so that its first step is as fast as the rest. */

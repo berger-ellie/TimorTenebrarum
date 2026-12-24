@@ -446,5 +446,6 @@ extension SelfTest {
         library.saveAlbum("From before the crash")
         library.filter = Filter()
         press("5"); await pause(0.3)
+        await lastEdit()
     }
 }

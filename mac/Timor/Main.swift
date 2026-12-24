@@ -38,6 +38,9 @@ final class Window: NSWindow {
     weak var grid: GridView?
     private var isForwarding = false
 
+    /// From a text field to the photos.
+    func giveKeysBack() { if let grid, firstResponder !== grid { makeFirstResponder(grid) } }
+
     override func keyDown(with event: NSEvent) {
         guard let grid, !isForwarding, firstResponder !== grid, !(firstResponder is NSText) else { return super.keyDown(with: event) }
         isForwarding = true
@@ -69,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         window.contentView = content
         window.center()
         self.window = window
+        library.editor.watch(window)
 
         let arguments = Array(CommandLine.arguments.dropFirst())
         if arguments.first == "--self-test" {
@@ -138,6 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 item("Remove from library", #selector(removePhotos), "\u{8}", [])])
         menu("View", Library.Mode.allCases.enumerated().map { k, mode in item(mode.rawValue, #selector(setMode), "\(k + 1)", tag: k) }
              + [.separator(), item("100%", #selector(toggleZoom), "z", []), item("Focus peaking", #selector(togglePeaking), "p", []),
+                item("Show original", #selector(toggleOriginal), "o", []), item("Row of photos", #selector(toggleStrip)),
                 .separator(), item("Show rejected", #selector(toggleRejected)), item("Move on after marking", #selector(toggleMovesOn))])
         menu("Window", [item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m", mine: false)])
         NSApp.mainMenu = bar
@@ -159,7 +164,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func makeFavorite() { library.makeFavorite() }
     @objc private func removePhotos() { library.removeSelected() }
     @objc private func setMode(_ item: NSMenuItem) { library.show(Library.Mode.allCases[item.tag]) }
-    @objc private func toggleZoom() { library.zoom.toggle() }
+    @objc private func toggleZoom() { if library.tab == .adjust { library.editor.toggleZoom() } else { library.zoom.toggle() } }
+    @objc private func toggleOriginal() { library.editor.setOriginal(!library.editor.showsOriginal) }
+    @objc private func toggleStrip() { library.editor.showsStrip.toggle() }
     @objc private func togglePeaking() { library.showsPeaking.toggle() }
     @objc private func setStars(_ item: NSMenuItem) { library.mark(.stars(item.tag)) }
     @objc private func reject() { library.mark(.reject) }
@@ -170,7 +177,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let marks = library.current?.marks
         // in another tab nobody would see what changes
-        let culling = library.tab == .culling && !hasDialog
+        let culling = library.tab == .culling && !hasDialog, adjusting = library.tab == .adjust && !hasDialog
+        let editor = library.editor
         switch item.action {
         case #selector(importFolder): return library.isReady && !hasDialog && !library.isRenaming
         case #selector(renamePhotos): return culling && library.canRename
@@ -179,8 +187,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 "Undo the rename of \($0.photos == 1 ? "1 photo" : "\($0.photos.formatted()) photos") (\($0.date.formatted(date: .abbreviated, time: .shortened)))"
             } ?? "Undo the last rename"
             return culling && library.lastRename != nil && !library.isRenaming
-        case #selector(undoMark): return typing.map { $0.undoManager?.canUndo ?? false } ?? (culling && library.canUndo)
-        case #selector(redoMark): return typing.map { $0.undoManager?.canRedo ?? false } ?? (culling && library.canRedo)
+        case #selector(undoMark): return typing.map { $0.undoManager?.canUndo ?? false } ?? ((culling || adjusting) && library.canUndo)
+        case #selector(redoMark): return typing.map { $0.undoManager?.canRedo ?? false } ?? ((culling || adjusting) && library.canRedo)
         case #selector(setStars):
             item.state = marks?.stars == item.tag ? .on : .off
             return culling && !library.selection.isEmpty
@@ -198,6 +206,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(setMode):
             item.state = library.mode == Library.Mode.allCases[item.tag] ? .on : .off
             return culling && library.counts.shown > 0
+        case #selector(toggleOriginal):
+            item.state = editor.showsOriginal && adjusting ? .on : .off
+            return adjusting && editor.opened != nil
+        case #selector(toggleStrip):
+            item.state = editor.showsStrip ? .on : .off
+            return adjusting
+        case #selector(toggleZoom) where adjusting:
+            item.state = editor.isFit ? .off : .on
+            return editor.opened != nil
         case #selector(toggleZoom):
             item.state = library.zoom.isFit ? .off : .on
             return culling && library.mode != .grid
