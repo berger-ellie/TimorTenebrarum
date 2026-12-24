@@ -23,6 +23,8 @@ final class RenameModel: ObservableObject, Identifiable {
     @Published var failure: String?
     /// The saved pattern is getting its name.
     @Published var isNaming = false
+    /// Where the blocks are on screen.
+    var frames: [NamePattern.Kind: CGRect] = [:]
     /// The names on screen are those of the pattern on screen.
     @Published private(set) var isCurrent = false
 
@@ -97,7 +99,8 @@ struct RenameView: View {
                 patterns
             }
             if model.isNaming { naming }
-            PatternEditor(pattern: $model.pattern, job: $model.job, example: model.example, title: "New name", beginsWithJob: true, close: library.closeRenaming)
+            PatternEditor(pattern: $model.pattern, job: $model.job, example: model.example, title: "New name", beginsWithJob: true, close: library.closeRenaming,
+                          framed: { model.frames[$0] = $1 })
             preview
             messages
             HStack(spacing: 10) {

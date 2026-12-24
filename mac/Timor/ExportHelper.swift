@@ -50,7 +50,7 @@ enum ExportHelper {
             if error != nil { _exit(1) }
         }
         // the photos' LUTs are in the app's own folder; a later option wins
-        let texts: [UnsafePointer<CChar>?] = ["--conf", "plugins/darkroom/lut3d/def_path=\(data)/config/luts"].map { UnsafePointer(strdup($0)) } + [nil]
+        let texts: [UnsafePointer<CChar>?] = ["--conf", "plugins/darkroom/lut3d/def_path=\(data)/config/luts"].map { (text: String) -> UnsafePointer<CChar>? in UnsafePointer(strdup(text)) } + [nil]
         let engine: OpaquePointer? = texts.withUnsafeBufferPointer { options in
             engineFolder.withCString { engineFolder in
                 config.withCString { config in

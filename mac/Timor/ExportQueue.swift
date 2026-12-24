@@ -10,6 +10,7 @@
 
 import AppKit
 import SwiftUI
+import TimorBridge
 
 /// Photos and one recipe. Both, and the photos' edits, are kept as they were when the job
 /// was added.
@@ -155,7 +156,8 @@ final class ExportQueue: ObservableObject {
             if there == number {
                 jobs[j].files[k].state = .done
                 jobs[j].files[k].output = path
-                return store(j)
+                store(j)
+                return
             }
         }
     }
