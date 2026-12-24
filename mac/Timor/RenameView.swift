@@ -125,10 +125,19 @@ struct RenameView: View {
 
     private func photos(_ n: Int) -> String { n == 1 ? "1 photo" : "\(n.formatted()) photos" }
 
+    private var title: String {
+        if !model.isImport { return "Rename \(photos(model.asked))" }
+        switch model.asked {
+        case 0: return "Rename the imported photos"
+        case 1: return "Rename 1 imported photo"
+        default: return "Rename \(model.asked.formatted()) imported photos"
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text(!model.isImport ? "Rename \(photos(model.asked))" : model.asked == 0 ? "Rename the imported photos" : "Rename \(model.asked == 1 ? "1 imported photo" : "\(model.asked.formatted()) imported photos")")
+                Text(title)
                     .font(.system(size: 20, weight: .semibold)).monospacedDigit()
                 Spacer()
                 patterns

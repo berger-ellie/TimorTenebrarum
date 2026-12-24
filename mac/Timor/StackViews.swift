@@ -27,7 +27,7 @@ final class StackFinder: ObservableObject {
     static let pauses: [(seconds: Double, words: String)] = [(1, "1 second"), (3, "3 seconds"), (10, "10 seconds"), (30, "30 seconds"), (60, "1 minute"), (300, "5 minutes")]
     private static var lastPause = 10.0, lastMust = true
     /// How different two pictures may be, as Vision measures it: 0 is the same picture, and about 1 has nothing in common.
-    static let limit: Float = 0.5
+    nonisolated static let limit: Float = 0.5
 
     private let shots: [Stacks.Shot], queue = WorkQueue()
     private var missing: Set<Int32> = [], turn = 0

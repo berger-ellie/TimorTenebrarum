@@ -46,8 +46,11 @@ extension SelfTest {
         check("T puts another one on top, and the stack stays open", some.allSatisfy { stack($0) == some[3] } && words(some[3]) == "Top of 5" && shownIds == all)
         press("s"); await settle()
         check("S closes it: the new one is there, in the same place", library.place(of: some[3]) == 2 && library.current?.id == some[3] && library.shown.count == all.count - 4)
+        func stars() -> [Int] { some.map { library.photo(with: $0)!.marks.stars } }
+        var wanted = stars()
+        wanted[3] = 4
         press("4"); await settle(); steps += 1
-        check("stars go to the one on top only", some.map { library.photo(with: $0)!.marks.stars == 4 } == [false, false, false, true, false] || library.photo(with: some[0])!.marks.stars == 4)
+        check("stars go to the one on top only", stars() == wanted)
         press("x"); await settle(); steps += 1
         check("Reject: the next photo of the stack is there instead", library.current.map { some.contains($0.id) && $0.id != some[3] } ?? false && library.place(of: library.current!.id) == 2 && words(library.current!.id) == "Stack of 4")
         press("z", .command); await settle(); steps -= 1
