@@ -239,6 +239,7 @@ extension SelfTest {
             $0[Curve.hueLum.raw] = [Curve.Point(0.2, -0.3), Curve.Point(0.6, -0.3)]
             $0[point: 0].light = -60
             $0[point: 0].range = 100
+            $0[TT_STRAIGHTEN] = 5
         }
         await settle()
         for panel in Editor.Panel.allCases {
