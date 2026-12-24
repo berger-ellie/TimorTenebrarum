@@ -56,6 +56,8 @@ typedef struct tt_frame {
   float headroom;          // the brightest value the picture may contain
   uint64_t change;         // the newest change it includes, as tt_set() returned it
   double render_ms;        // time spent rendering and converting it
+  double modules_ms;       // the part of it that darktable's modules took
+  double began;            // when that began, in seconds since the Mac was started
 } tt_frame;
 
 /* ---- scopes of the whole photo as it looks now, made by darktable's functions.

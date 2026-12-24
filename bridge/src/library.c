@@ -39,7 +39,7 @@
 #include <unistd.h>
 
 #define LABELS 5
-#define REST_MS 700 // after the last change to an open photo
+#define REST_MS 2500 // after the last change to an open photo, or touch of a control
 #define MARK_FLAGS (DT_IMAGE_REJECTED | DT_VIEW_RATINGS_MASK)
 #define OWN_TAGS "darktable|" // the engine's, not the user's
 
@@ -766,6 +766,8 @@ void library_set_open(library_t *l, const dt_imgid_t id)
 {
   pthread_mutex_lock(&l->lock);
   l->open = id;
+  if(!dt_is_valid_imgid(id)) l->rest_until = 0;
+  pthread_cond_signal(&l->wake);
   pthread_mutex_unlock(&l->lock);
 }
 
