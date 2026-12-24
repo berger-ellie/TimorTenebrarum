@@ -58,7 +58,7 @@ extension SelfTest {
     }
 
     /// With the button's action and a click into the photo.
-    private func pickColor(_ place: CGPoint) async {
+    func pickColor(_ place: CGPoint) async {
         let old = editor.colors.count
         editor.pick(.color); await settle()
         guard let view = editor.view, let at = view.point(of: place) else { return }

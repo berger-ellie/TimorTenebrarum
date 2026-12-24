@@ -214,7 +214,16 @@ extension SelfTest {
             check("a double-click on the name sets it back: \(editor.adjust[TT_EXPOSURE])", editor.adjust[TT_EXPOSURE] == 0)
         }
 
-        // panels
+        // panels, with something changed in each of them
+        let plain = editor.adjust
+        await pickColor(CGPoint(x: 0.5, y: 0.3))
+        editor.change {
+            $0[Curve.rgb.raw] = [Curve.Point(0, 0), Curve.Point(0.5, 0.4), Curve.Point(1, 1)]
+            $0[Curve.hueLum.raw] = [Curve.Point(0.2, -0.3), Curve.Point(0.6, -0.3)]
+            $0[point: 0].light = -60
+            $0[point: 0].range = 100
+        }
+        await settle()
         for panel in Editor.Panel.allCases {
             let old = editor.adjust
             _ = await ready(5)
@@ -224,12 +233,14 @@ extension SelfTest {
             editor.turn(panel, on: true); await settle(); _ = await ready(5)
             let again = await brightness()
             check("\(panel.rawValue) off and on: \(text(with, 4)), \(text(without, 4)), \(text(again, 4)), the numbers stay",
-                  kept && abs(with - again) < 0.002 && editor.adjust == old)
+                  kept && abs(with - again) < 0.002 && editor.adjust == old && abs(with - without) > 0.0005)
             editor.reset(panel); await settle()
             check("\(panel.rawValue): Reset leaves nothing changed", !editor.isChanged(panel))
             press("z", .command); await settle()
             check("  and undo brings it all back", editor.adjust == old)
         }
+        editor.change { $0 = plain }
+        await settle()
 
         // black and white, which has the same step in the engine as white balance
         let colored = editor.adjust
