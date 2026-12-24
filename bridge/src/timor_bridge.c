@@ -11,6 +11,7 @@
 #include "timor_bridge.h"
 #include "adjust.h"
 #include "curves.h"
+#include "deliver.h"
 #include "live_scopes.h"
 #include "library.h"
 
@@ -235,6 +236,7 @@ struct tt_engine
   dt_imgid_t open_id; // to open instead of a path
   gboolean close;
   GQueue *files; // what to save, in order: "e" or "s" and the path
+  GQueue *works; // of engine_between()
   GArray *changes;
   uint64_t change; // the newest one asked for
   tt_view view;
@@ -1036,6 +1038,18 @@ static gboolean _curve_waits(const tt_engine *e)
   return e->curves_due && e->dev && !e->dragging && !e->original && e->callbacks.curve;
 }
 
+typedef struct _work_t { void (*work)(void *context); void *context; } _work_t;
+
+/* called with the lock held */
+static void _work(tt_engine *e)
+{
+  _work_t *next = g_queue_pop_head(e->works);
+  pthread_mutex_unlock(&e->lock);
+  next->work(next->context);
+  g_free(next);
+  pthread_mutex_lock(&e->lock);
+}
+
 static void *_run(void *data)
 {
   tt_engine *e = data;
@@ -1113,6 +1127,8 @@ static void *_run(void *data)
       g_free(job);
       pthread_mutex_lock(&e->lock);
     }
+    else if(!g_queue_is_empty(e->works))
+      _work(e);
     else if(reason != _NOTHING)
       _render_next(e, reason, part);
     else
@@ -1122,6 +1138,7 @@ static void *_run(void *data)
       pthread_cond_wait(&e->wake, &e->lock);
     }
   }
+  while(!error && !g_queue_is_empty(e->works)) _work(e);
   e->over = TRUE;
   pthread_cond_broadcast(&e->idle);
   pthread_mutex_unlock(&e->lock);
@@ -1175,6 +1192,7 @@ tt_engine *tt_start(const tt_config *config, const tt_callbacks *callbacks, void
   e->library = library_new(&e->callbacks, context);
   e->changes = g_array_new(FALSE, FALSE, sizeof(_change_t));
   e->files = g_queue_new();
+  e->works = g_queue_new();
   pthread_mutex_init(&e->lock, NULL);
   pthread_cond_init(&e->wake, NULL);
   pthread_cond_init(&e->idle, NULL);
@@ -1231,6 +1249,7 @@ void tt_stop(tt_engine *e)
   library_free(e->library);
   g_free(e->open_path);
   g_queue_free_full(e->files, g_free);
+  g_queue_free_full(e->works, g_free);
   g_array_free(e->changes, TRUE);
   g_ptr_array_free(e->arguments, TRUE);
   pthread_mutex_destroy(&e->lock);
@@ -1528,7 +1547,7 @@ void tt_save_settings(tt_engine *e, const char *path)
 void tt_wait(tt_engine *e)
 {
   pthread_mutex_lock(&e->lock);
-  while(!e->over && (e->busy || _leaving(e) || !g_queue_is_empty(e->files)
+  while(!e->over && (e->busy || _leaving(e) || !g_queue_is_empty(e->files) || !g_queue_is_empty(e->works)
                      || (e->unstored && !e->dragging) || (e->find_white && e->dev)
                      || (e->find_color && e->dev) || _curve_waits(e)
                      || (e->scopes_due && e->scopes_kinds && !e->dragging)
@@ -1537,6 +1556,27 @@ void tt_wait(tt_engine *e)
   pthread_mutex_unlock(&e->lock);
   if(e->scopes) scopes_wait(e->scopes);
   library_wait(e->library);
+}
+
+bool engine_between(tt_engine *e, void (*work)(void *context), void *context)
+{
+  pthread_mutex_lock(&e->lock);
+  const gboolean open = !e->stop && !e->over;
+  if(open)
+  {
+    _work_t *next = g_malloc(sizeof(_work_t));
+    *next = (_work_t){ work, context };
+    g_queue_push_tail(e->works, next);
+    if(e->extra) _interrupt(e);
+    pthread_cond_signal(&e->wake);
+  }
+  pthread_mutex_unlock(&e->lock);
+  return open;
+}
+
+void engine_write_history(tt_engine *e)
+{
+  if(e->dev) _write_history(e);
 }
 
 library_t *library_of(tt_engine *e)
