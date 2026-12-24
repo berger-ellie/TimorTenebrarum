@@ -73,6 +73,7 @@ static const struct { const char *table, *number, *but; } HAS[] = {
   { "timor_edits", "imgid", NULL },
   { "timor_areas", "imgid", NULL },
   { "timor_again", "imgid", NULL },
+  { "timor_stacks", "imgid", NULL }, // a version stays with its photo
 };
 
 /* Copy a photo's rows. Columns with other values than the photo's are in instead, as name and value

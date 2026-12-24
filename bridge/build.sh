@@ -28,6 +28,7 @@ compile lens.c mcp/dt_bridge.c
 compile library.c mcp/dt_bridge.c
 compile looks.c mcp/dt_bridge.c
 compile versions.c mcp/dt_bridge.c
+compile places.c mcp/dt_bridge.c
 compile lut.c mcp/dt_bridge.c
 compile upright.c mcp/dt_bridge.c
 compile film.c mcp/dt_bridge.c
@@ -40,10 +41,10 @@ compile previews.cc common/exif.cc
 compile metadata.cc common/exif.cc
 rpaths=(-Wl,-rpath,$ENGINE_PREFIX/lib/darktable -Wl,-rpath,$DEPS_PREFIX/lib)
 xcrun clang++ -arch arm64 -dynamiclib -install_name @rpath/libtimorbridge.dylib \
-  $out/timor_bridge.o $out/adjust.o $out/areas.o $out/masks.o $out/spots.o $out/objects.o $out/crop.o $out/curves.o $out/lens.o $out/library.o $out/looks.o $out/versions.o $out/lut.o $out/upright.o $out/film.o $out/haze.o $out/live_scopes.o $out/complete.o $out/previews.o $out/deliver.o $out/border.o $out/metadata.o \
+  $out/timor_bridge.o $out/adjust.o $out/areas.o $out/masks.o $out/spots.o $out/objects.o $out/crop.o $out/curves.o $out/lens.o $out/library.o $out/looks.o $out/versions.o $out/places.o $out/lut.o $out/upright.o $out/film.o $out/haze.o $out/live_scopes.o $out/complete.o $out/previews.o $out/deliver.o $out/border.o $out/metadata.o \
   -o $out/libtimorbridge.dylib $ENGINE_PREFIX/lib/darktable/libdarktable.dylib \
   -L$DEPS_PREFIX/lib -lglib-2.0 -lgobject-2.0 -lomp -lintl -lcairo -lgtk-3 -lgdk-3 -lpangocairo-1.0 -lpango-1.0 -lsqlite3 -lz -lpng16 -lexiv2 -llensfun -llcms2 $rpaths
-for test in bridge_test library_test adjust_test curves_test finish_test frame_test areas_test clipping_test deliver_test versions_test; do
+for test in bridge_test library_test adjust_test curves_test finish_test frame_test areas_test clipping_test deliver_test versions_test stacks_test; do
   xcrun clang -arch arm64 -O2 -Wall -Wno-unused-function -Iinclude test/$test.c -o $out/$test -L$out -ltimorbridge -Wl,-rpath,$out
 done
 echo "built $out/libtimorbridge.dylib and its test programs"
