@@ -135,6 +135,13 @@ struct Recipe: Codable, Equatable, Identifiable {
         return name.isEmpty ? other : name
     }
 
+    /// What the name of a version's file ends with, always: a later export of another version
+    /// could replace the file otherwise. The first version has no number.
+    static func ending(for photo: Photo) -> String {
+        let name = NamePattern.allowed(photo.marks.version).0
+        return !name.isEmpty ? " " + name : photo.version > 0 ? " version \(photo.version + 1)" : ""
+    }
+
     /// The names of these photos' files, without endings. No two files get the same one, as
     /// a raw file and its JPEG might, or two recipes with the same folder. `taken` are names
     /// that wait in the queue.
@@ -145,6 +152,7 @@ struct Recipe: Codable, Equatable, Identifiable {
                 let made = pattern.name(NameFacts(photo), job: job, index: k, count: photos.count).stem
                 if !made.isEmpty { stem = made }
             }
+            stem += Self.ending(for: photo)
             let folder = place(for: photo.folder)
             var name = stem, number = 2
             while !taken.insert(key(folder, name)).inserted { name = "\(stem) \(number)"; number += 1 }

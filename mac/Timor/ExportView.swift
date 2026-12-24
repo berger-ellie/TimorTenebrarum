@@ -150,7 +150,7 @@ private struct ExportPhoto: View {
         Color.raised.aspectRatio(1.5, contentMode: .fit)
             .overlay { if let picture { Image(decorative: picture, scale: 2).resizable().aspectRatio(contentMode: .fit) } }
             .clipShape(RoundedRectangle(cornerRadius: 3))
-            .help(photo.name).accessibilityLabel(photo.name)
+            .help(photo.fullName).accessibilityLabel(photo.fullName)
             .onAppear { look(); library.shelf.show(photo.id, at: place) }
             .onDisappear { library.shelf.hide(photo.id) }
             .onReceive(library.shelf.loaded) { if $0.contains(photo.id) { look() } }
@@ -356,6 +356,7 @@ private struct RecipeEditor: EditorRows {
     private var exampleName: String {
         var stem = photo.map { RenameSource.stem($0.name) } ?? "IMG_0042"
         if let made = recipe.pattern?.name(example, job: recipe.job, index: 0, count: 1).stem, !made.isEmpty { stem = made }
+        if let photo { stem += Recipe.ending(for: photo) }
         return stem + "." + recipe.type.ending
     }
 

@@ -155,6 +155,33 @@ extension SelfTest {
         } else { check("Undo in the notice", false) }
         check("nothing is left to undo", library.lastRename == nil)
         library.closeNotice()
+
+        // two versions of one photo
+        library.select(id(0)); await settle()
+        let photo = library.current!
+        var new: Photo?
+        library.onMade = { new = $0.first }
+        library.newVersion()
+        _ = await wait(10) { new != nil }
+        library.onMade = { _ in }
+        await settle()
+        library.select(photo.id); library.toggle(new?.id ?? 0); await settle()
+        press("r", .command); _ = await wait(5) { library.renaming != nil }
+        guard let both = library.renaming, await ready() else { return check("the Rename window for two versions", false) }
+        both.pattern = NamePattern([.init(.job), .init(.sequence)], ["", "_", ""]); both.job = "Both"; _ = await ready()
+        await pause(0.2)
+        check("two versions of a photo get one name, and there is no clash: \(both.plan.rows.map(\.new).joined(separator: ", "))", both.canRename && both.asked == 1)
+        guard let one = await done({ press("\r", .command) }) else { return check("Rename with versions", false) }
+        await pause(0.5)
+        let now = library.photos.filter { $0.id == photo.id || $0.id == new?.id }
+        check("both have it: \(one.outcome.words)", now.count == 2 && now.allSatisfy { $0.name.hasPrefix("Both_") && FileManager.default.fileExists(atPath: $0.path) } && now[0].path == now[1].path)
+        check("and both are selected", library.selection == Set(now.map(\.id)))
+        if let undone = await done({ press("z", .command) }) {
+            check("Cmd+Z: \(undone.outcome.words)", files().names == before.names && library.photos.filter { $0.path == photo.path }.count == 2)
+        } else { check("Cmd+Z takes back the rename of versions", false) }
+        library.closeNotice()
+        press("z", .command); await settle()
+        check("and then the version", library.counts.all == all && library.photo(with: photo.id)?.versionWords == nil)
     }
 
     /// The whole stage, as one shoot. The photos were just imported.

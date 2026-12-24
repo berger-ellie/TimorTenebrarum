@@ -7,7 +7,7 @@ one, two side by side, or several at once; mark them with stars, color labels,
 tags and Reject; filter them; and rename them. And it can do Adjust: crop, straighten, perspective and lens
 correction, white balance, light, presence, curves, color, black and white, noise, sharpness, film looks, LUTs, grain,
 a vignette, scopes, and the look of one photo for many others. Edit does the same for a part of the photo, and removes what
-should not be there. And it can export, with recipes and a queue that works in the background. A
+should not be there. One photo can have several versions, and a look can be saved under a name. And it can export, with recipes and a queue that works in the background. A
 separate test app shows one photo with one Exposure slider.
 
 Photos stay where they are. Nothing in their folders is changed, with one
@@ -48,6 +48,25 @@ Filters under one heading and under different ones all have to match; several
 values of the same kind, such as two cameras, mean either of them. A set of
 filters can be saved as a smart album. Albums are in `smart-albums.json` in the
 data folder.
+
+### Versions
+
+"New version" (Cmd+D, in Culling, Adjust and Edit) makes one more version of each selected photo, for example one in color
+and one in black and white. It begins as the photo is now and then has its own adjustments, areas, retouching, stars, color label
+and tags. There is still only one file, and nothing is written next to it.
+
+- All versions of a photo are next to each other. They are called "Version 1", "Version 2" and so on, or by a name, which
+  Search also finds. The menu under the photo's name goes from one to the other, also if the filters hide it.
+- Making, naming and removing are steps to undo.
+- "Remove" takes out only the selected versions, or all of them with "Remove all versions".
+- Rename changes the file's name once, and all versions follow.
+- A photo that was removed comes back when its folder is imported again before the app is closed, with the versions that went
+  last. If one of its versions is still there, an import changes nothing.
+- An exported file has the version at the end of its name: `IMG_0042 Black and white.jpg`, or `IMG_0042 version 2.jpg`. The
+  first version has nothing unless it has a name.
+
+In darktable's terms a version is a duplicate. `bridge/src/versions.c` copies what the library has about the photo, in one
+transaction, and not darktable's own function: that one looks for `.xmp` files in the folder.
 
 ## Renaming
 
@@ -113,6 +132,10 @@ all selected ones, here and in Culling. "Choose panels" says which parts; Frame 
 off at first. A panel that is turned on but has no changes is set back in the other photos. "Reset all" takes the changes away.
 Areas and retouching belong to one photo: all of this leaves them alone.
 Each is one undo step, and can be stopped on the way.
+
+**Saved looks.** "Save look…" keeps the changes of a photo under a name, with the panels one chooses. "Saved looks" lists them; a click gives one
+to all selected photos in the same way as "Paste look", and the list stays open to try the next. They can be renamed, replaced and
+deleted there. They are in `looks.json` in the data folder.
 
 **Curves.** A click on the line adds a point, a drag moves it (with Shift in smaller
 steps), a double-click or Delete removes it, and the numbers below can be typed. The end
@@ -584,6 +607,14 @@ The filters and smart albums, without a window and without the engine:
 WORK_DIR=$WORK/filter-test mac/Tests/filter-test.sh
 ```
 
+Versions, without a window: that a copy has everything its photo has and then goes its own way, names, undo, renaming, import and a
+restart. It makes its own pictures, in a new folder. The second run checks what the first one left:
+
+```sh
+$BUILD_DIR/versions_test $ENGINE_PREFIX $WORK/versions-test first
+$BUILD_DIR/versions_test $ENGINE_PREFIX $WORK/versions-test again
+```
+
 Renaming, on made-up files: patterns, clashes, swaps, undo, and forced quits at
 every step. Then the same with real photos and the real library, on copies:
 
@@ -679,7 +710,9 @@ $BUILD_DIR/clipping_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder photo.n
 
 In the app, `--clipping` tries it in Adjust and Edit, and measures a drag with and without it.
 In the app, `--frame` crops, turns and straightens with the mouse, `--frame-speed` measures that, `--lens` chooses lenses, `--looks` copies and pastes, and
-`--looks-many 500` does it with 500 photos and watches the window meanwhile.
+`--looks-many 500` does it with 500 photos and watches the window meanwhile. `--saved-looks` saves, applies and replaces looks
+with a name, and `--versions` makes, names, shows and removes versions, in Culling and Adjust. It leaves one, so that a
+second start with `--compare` can see if it is still there.
 
 Export, without a window: sizes, colors, borders, watermarks, HDR and metadata of all kinds of files, that the pixels are those of the
 engine's own export, and what is said when something is wrong:

@@ -20,6 +20,7 @@ import QuartzCore
 ///                             [--adjust] [--adjust-speed] [--adjust-looks PHOTOS [--edges X/Y,X/Y]]
 ///                             [--adjust-many N] [--adjusted FILE] [--adjust-files]
 ///                             [--finish] [--finish-speed] [--frame] [--frame-speed] [--lens] [--looks] [--looks-many N]
+///                             [--saved-looks] [--versions]
 ///                             [--camera-speed] [--shoot] [--edit]
 ///                             [--export] [--export-leave N] [--exported N]
 ///
@@ -148,7 +149,7 @@ final class SelfTest: NSObject {
 
     func marks() -> String {
         library.photos.filter { !$0.marks.removed }.map {
-            "\($0.path) \($0.marks.stars) \($0.marks.label) \($0.marks.rejected) \($0.marks.tags.sorted().joined(separator: ", "))\n"
+            "\($0.path) \($0.version > 0 || !$0.marks.version.isEmpty ? "version \($0.version + 1) “\($0.marks.version)” " : "")\($0.marks.stars) \($0.marks.label) \($0.marks.rejected) \($0.marks.tags.sorted().joined(separator: ", "))\n"
         }.joined() + library.albums.names.map { name in
             "smart album \(name): " + library.albums[name]!.parts { "\($0)" }.map(\.words).joined(separator: ", ") + "\n"
         }.joined() + "last tags: \(library.recentTags.joined(separator: ", "))\n"
@@ -188,8 +189,11 @@ final class SelfTest: NSObject {
             + "heap \(mb(heap.size_in_use)) used of \(mb(heap.size_allocated)))"
     }
 
+    /// The small window at a button, while it is open.
+    var popover: NSWindow? { window.childWindows?.first { $0.isVisible && $0.canBecomeKey } }
+
     func press(_ key: String, _ modifiers: NSEvent.ModifierFlags = [], code: UInt16 = 0) {
-        let window = window.attachedSheet ?? window
+        let window = window.attachedSheet ?? popover ?? window
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers,
                                             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -260,6 +264,8 @@ final class SelfTest: NSObject {
         if options["--frame"] != nil { await framing() }
         if options["--lens"] != nil { await choosingLens() }
         if options["--looks"] != nil { await pastingLooks() }
+        if options["--saved-looks"] != nil { await savingLooks() }
+        if options["--versions"] != nil { await versioning() }
         if let n = options["--looks-many"].flatMap({ Int($0) }) { await pastingToMany(n) }
         if options["--finish-speed"] != nil { await finishSpeed() }
         if options["--edit"] != nil { await editing() }
@@ -492,7 +498,7 @@ final class SelfTest: NSObject {
             context.scaleBy(x: 1, y: -1)
         }
         layer.render(in: context)
-        if other == nil, let photo = library.editor.view, photo.window == window { // Metal draws it, not the layers
+        if let photo = library.editor.view, photo.window == view.window { // Metal draws it, not the layers
             context.concatenate(context.ctm.inverted())
             let place = photo.convert(photo.bounds, to: nil), base = view.convert(view.bounds, to: nil)
             if let drawn = await drawnPhoto() {
