@@ -187,6 +187,27 @@ extension SelfTest {
         check("the watermark is in the middle: \(red) of \(d.width) pixels in a row", red > 20 && color(d, 3, 3) == color(c, 3, 3))
         if #available(macOS 15, *), let e = made[4] { check("the HDR file is brighter than white can be", e.colorSpace.map(CGColorSpaceUsesITUR_2100TF) == true) }
 
+        // a logo, and what happens if it is gone
+        let logo = URL(fileURLWithPath: out + "/logo.png")
+        if let space = CGColorSpace(name: CGColorSpace.sRGB),
+           let context = CGContext(data: nil, width: 200, height: 100, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+            context.setFillColor(Watermark.color(0x00ff00)); context.fill([CGRect(x: 0, y: 0, width: 200, height: 100)])
+            if let image = context.makeImage(), let file = CGImageDestinationCreateWithURL(logo as CFURL, "public.png" as CFString, 1, nil) {
+                CGImageDestinationAddImage(file, image, nil); CGImageDestinationFinalize(file)
+            }
+        }
+        if let kept = queue.keep(logo) {
+            var pictured = plain
+            pictured.watermark = Watermark(name: "Logo", kind: .picture, file: kept, place: 0, size: 10, margin: 5, opacity: 100)
+            queue.add([photo], [pictured]); _ = await finished()
+            let image = picture(at: queue.jobs.last?.files[0].output), short = Double(min(image?.width ?? 0, image?.height ?? 0))
+            let inside = color(image, Int(short * 0.15), Int(short * 0.1)), outside = color(image, Int(short * 0.02), Int(short * 0.02))
+            check("a logo is at the top left: \(inside)", inside.count == 3 && zip(inside, [0, 255, 0]).allSatisfy { abs($0 - $1) <= 3 } && outside == color(c, Int(short * 0.02), Int(short * 0.02)))
+            unlink(queue.watermarkFolder + "/" + kept)
+            queue.add([photo], [pictured]); _ = await finished()
+            check("without its picture the photo fails and says why" + troubles(queue.jobs), queue.jobs.last?.count(.failed) == 1)
+        } else { check("a logo can be kept", false) }
+
         // the tab with everything open
         let usual = queue.recipes.all
         var shown = marked

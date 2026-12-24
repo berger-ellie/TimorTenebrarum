@@ -168,8 +168,8 @@ struct WatermarkRows: EditorRows {
             if let mark = recipe.watermark {
                 let isEditing = queue.edited.isMark
                 HStack(spacing: 8) {
-                    Button(isEditing ? "Done" : "Change it") { queue.edited.isMark.toggle(); isDeleting = false; library.takeKeys() }.buttonStyle(SmallButton())
-                    if isEditing, !isDeleting { Button("Delete…") { isDeleting = true }.buttonStyle(SmallButton()) }
+                    Button(isEditing ? "Done with the watermark" : "Change the watermark") { queue.edited.isMark.toggle(); isDeleting = false; library.takeKeys() }.buttonStyle(SmallButton())
+                    if isEditing, !isDeleting { Button("Delete watermark…") { isDeleting = true }.buttonStyle(SmallButton()) }
                     if isDeleting {
                         Button("Delete “\(mark.name)”") { queue.remove(mark); (queue.edited.isMark, isDeleting) = (false, false); library.takeKeys() }.buttonStyle(SmallButton())
                         Button("Keep") { isDeleting = false }.buttonStyle(SmallButton())

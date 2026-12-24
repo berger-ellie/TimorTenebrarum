@@ -63,6 +63,14 @@ struct ExportView: View {
                 }
                 .padding(16)
             }
+            // stays in sight while the settings scroll
+            if let id = queue.edited.recipe, let recipe = queue.recipes[id], recipe.border != .none || recipe.watermark != nil {
+                Rectangle().fill(Color.border).frame(height: 1)
+                PictureOf(library: library, photo: photos.first) {
+                    RecipePreview(recipe: recipe, picture: $0, side: 230, folder: queue.watermarkFolder)
+                }
+                .padding(12).frame(maxWidth: .infinity).background(Color.window)
+            }
             Rectangle().fill(Color.border).frame(height: 1)
             HStack(spacing: 12) {
                 Text(files == 0 ? (photos.isEmpty ? "There are no photos to export." : "Tick at least one recipe.") : files == 1 ? "1 file" : "\(files.formatted()) files")
@@ -153,6 +161,24 @@ private struct ExportPhoto: View {
 
 // MARK: one recipe
 
+/// Something with a photo's small picture, as soon as there is one.
+private struct PictureOf<Content: View>: View {
+    let library: Library, photo: Photo?
+    @ViewBuilder let content: (CGImage?) -> Content
+    @State private var picture: CGImage?
+
+    var body: some View {
+        content(picture)
+            .onAppear { look() }
+            .onChange(of: photo?.id) { look() }
+            .onReceive(library.shelf.loaded) { if let photo, $0.contains(photo.id) { look() } }
+    }
+
+    private func look() {
+        if let photo, case .image(let image)? = library.thumbnails[photo.id] { picture = image } else { picture = nil }
+    }
+}
+
 private struct RecipeCard: View {
     let library: Library
     @ObservedObject var queue: ExportQueue
@@ -160,14 +186,13 @@ private struct RecipeCard: View {
     /// The first one, for examples.
     let photo: Photo?
     @Binding var isEdited: Bool
-    @State private var picture: CGImage?
 
     var body: some View {
         let canWrite = queue.types.contains(recipe.type)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 Toggle(recipe.name, isOn: $recipe.isOn).labelsHidden().disabled(!canWrite)
-                RecipePreview(recipe: recipe, picture: picture, side: 52, folder: queue.watermarkFolder)
+                PictureOf(library: library, photo: photo) { RecipePreview(recipe: recipe, picture: $0, side: 52, folder: queue.watermarkFolder) }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(recipe.name.isEmpty ? "Recipe without a name" : recipe.name).font(.system(size: 14, weight: .semibold))
                     Text(canWrite ? recipe.summary : "This Mac can’t make \(recipe.type.title) files.").foregroundStyle(Color.secondaryText)
@@ -183,19 +208,11 @@ private struct RecipeCard: View {
             .onTapGesture { if canWrite { recipe.isOn.toggle() } }
             if isEdited {
                 Rectangle().fill(Color.border).frame(height: 1)
-                RecipeEditor(library: library, queue: queue, recipe: $recipe, photo: photo, picture: picture).padding(12)
+                RecipeEditor(library: library, queue: queue, recipe: $recipe, photo: photo).padding(12)
             }
         }
         .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: Look.color(0x303030))))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(recipe.isOn && canWrite ? Color.accent : .clear, lineWidth: 2))
-        .onAppear { look() }
-        .onChange(of: photo?.id) { look() }
-        .onReceive(library.shelf.loaded) { if let photo, $0.contains(photo.id) { look() } }
-    }
-
-    private func look() {
-        guard let photo else { picture = nil; return }
-        if case .image(let image)? = library.thumbnails[photo.id] { picture = image } else { picture = nil }
     }
 
     private var folder: String {
@@ -208,7 +225,7 @@ private struct RecipeEditor: EditorRows {
     let library: Library
     let queue: ExportQueue
     @Binding var recipe: Recipe
-    let photo: Photo?, picture: CGImage?
+    let photo: Photo?
     @State private var isDeleting = false
 
     var body: some View {
@@ -242,9 +259,6 @@ private struct RecipeEditor: EditorRows {
                      : recipe.space == .displayP3 ? "Richer colors, for newer screens." : recipe.space == .adobeRGB ? "Richer greens and blues, for prints." : "All colors there are, for more editing. Best with 16 bits.")
             }
             line
-            if recipe.border != .none || recipe.watermark != nil {
-                RecipePreview(recipe: recipe, picture: picture, side: 230, folder: queue.watermarkFolder).frame(maxWidth: .infinity)
-            }
             BorderRows(library: library, recipe: $recipe)
             WatermarkRows(library: library, queue: queue, recipe: $recipe)
             line
@@ -270,7 +284,7 @@ private struct RecipeEditor: EditorRows {
                     Button("Delete") { queue.setRecipes(queue.recipes.all.filter { $0.id != recipe.id }); library.takeKeys() }.buttonStyle(SmallButton())
                     Button("Keep") { isDeleting = false }.buttonStyle(SmallButton())
                 } else {
-                    Button("Duplicate") {
+                    Button("Duplicate recipe") {
                         var copy = recipe
                         copy.id = UUID()
                         copy.name += " copy"
@@ -280,7 +294,7 @@ private struct RecipeEditor: EditorRows {
                         queue.setRecipes(all)
                     }
                     .buttonStyle(SmallButton())
-                    Button("Delete…") { isDeleting = true }.buttonStyle(SmallButton())
+                    Button("Delete recipe…") { isDeleting = true }.buttonStyle(SmallButton())
                 }
             }
             .focusable(false)
