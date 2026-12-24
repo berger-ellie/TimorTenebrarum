@@ -20,6 +20,7 @@ import QuartzCore
 ///                             [--adjust] [--adjust-speed] [--adjust-looks PHOTOS [--edges X/Y,X/Y]]
 ///                             [--adjust-many N] [--adjusted FILE] [--adjust-files]
 ///                             [--finish] [--finish-speed] [--frame] [--looks] [--looks-many N]
+///                             [--export] [--export-leave N] [--exported N]
 ///
 /// Keys are events that only this app gets, so it needs no permission from
 /// macOS. OUT_DIR gets report.txt, marks.txt with all marks at the end, and
@@ -128,6 +129,8 @@ final class SelfTest: NSObject {
         try? log.write(toFile: out + "/report.txt", atomically: true, encoding: .utf8)
         try? marks().write(toFile: out + "/marks.txt", atomically: true, encoding: .utf8)
         if options["--kill"] != nil { kill(getpid(), SIGKILL) }
+        // a check that gave up can leave a sheet open, and macOS does not quit under one
+        window.attachedSheet?.preventsApplicationTerminationWhenModal = false
         NSApp.terminate(nil)
     }
 
@@ -256,11 +259,15 @@ final class SelfTest: NSObject {
         if let n = options["--looks-many"].flatMap({ Int($0) }) { await pastingToMany(n) }
         if options["--finish-speed"] != nil { await finishSpeed() }
         if options["--adjust-speed"] != nil { await adjustSpeed() }
+        if options["--export"] != nil { await exporting() }
+        if let n = options["--export-leave"].flatMap({ Int($0) }) { await leaveExporting(n) }
+        if let n = options["--exported"].flatMap({ Int($0) }) { await goOnExporting(n) }
         if let names = options["--adjust-looks"] { await looks(names) }
         if let n = options["--adjust-many"].flatMap({ Int($0) }) { await many(n) }
         if options["--speed"] != nil { await speed() }
         if let minutes = options["--cull"].flatMap({ Double($0) }) { await culling(minutes) }
-        if options["--kill"] != nil { await lastChanges() }
+        // the export's own shoot is too small for these
+        if options["--kill"] != nil, options["--export-leave"] == nil { await lastChanges() }
         say("memory at the end: \(memory())")
     }
 

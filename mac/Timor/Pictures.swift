@@ -44,6 +44,8 @@ final class Pictures {
         /// There is nothing in the file to show.
         fileprivate var isEmpty = false
         fileprivate var used = 0
+        /// How large the photo is with its edits, once the engine has made it: it may be cropped.
+        var finished: CGSize?
     }
 
     /// The longer side of the views, in screen pixels.

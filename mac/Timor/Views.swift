@@ -20,7 +20,12 @@ struct AppView: View {
             ZStack { // the grid stays where it was while another tab is open
                 CullingView(library: library, grid: grid).opacity(tab == .culling ? 1 : 0)
                     .allowsHitTesting(tab == .culling).accessibilityHidden(tab != .culling)
-                if tab == .adjust { AdjustView(library: library) } else if tab != .culling { Later(tab: tab) }
+                switch tab {
+                case .culling: EmptyView()
+                case .adjust: AdjustView(library: library)
+                case .edit: Later(tab: tab)
+                case .export: ExportView(library: library)
+                }
             }
             Rectangle().fill(Color.border).frame(height: 1)
             tabs
@@ -36,7 +41,7 @@ struct AppView: View {
         HStack(spacing: 0) {
             ForEach(Library.Tab.allCases, id: \.self) { item in
                 Button { library.tab = item } label: {
-                    Text(item.rawValue)
+                    Group { if item == .export { ExportTitle(queue: library.queue) } else { Text(item.rawValue) } }
                         .fontWeight(tab == item ? .semibold : .regular)
                         .foregroundStyle(tab == item ? Color.primaryText : .secondaryText)
                         .frame(width: 130, height: 42)
@@ -60,7 +65,7 @@ private struct Later: View {
     var body: some View {
         VStack(spacing: 8) {
             Text("\(tab.rawValue) comes later").font(.system(size: 20, weight: .semibold))
-            Text("For now, Culling and Adjust are the parts you can use.").foregroundStyle(Color.secondaryText)
+            Text("For now, Culling, Adjust and Export are the parts you can use.").foregroundStyle(Color.secondaryText)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
