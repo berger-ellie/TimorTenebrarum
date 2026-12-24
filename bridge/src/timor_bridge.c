@@ -10,6 +10,7 @@
 
 #include "timor_bridge.h"
 #include "adjust.h"
+#include "areas.h"
 #include "curves.h"
 #include "film.h"
 #include "live_scopes.h"
@@ -227,6 +228,15 @@ typedef struct _change_t
 /* a small picture of the photo as it is somewhere on its way, 4 floats a pixel */
 typedef struct picture_t { float *pixels; int width, height; } picture_t;
 
+/* what a haze removal goes by, see _find_haze() */
+typedef struct haze_t
+{
+  float whole[4];    // the color of the haze and how far one can see; NAN if not known
+  uint64_t of;       // of the whole photo with these settings, or 0 if it is about right
+  gboolean exact;    // and that at full size
+  float exposure;    // when it was found
+} haze_t;
+
 struct tt_engine
 {
   tt_callbacks callbacks;
@@ -258,6 +268,7 @@ struct tt_engine
   adjust_t *adjust;  // it is as long there as dev
   dt_imgid_t imgid;  // its id
   tt_adjust wanted;  // the user's adjustments
+  areas_list_t *areas; // and those for parts of the photo; never NULL while one is open
   gboolean adjusted; // they changed and are not in dev yet
   gboolean unstored; // they are not in the library yet
   gboolean original; // show the photo without them
@@ -266,6 +277,11 @@ struct tt_engine
   gboolean scopes_due; // they are not from darktable's own picture for them yet
   float white_x, white_y;
   int shown_range; // the point color whose range is shown, or -1
+  int shown_mask;      // the area whose mask is shown, or -1
+  gboolean watch_masks; // the window shows a small picture of every area's
+  gboolean mask_due;    // they have changed since the window heard of them
+  uint32_t masks_due;   // one bit for each area
+  uint32_t moving;      // the areas whose masks are being changed by a drag, too
   uint32_t curves;     // the ones the window shows, one bit each
   uint32_t curves_due; // the window does not know what they are now
   dt_imgid_t curves_of; // the photo it has heard about
@@ -273,6 +289,7 @@ struct tt_engine
   float color_x, color_y;
 
   // only the engine's thread uses the rest
+  tt_places places; // as the window knows them, or without a photo
   dt_develop_t *own_dev; // the one darktable made for itself
   gboolean zoomed; // the picture shown is a part
   gboolean unwritten; // settings from tt_set() are not in the library yet
@@ -284,11 +301,7 @@ struct tt_engine
   tt_frame scopes_about;
   picture_t plain; // the photo before white balance, or nothing
   float plain_dehaze; // how much haze was removed from it
-  // what the haze removal goes by, see below
-  float haze[4];        // the color of the haze and how far one can see; NAN if not known
-  uint64_t haze_of;     // of the whole photo with these settings, or 0 if it is about right
-  gboolean haze_exact;  // and that at full size
-  float haze_exposure;  // when it was found
+  haze_t haze[TT_AREAS + 1]; // of the photo, and by the id of those of the areas
   uint64_t applied;
   float shown_headroom;
   gboolean showing_reduced; // the last picture was a reduced one
@@ -372,8 +385,9 @@ static gboolean _apply(tt_engine *e, const gboolean original)
   g_array_set_size(e->changes, 0);
   // the view's own part first, as what follows is made for it
   const gboolean hdr = e->wanted.values[TT_HDR] != 0.0f && e->headroom > 1.0f;
-  if(adjust_view(e->adjust, hdr, e->shown_range) || e->adjusted || original != e->has_original)
-    any |= adjust_apply(e->adjust, original ? adjust_start(e->adjust) : &e->wanted);
+  const gboolean seen = adjust_view(e->adjust, hdr, e->shown_range), sized = areas_coarse(adjust_areas(e->adjust), e->moving);
+  if(seen || sized || e->adjusted || original != e->has_original)
+    any |= original ? adjust_apply(e->adjust, adjust_start(e->adjust), NULL) : adjust_apply(e->adjust, &e->wanted, e->areas);
   e->has_original = original;
   // seen from the original, they are still to come
   if(!original) e->adjusted = FALSE;
@@ -385,15 +399,18 @@ static gboolean _apply(tt_engine *e, const gboolean original)
 static void _write_history(tt_engine *e)
 {
   pthread_mutex_lock(&e->lock);
+  e->moving = 0;
   if(_apply(e, FALSE)) e->outdated = TRUE; // still to be shown
   const gboolean any = e->unstored || e->unwritten;
   const tt_adjust values = e->wanted;
+  areas_list_t *areas = areas_copy(e->areas->area, e->areas->count);
   e->unstored = FALSE;
   if(any && adjust_refine(e->adjust, TRUE)) memset(e->ready, 0, sizeof(e->ready));
   pthread_mutex_unlock(&e->lock);
-  if(!any) return;
   gboolean edited = FALSE;
-  const char *problem = adjust_store(e->adjust, &values, &edited);
+  const char *problem = any ? adjust_store(e->adjust, &values, areas, &edited) : NULL;
+  areas_free(areas);
+  if(!any) return;
   e->unwritten = problem != NULL;
   dt_mipmap_cache_remove(e->imgid); // thumbnails that show it as it was
   if(e->callbacks.adjusted) e->callbacks.adjusted(e->context, e->imgid, edited, problem);
@@ -419,7 +436,11 @@ static void _close_photo(tt_engine *e)
   e->adjust = NULL;
   e->imgid = NO_IMGID;
   e->adjusted = e->unstored = e->original = e->find_white = e->find_color = e->scopes_due = FALSE;
-  e->shown_range = -1;
+  e->shown_range = e->shown_mask = -1;
+  e->mask_due = FALSE;
+  e->masks_due = e->moving = 0;
+  g_clear_pointer(&e->areas, areas_free);
+  e->places.photo = NO_IMGID;
   e->curves_of = NO_IMGID;
   g_array_set_size(e->changes, 0);
   pthread_mutex_unlock(&e->lock);
@@ -463,12 +484,10 @@ static const char *_load_photo(tt_engine *e, const char *path, dt_imgid_t imgid)
   // loading leaves the modules at their defaults: fill in what darktable chose for
   // the photo, and the user's adjustments
   adjust_t *adjust = adjust_begin(dev);
-  adjust_apply(adjust, adjust_stored(adjust));
+  const areas_list_t *areas = areas_stored(adjust_areas(adjust));
+  adjust_apply(adjust, adjust_stored(adjust), areas);
   dev->full.pipe->cache.mem_fraction = CACHE_SHARE;
-  dt_iop_module_t *haze = bridge_module(dev, "hazeremoval");
-  if(haze) haze->data = e->haze;
-  e->haze[3] = NAN;
-  e->haze_of = 0;
+  for(int k = 0; k <= TT_AREAS; k++) e->haze[k] = (haze_t){ .whole = { 0.0f, 0.0f, 0.0f, NAN } };
   dt_introspection_type_t type;
   const int *output = bridge_parameter(bridge_module(dev, "colorout"), NULL, "type", &type);
   e->output_type = output ? *output : DT_COLORSPACE_SRGB;
@@ -479,6 +498,7 @@ static const char *_load_photo(tt_engine *e, const char *path, dt_imgid_t imgid)
   e->imgid = imgid;
   e->usual_part = 1;
   e->wanted = *adjust_stored(adjust);
+  e->areas = areas_copy(areas->area, areas->count);
   e->outdated = TRUE;
   pthread_mutex_unlock(&e->lock);
   return NULL;
@@ -496,7 +516,8 @@ static void _open(tt_engine *e, const char *path, const dt_imgid_t id)
                         .camera = image->camera_makermodel,
                         .raw = dt_image_is_rawprepare_supported(image),
                         .monochrome = dt_image_is_monochrome(image),
-                        .adjust = *adjust_stored(e->adjust), .start = *adjust_start(e->adjust) };
+                        .adjust = *adjust_stored(e->adjust), .start = *adjust_start(e->adjust),
+                        .areas = e->areas->area, .area_count = e->areas->count };
   }
   if(e->callbacks.opened) e->callbacks.opened(e->context, error ? NULL : &photo, error);
 }
@@ -641,10 +662,26 @@ static tt_frame *_render(tt_engine *e, const tt_view *view, const char *focus,
   return frame;
 }
 
-/* The photo as the module at this place in the order gets it. Exposure and the tone
- * equalizer can be left out. For the haze there is no need to keep the picture. */
-static picture_t _picture_before(tt_engine *e, const int order, const gboolean lights, const int size, const gboolean haze)
+/* a mask that a module of this pipe has found, one float for each pixel */
+static picture_t _mask_in(const dt_dev_pixelpipe_t *pipe, const dt_iop_module_t *m)
 {
+  for(GList *l = pipe->nodes; l; l = g_list_next(l))
+  {
+    const dt_dev_pixelpipe_iop_t *piece = l->data;
+    const float *mask = piece->module == m ? g_hash_table_lookup(piece->raster_masks, GINT_TO_POINTER(BLEND_RASTER_ID)) : NULL;
+    const int width = piece->processed_roi_out.width, height = piece->processed_roi_out.height;
+    if(mask && width > 0 && height > 0) return (picture_t){ bridge_copy(mask, sizeof(float) * width * height), width, height };
+  }
+  return (picture_t){ NULL };
+}
+
+/* The photo as the module at this place in the order gets it, the longer side with this many
+ * pixels. Exposure and the tone equalizer can be left out. With a module, it is only
+ * wanted for that one to run: if it finds an area's mask, this is what is returned, and a
+ * haze removal keeps what it finds for itself. */
+static picture_t _picture_before(tt_engine *e, const int order, const gboolean lights, const int size, const dt_iop_module_t *only)
+{
+  const gboolean mask = only && !dt_iop_module_is(only, "hazeremoval");
   picture_t picture = { NULL };
   // the render that was asked to give up for this one has done so
   pthread_mutex_lock(&e->lock);
@@ -660,22 +697,25 @@ static picture_t _picture_before(tt_engine *e, const int order, const gboolean l
     dt_dev_pixelpipe_set_input(&pipe, e->dev, (float *)raw.buf, raw.width, raw.height, raw.iscale);
     dt_dev_pixelpipe_create_nodes(&pipe, e->dev);
     dt_dev_pixelpipe_synch_all(&pipe, e->dev);
+    pipe.store_all_raster_masks = mask;
     for(GList *l = pipe.nodes; l; l = g_list_next(l))
     {
       dt_dev_pixelpipe_iop_t *piece = l->data;
       if(piece->module->iop_order >= order
          || (!lights && (dt_iop_module_is(piece->module, "exposure") || dt_iop_module_is(piece->module, "toneequal"))))
         piece->enabled = FALSE;
-      else if(haze && dt_iop_module_is(piece->module, "hazeremoval"))
-        piece->enabled = TRUE;
+      if(piece->module != only) continue;
+      piece->enabled = TRUE;
+      if(mask) ((dt_develop_blend_params_t *)piece->blendop_data)->opacity = 100.0f; // what is selected, not how much it counts
     }
     dt_dev_pixelpipe_get_dimensions(&pipe, e->dev, pipe.iwidth, pipe.iheight,
                                     &pipe.processed_width, &pipe.processed_height);
     const float scale = fminf(1.0f, size / (float)MAX(pipe.processed_width, pipe.processed_height));
     const int width = scale * pipe.processed_width, height = scale * pipe.processed_height;
-    if(width > 0 && height > 0
-       && !dt_dev_pixelpipe_process(&pipe, e->dev, 0, 0, width, height, scale, DT_DEVICE_NONE)
-       && pipe.backbuf && !haze)
+    const gboolean done = width > 0 && height > 0
+      && !dt_dev_pixelpipe_process(&pipe, e->dev, 0, 0, width, height, scale, DT_DEVICE_NONE) && pipe.backbuf;
+    if(done && mask) picture = _mask_in(&pipe, only);
+    else if(done && !only)
     {
       picture = (picture_t){ bridge_copy(pipe.backbuf, sizeof(float) * 4 * width * height), width, height };
       // it is as the last module has left it
@@ -705,9 +745,11 @@ static picture_t _picture_before(tt_engine *e, const int order, const gboolean l
  * the view if that has the whole photo, or what it was before the last change. */
 #define HAZE_SIZE 2000
 
-static dt_iop_module_t *_haze_module(const tt_engine *e)
+/* the photo's own haze removal, or that of the area with this id */
+static dt_iop_module_t *_haze_module(const tt_engine *e, const int area)
 {
-  return e->dev ? bridge_module(e->dev, "hazeremoval") : NULL;
+  if(!e->dev) return NULL;
+  return area ? areas_haze_of(adjust_areas(e->adjust), area) : bridge_module(e->dev, "hazeremoval");
 }
 
 static float _exposure(const tt_engine *e)
@@ -728,7 +770,12 @@ static uint64_t _before_haze(const tt_engine *e, const dt_iop_module_t *haze)
     if(!m->enabled || m->iop_order >= haze->iop_order) continue;
     hash = dt_hash(hash, m->op, strlen(m->op));
     hash = dt_hash(hash, m->params, m->params_size);
-    hash = dt_hash(hash, m->blend_params, sizeof(dt_develop_blend_params_t));
+    dt_develop_blend_params_t blend = *m->blend_params;
+    blend.blur_radius = 0.0f; // see adjust_refine()
+    hash = dt_hash(hash, &blend, sizeof(blend));
+    dt_masks_form_t *form = m->blend_params->mask_mode & DEVELOP_MASK_FLEXI
+      ? dt_masks_get_from_id_ext(e->dev->forms, m->blend_params->mask_id) : NULL;
+    if(form) hash = dt_masks_group_hash_ext(hash, form, e->dev->forms);
   }
   return MAX(hash, 1);
 }
@@ -736,68 +783,93 @@ static uint64_t _before_haze(const tt_engine *e, const dt_iop_module_t *haze)
 /* before a picture for the view */
 static void _prepare_haze(tt_engine *e, const tt_view *view)
 {
-  const dt_iop_module_t *m = _haze_module(e);
-  if(!m || !m->enabled || e->haze_of == _before_haze(e, m)) return;
-  const float exposure = _exposure(e);
-  e->haze_of = 0;
-  if(view->zoom <= 0.0f)
-    e->haze[3] = NAN;
-  else if(isnan(e->haze[3]))
-    _picture_before(e, m->iop_order + 1, TRUE, SMALL_SIZE, TRUE);
-  else
-    for(int c = 0; c < 3; c++) e->haze[c] *= exp2f(exposure - e->haze_exposure);
-  e->haze_exposure = exposure;
+  for(int k = 0; k <= TT_AREAS; k++)
+  {
+    haze_t *h = &e->haze[k];
+    dt_iop_module_t *m = _haze_module(e, k);
+    if(!m) continue;
+    m->data = h->whole;
+    if(!m->enabled || h->of == _before_haze(e, m)) continue;
+    const float exposure = _exposure(e);
+    h->of = 0;
+    if(view->zoom <= 0.0f)
+      h->whole[3] = NAN;
+    else if(isnan(h->whole[3]))
+      _picture_before(e, m->iop_order + 1, TRUE, SMALL_SIZE, m);
+    else
+      for(int c = 0; c < 3; c++) h->whole[c] *= exp2f(exposure - h->exposure);
+    h->exposure = exposure;
+  }
 }
 
-/* called with the lock held, as the next one */
-static gboolean _haze_waits(const tt_engine *e)
+/* Whose haze has to be looked for, or -1; called with the lock held, as the next one. */
+static int _haze_waits(const tt_engine *e)
 {
-  const dt_iop_module_t *m = e->dragging ? NULL : _haze_module(e);
-  return m && (m->enabled || !strcmp(e->focus, m->op))
-    // the exact way takes up to a second: not while the mouse is only over the slider
-    && ((e->view.zoom >= 1.0f && !e->haze_exact && m->enabled) || e->haze_of != _before_haze(e, m));
+  for(int k = 0; k <= TT_AREAS && !e->dragging; k++)
+  {
+    const dt_iop_module_t *m = _haze_module(e, k);
+    if(m && (m->enabled || (!k && !strcmp(e->focus, m->op)))
+       // the exact way takes up to a second: not while the mouse is only over the slider
+       && ((e->view.zoom >= 1.0f && !e->haze[k].exact && m->enabled) || e->haze[k].of != _before_haze(e, m))) return k;
+  }
+  return -1;
 }
 
 /* The whole photo at a good size tells it, too, and has just been rendered. */
 static void _keep_haze(tt_engine *e, const tt_frame *frame)
 {
-  const dt_iop_module_t *m = _haze_module(e);
   const dt_image_t *image = &e->dev->image_storage;
-  if(e->haze_of || !m || !m->enabled || isnan(e->haze[3])
-     || MAX(frame->width, frame->height) < MIN(HAZE_SIZE, MAX(image->width, image->height))) return;
-  e->haze_of = _before_haze(e, m);
-  e->haze_exact = FALSE;
+  if(MAX(frame->width, frame->height) < MIN(HAZE_SIZE, MAX(image->width, image->height))) return;
+  for(int k = 0; k <= TT_AREAS; k++)
+  {
+    const dt_iop_module_t *m = _haze_module(e, k);
+    haze_t *h = &e->haze[k];
+    if(h->of || !m || !m->enabled || isnan(h->whole[3])) continue;
+    h->of = _before_haze(e, m);
+    h->exact = FALSE;
+  }
 }
 
-static void _find_haze(tt_engine *e)
+/* returns FALSE if it was interrupted */
+static gboolean _find_one_haze(tt_engine *e, const int area)
 {
-  dt_iop_module_t *m = _haze_module(e);
+  haze_t *h = &e->haze[area];
+  dt_iop_module_t *m = _haze_module(e, area);
   const uint64_t of = _before_haze(e, m);
   const float exposure = _exposure(e);
   const dt_image_t *image = &e->dev->image_storage;
   const gboolean exact = e->view.zoom >= 1.0f && m->enabled;
   const int size = MAX(image->width, image->height);
   float old[4];
-  memcpy(old, e->haze, sizeof(old));
-  e->haze[3] = NAN;
+  memcpy(old, h->whole, sizeof(old));
+  h->whole[3] = NAN;
+  m->data = h->whole;
   e->rendering = e->extra = TRUE;
   pthread_mutex_unlock(&e->lock);
   const double start = _now_ms();
-  _picture_before(e, m->iop_order + 1, TRUE, exact ? size : MIN(size, HAZE_SIZE), TRUE);
+  _picture_before(e, m->iop_order + 1, TRUE, exact ? size : MIN(size, HAZE_SIZE), m);
   if(e->tells_times) fprintf(stderr, "%.0f haze: %.1f ms\n", _now_ms(), _now_ms() - start);
   pthread_mutex_lock(&e->lock);
   e->rendering = e->extra = FALSE;
-  const gboolean found = !isnan(e->haze[3]);
-  if(!found) memcpy(e->haze, old, sizeof(old));
-  if(!found && e->dev->gui_leaving) return; // later
-  e->haze_of = of;
-  e->haze_exact = exact;
-  e->haze_exposure = exposure;
-  if(!m->enabled || !memcmp(old, e->haze, sizeof(old))) return;
+  const gboolean found = !isnan(h->whole[3]);
+  if(!found) memcpy(h->whole, old, sizeof(old));
+  if(!found && e->dev->gui_leaving) return FALSE; // later
+  h->of = of;
+  h->exact = exact;
+  h->exposure = exposure;
+  if(!m->enabled || !memcmp(old, h->whole, sizeof(old))) return TRUE;
   // the pictures in the cache do not know about it
   dt_dev_pixelpipe_cache_invalidate_later(e->dev->full.pipe, m->iop_order, "timor: ");
   dt_dev_pixelpipe_cache_invalidate_later(e->dev->preview_pipe, m->iop_order, "timor: ");
   e->outdated = TRUE;
+  return TRUE;
+}
+
+/* all of them, before the next picture is made */
+static void _find_haze(tt_engine *e)
+{
+  int next = _haze_waits(e);
+  while(next >= 0 && _find_one_haze(e, next)) next = _haze_waits(e);
 }
 
 /* the colors around a place that goes from 0 to 1, added up */
@@ -817,13 +889,13 @@ static void _look(const picture_t *p, const float x, const float y, float sum[3]
 static void _find_white(tt_engine *e, const float at_x, const float at_y)
 {
   float x = 0.0f, y = 0.0f, temperature = 0.0f, tint = 0.0f, sum[3];
-  dt_iop_module_t *haze = _haze_module(e);
+  dt_iop_module_t *haze = _haze_module(e, 0);
   dt_introspection_type_t type;
   const float *strength = haze && haze->enabled ? bridge_parameter(haze, NULL, "strength", &type) : NULL;
   const float dehaze = strength ? *strength : 0.0f;
   if(e->plain.pixels && e->plain_dehaze != dehaze) g_clear_pointer(&e->plain.pixels, g_free);
   e->plain_dehaze = dehaze;
-  if(!e->plain.pixels) e->plain = _picture_before(e, bridge_module(e->dev, "channelmixerrgb")->iop_order, FALSE, SMALL_SIZE, FALSE);
+  if(!e->plain.pixels) e->plain = _picture_before(e, bridge_module(e->dev, "channelmixerrgb")->iop_order, FALSE, SMALL_SIZE, NULL);
   const picture_t *p = &e->plain;
   gboolean found = p->pixels != NULL;
   if(found && at_x < 0.0f)
@@ -839,7 +911,7 @@ static void _find_white(tt_engine *e, const float at_x, const float at_y)
 
 static void _find_color(tt_engine *e, const float x, const float y)
 {
-  picture_t p = _picture_before(e, adjust_order(e->adjust, TT_CURVES), TRUE, SMALL_SIZE, FALSE);
+  picture_t p = _picture_before(e, adjust_order(e->adjust, TT_CURVES), TRUE, SMALL_SIZE, NULL);
   float hue = 0.0f, chroma = 0.0f, lightness = 0.0f, sum[3];
   gboolean found = p.pixels != NULL;
   if(found)
@@ -854,7 +926,7 @@ static void _find_color(tt_engine *e, const float x, const float y)
 
 static void _tell_curve(tt_engine *e, const tt_curve curve, const int preserve)
 {
-  picture_t p = _picture_before(e, adjust_order(e->adjust, curve), TRUE, CURVE_SIZE, FALSE);
+  picture_t p = _picture_before(e, adjust_order(e->adjust, curve), TRUE, CURVE_SIZE, NULL);
   if(!p.pixels) return;
   const float top = curve > TT_CURVE_BLUE ? 1.0f : e->shown_headroom > 1.0f ? TT_CURVE_TOP : 1.0f;
   const float scale = curve <= TT_CURVE_BLUE ? adjust_scale(e->adjust) : 1.0f;
@@ -865,6 +937,113 @@ static void _tell_curve(tt_engine *e, const tt_curve curve, const int preserve)
                                                     .width = p.width, .height = p.height });
   g_free(places);
   g_free(p.pixels);
+}
+
+/* --------------------------------------------------------- masks of areas */
+
+#define MASK_SIZE 1600       // the longer side of the picture for tt_show_mask()
+#define MASK_SIZE_RANGE 1024 // and if darktable has to look at the photo for it
+#define MASK_SIZE_SMALL 160  // for tt_watch_masks()
+
+/* After a picture for the view, whose pipe knows what is where. */
+static void _tell_places(tt_engine *e)
+{
+  dt_dev_pixelpipe_t *pipe = e->dev->full.pipe;
+  const float longest = MAX(pipe->iwidth, pipe->iheight);
+  if(!e->callbacks.places || pipe->processed_width <= 0 || pipe->processed_height <= 0 || longest <= 0.0f) return;
+  tt_places places = { .photo = e->imgid, .width = pipe->iwidth / longest, .height = pipe->iheight / longest };
+  for(int row = 0; row < TT_PLACES; row++)
+    for(int column = 0; column < TT_PLACES; column++)
+    {
+      float *at = places.at[row * TT_PLACES + column];
+      at[0] = pipe->processed_width * column / (TT_PLACES - 1.0f);
+      at[1] = pipe->processed_height * row / (TT_PLACES - 1.0f);
+    }
+  if(!dt_dev_distort_backtransform_plus(e->dev, pipe, 0, DT_DEV_TRANSFORM_DIR_ALL, &places.at[0][0], TT_PLACES * TT_PLACES)) return;
+  for(int k = 0; k < TT_PLACES * TT_PLACES; k++)
+    for(int c = 0; c < 2; c++) places.at[k][c] /= longest;
+  if(!memcmp(&places, &e->places, sizeof(places))) return;
+  e->places = places;
+  e->masks_due = ~0u;
+  e->mask_due = e->shown_mask > 0;
+  e->callbacks.places(e->context, &places);
+}
+
+static const tt_area *_area(const areas_list_t *list, const int id)
+{
+  for(int k = 0; list && k < list->count; k++)
+    if(list->area[k].id == id) return &list->area[k];
+  return NULL;
+}
+
+/* called with the lock held, which it gives up in between */
+static void _tell_mask(tt_engine *e, const int id, const gboolean small)
+{
+  const tt_area *area = _area(e->areas, id);
+  if(!area) return;
+  areas_list_t *copy = areas_copy(area, 1);
+  const uint64_t change = e->change;
+  const gboolean range = areas_has_range(area);
+  dt_iop_module_t *finder = range ? areas_mask_of(adjust_areas(e->adjust), id) : NULL;
+  const int size = small ? MASK_SIZE_SMALL : range ? MASK_SIZE_RANGE : MASK_SIZE;
+  if(range)
+  {
+    e->rendering = TRUE;
+    e->extra = TRUE;
+  }
+  pthread_mutex_unlock(&e->lock);
+
+  const double start = _now_ms();
+  uint8_t *pixels = NULL;
+  int width = 0, height = 0;
+  if(!range)
+  {
+    const dt_dev_pixelpipe_t *pipe = e->dev->full.pipe;
+    const float scale = (float)size / MAX(pipe->processed_width, pipe->processed_height);
+    width = MAX(1, scale * pipe->processed_width);
+    height = MAX(1, scale * pipe->processed_height);
+    pixels = g_malloc((size_t)width * height);
+    areas_picture(adjust_areas(e->adjust), &copy->area[0], &e->places, width, height, pixels);
+  }
+  else if(finder)
+  {
+    picture_t found = _picture_before(e, finder->iop_order + 1, TRUE, size, finder);
+    width = found.width;
+    height = found.height;
+    if(found.pixels) pixels = g_malloc((size_t)width * height);
+    for(size_t k = 0; pixels && k < (size_t)width * height; k++) pixels[k] = CLAMP(found.pixels[k], 0.0f, 1.0f) * 255.0f + 0.5f;
+    g_free(found.pixels);
+  }
+  if(e->tells_times) fprintf(stderr, "%.0f mask: area %d, %d x %d, %.1f ms\n", _now_ms(), id, width, height, _now_ms() - start);
+  if(pixels && e->callbacks.mask)
+    e->callbacks.mask(e->context, &(tt_mask_picture){ .photo = e->imgid, .area = id, .change = change, .small = small,
+                                                      .pixels = pixels, .width = width, .height = height });
+  g_free(pixels);
+  areas_free(copy);
+  pthread_mutex_lock(&e->lock);
+  if(!range) return;
+  e->rendering = e->extra = FALSE;
+  if(!pixels && e->dev->gui_leaving) // it was interrupted
+  {
+    if(small) e->masks_due |= 1u << id; else e->mask_due = TRUE;
+  }
+}
+
+/* whether the window should hear about the mask it shows, and before the photo itself if
+ * that is no work; called with the lock held, as the next one */
+static gboolean _mask_waits(const tt_engine *e, const gboolean first)
+{
+  const tt_area *a = e->mask_due && e->dev && e->places.photo == e->imgid ? _area(e->areas, e->shown_mask) : NULL;
+  return a && a->mask_count && (!first || !areas_has_range(a));
+}
+
+/* the next area whose small picture is out of date, or 0 */
+static int _small_mask_waits(const tt_engine *e)
+{
+  if(!e->watch_masks || e->dragging || !e->dev || e->places.photo != e->imgid) return 0;
+  for(int k = 0; k < e->areas->count; k++)
+    if(e->areas->area[k].mask_count && e->masks_due & (1u << e->areas->area[k].id)) return e->areas->area[k].id;
+  return 0;
 }
 
 /* The engine uses its free time for the next drag. A step is fast if the input
@@ -979,7 +1158,8 @@ static _reason_t _next_render(const tt_engine *e, int *part)
 {
   *part = 1;
   if(!e->dev || e->view.width <= 0 || e->view.height <= 0) return _NOTHING;
-  if(e->changes->len || e->outdated || (e->adjusted && !e->original) || e->original != e->has_original)
+  if(e->changes->len || e->outdated || (e->adjusted && !e->original) || e->original != e->has_original
+     || (!e->original && areas_is_coarse(adjust_areas(e->adjust)) && !e->moving))
   {
     if(e->dragged) *part = _drag_part(e);
     return _NEWS;
@@ -1010,6 +1190,14 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
   char focus[64];
   const gboolean changed = _apply(e, e->original);
   const uint64_t change = e->applied;
+  for(int k = 0; changed && k < e->areas->count; k++)
+  {
+    // a range is found in the photo as it is now
+    const tt_area *a = &e->areas->area[k];
+    if(!areas_has_range(a)) continue;
+    e->masks_due |= 1u << a->id;
+    e->mask_due |= a->id == e->shown_mask;
+  }
   if(changed || e->curves_of != e->imgid) e->curves_due = e->curves;
   e->curves_of = e->imgid;
   const float headroom = e->wanted.values[TT_HDR] != 0.0f ? e->headroom : 1.0f;
@@ -1102,6 +1290,7 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
     if(e->step_ms[part] == 0.0) e->step_ms[part] = 1.0;
     g_strlcpy(e->kept, focus, sizeof(e->kept));
   }
+  if(frame && !prepare) _tell_places(e);
   // at once from this picture if it is the whole photo, exactly a little later
   // while a range is shown, the colors are not the photo's
   const gboolean scopes_due = frame && !prepare && e->scopes && e->shown_range < 0;
@@ -1190,6 +1379,7 @@ static const char *_start_darktable(tt_engine *e)
     darktable.lib->proxy.histogram.process = _scopes_picture;
   }
   film_begin();
+  areas_begin_masks();
   return library_begin(e->library);
 }
 
@@ -1246,6 +1436,11 @@ static void *_run(void *data)
     // zoomed in they cost a render of their own: a few times a second in a drag
     else if(_scopes_wait(e) && _scopes_are_fast(e) && _now_ms() - e->scopes_at > MAX(SCOPES_MS, 2.0 * e->scopes_ms))
       _render_scopes(e);
+    else if(_mask_waits(e, TRUE) || (reason != _NEWS && _mask_waits(e, FALSE)))
+    {
+      e->mask_due = FALSE;
+      _tell_mask(e, e->shown_mask, FALSE);
+    }
     else if(reason == _NEWS)
       _render_next(e, reason, part);
     else if(e->unstored && !e->dragging)
@@ -1275,7 +1470,13 @@ static void *_run(void *data)
     // the sharp picture after a drag and what the next drag needs come first
     else if(reason == _SETTLE || (reason == _KEEP && strcmp(e->kept, e->focus)))
       _render_next(e, reason, part);
-    else if(_haze_waits(e))
+    else if(_small_mask_waits(e))
+    {
+      const int area = _small_mask_waits(e);
+      e->masks_due &= ~(1u << area);
+      _tell_mask(e, area, TRUE);
+    }
+    else if(_haze_waits(e) >= 0)
       _find_haze(e);
     else if(_curve_waits(e))
     {
@@ -1356,7 +1557,7 @@ tt_engine *tt_start(const tt_config *config, const tt_callbacks *callbacks, void
   e->change = 1; // 0 says that a change was refused
   e->budget_ms = config->drag_budget_ms > 0.0 ? config->drag_budget_ms : DEFAULT_BUDGET_MS;
   e->headroom = 1.0f;
-  e->shown_range = -1;
+  e->shown_range = e->shown_mask = -1;
   e->imgid = NO_IMGID;
   e->pool = _pool_new();
   e->overviews = _pool_new();
@@ -1493,25 +1694,6 @@ void tt_set_headroom(tt_engine *e, const float headroom)
   pthread_mutex_unlock(&e->lock);
 }
 
-/* whether a part is the same in both */
-static gboolean _same(const tt_adjust *a, const tt_adjust *b, const int part)
-{
-  if(part < TT_CONTROLS) return a->values[part] == b->values[part];
-  if(part == TT_PART_LUT) return !strcmp(a->lut, b->lut);
-  if(part == TT_PART_FILM) return !strcmp(a->film, b->film);
-  if(part == TT_PART_PAPER) return !strcmp(a->paper, b->paper);
-  if(part >= TT_PART_RANGE(0)) return a->points[part - TT_PART_RANGE(0)].range == b->points[part - TT_PART_RANGE(0)].range;
-  if(part >= TT_PART_POINT(0))
-  {
-    tt_point p = a->points[part - TT_PART_POINT(0)], q = b->points[part - TT_PART_POINT(0)];
-    p.range = q.range = 0.0f;
-    return !memcmp(&p, &q, sizeof(p));
-  }
-  const tt_shape *s = &a->curves[part - TT_CONTROLS], *t = &b->curves[part - TT_CONTROLS];
-  const int count = CLAMP(s->count, 0, TT_CURVE_POINTS);
-  return s->count == t->count && !memcmp(s->x, t->x, count * sizeof(float)) && !memcmp(s->y, t->y, count * sizeof(float));
-}
-
 const char *tt_add_lut(tt_engine *e, const char *path, char name[TT_NAME])
 {
   return lut_add(e->luts, path, name);
@@ -1546,10 +1728,9 @@ uint64_t tt_set_adjust(tt_engine *e, const int32_t photo, const tt_adjust *value
   pthread_mutex_lock(&e->lock);
   if(e->dev && e->imgid == photo && !_leaving(e))
   {
-    int c = 0;
-    while(c < TT_PARTS && _same(adjust, &e->wanted, c)) c++;
+    const int c = adjust_first_difference(adjust, &e->wanted);
     number = e->change;
-    if(c < TT_PARTS)
+    if(c >= 0)
     {
       if(adjust->values[TT_HDR] != e->wanted.values[TT_HDR]) e->outdated = TRUE;
       e->wanted = *adjust;
@@ -1575,6 +1756,79 @@ void tt_focus_control(tt_engine *e, const int32_t part)
     library_rest(e->library); // a drag may come
     pthread_cond_signal(&e->wake);
   }
+  pthread_mutex_unlock(&e->lock);
+}
+
+uint64_t tt_set_areas(tt_engine *e, const int32_t photo, const tt_area *areas, const int32_t count)
+{
+  uint64_t number = 0;
+  areas_list_t *list = areas_copy(areas, count);
+  pthread_mutex_lock(&e->lock);
+  if(e->dev && e->imgid == photo && !_leaving(e))
+  {
+    number = e->change;
+    if(!areas_same(list, e->areas))
+    {
+      // the next change will probably be to the same thing as this one
+      const areas_t *s = adjust_areas(e->adjust);
+      for(int k = 0; k < list->count; k++)
+      {
+        const tt_area *new = &list->area[k], *old = _area(e->areas, new->id);
+        const int part = old ? adjust_first_difference(&new->adjust, &old->adjust) : -1;
+        if(old && part < 0 && areas_same_area(new, old)) continue;
+        areas_module(s, new, part, e->focus);
+        if(!old || !areas_same_masks(new, old))
+        {
+          e->masks_due |= 1u << new->id;
+          if(e->dragging) e->moving |= 1u << new->id;
+          e->mask_due |= new->id == e->shown_mask;
+        }
+      }
+      areas_list_t *before = e->areas;
+      e->areas = list;
+      list = before;
+      e->adjusted = e->unstored = TRUE;
+      number = ++e->change;
+      e->dragged |= e->dragging;
+      library_rest(e->library);
+      if(e->extra) _interrupt(e);
+      pthread_cond_signal(&e->wake);
+    }
+  }
+  pthread_mutex_unlock(&e->lock);
+  areas_free(list);
+  return number;
+}
+
+void tt_focus_area(tt_engine *e, const int32_t area, const int32_t part)
+{
+  pthread_mutex_lock(&e->lock);
+  const tt_area *a = e->adjust && part < TT_PARTS ? _area(e->areas, area) : NULL;
+  if(a)
+  {
+    areas_module(adjust_areas(e->adjust), a, part, e->focus);
+    library_rest(e->library);
+    pthread_cond_signal(&e->wake);
+  }
+  pthread_mutex_unlock(&e->lock);
+}
+
+void tt_show_mask(tt_engine *e, const int32_t area)
+{
+  pthread_mutex_lock(&e->lock);
+  e->shown_mask = area;
+  e->mask_due = area > 0;
+  if(e->extra) _interrupt(e);
+  pthread_cond_signal(&e->wake);
+  pthread_mutex_unlock(&e->lock);
+}
+
+void tt_watch_masks(tt_engine *e, const bool watch)
+{
+  pthread_mutex_lock(&e->lock);
+  if(watch && !e->watch_masks) e->masks_due = ~0u;
+  e->watch_masks = watch;
+  pthread_cond_signal(&e->wake);
   pthread_mutex_unlock(&e->lock);
 }
 
@@ -1719,6 +1973,7 @@ static void _set_dragging(tt_engine *e, const gboolean dragging)
 {
   pthread_mutex_lock(&e->lock);
   e->dragging = dragging;
+  if(!dragging) e->moving = 0;
   pthread_cond_signal(&e->wake);
   pthread_mutex_unlock(&e->lock);
 }
@@ -1757,7 +2012,7 @@ void tt_wait(tt_engine *e)
   pthread_mutex_lock(&e->lock);
   while(!e->over && (e->busy || _leaving(e) || !g_queue_is_empty(e->files)
                      || (e->unstored && !e->dragging) || (e->find_white && e->dev)
-                     || (e->find_color && e->dev) || _curve_waits(e)
+                     || (e->find_color && e->dev) || _curve_waits(e) || _mask_waits(e, FALSE) || _small_mask_waits(e)
                      || (e->scopes_due && e->scopes_kinds && !e->dragging)
                      || _next_render(e, &(int){ 0 }) != _NOTHING))
     pthread_cond_wait(&e->idle, &e->lock);

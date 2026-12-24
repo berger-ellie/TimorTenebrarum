@@ -1,0 +1,1035 @@
+/*
+    Tests of areas and their masks through the Timor bridge.
+    Copyright (C) 2026 the Timor Tenebrarum contributors.
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version. See the LICENSE file.
+*/
+
+/*
+ * usage: areas_test ENGINE_DIR WORK_DIR OUT_DIR SUITE...
+ *
+ *   masks      every kind of mask on an even gray, and how they are combined
+ *   ranges     color and brightness ranges on patches of color
+ *   same PHOTO     an area over all of the photo does what the photo's own controls do, and
+ *                  nothing outside of it
+ *   stored SEED PHOTO   areas are the same when the photo is opened again, in the export
+ *                  and in thumbnails
+ *   places PHOTO   a mask lands where places() says
+ *   speed PHOTO    how long steps take, of sliders and of masks
+ *   -v         also print what is right
+ */
+
+#include "helpers.h"
+
+/* --------------------------------------------------------- what comes back */
+
+static tt_places places;
+static int places_came;
+static struct { int came, area, width, height; bool small; uint8_t *pixels; } mask_now;
+static int small_came[TT_AREAS + 1];
+static tt_area areas_then[TT_AREAS]; // of the photo as it was opened
+static int areas_count;
+
+static void on_places(void *c, const tt_places *p)
+{
+  places = *p;
+  places_came++;
+}
+
+static void on_mask(void *c, const tt_mask_picture *m)
+{
+  if(m->small) { small_came[m->area]++; return; }
+  const size_t size = (size_t)m->width * m->height;
+  mask_now.came++;
+  mask_now.area = m->area;
+  mask_now.width = m->width;
+  mask_now.height = m->height;
+  mask_now.pixels = realloc(mask_now.pixels, size);
+  memcpy(mask_now.pixels, m->pixels, size);
+}
+
+static float *copy_numbers(const float *numbers, const int count)
+{
+  return count ? memcpy(malloc(sizeof(float) * count), numbers, sizeof(float) * count) : NULL;
+}
+
+static void on_opened_areas(void *c, const tt_photo *p, const char *error)
+{
+  on_opened(c, p, error);
+  for(int k = 0; k < areas_count; k++)
+    for(int m = 0; m < areas_then[k].mask_count; m++) free((void *)areas_then[k].masks[m].numbers);
+  areas_count = p ? p->area_count : 0;
+  for(int k = 0; k < areas_count; k++)
+  {
+    areas_then[k] = p->areas[k];
+    for(int m = 0; m < areas_then[k].mask_count; m++)
+    {
+      tt_mask *mask = &areas_then[k].masks[m];
+      mask->numbers = copy_numbers(mask->numbers, mask->count);
+    }
+  }
+}
+
+static void set_areas(const tt_area *areas, const int count)
+{
+  if(!tt_set_areas(e, photo.id, areas, count)) { failures++; printf("  WRONG  the photo is not open\n"); }
+  tt_wait(e);
+}
+
+/* ----------------------------------------------------------- one gray, areas */
+
+#define WIDE 1200
+#define HIGH 800
+#define GRAY 0.1845f
+#define TALL ((float)HIGH / WIDE) // the picture's height, where its width is 1
+
+static void gray_color(const int x, const int y, float rgb[3])
+{
+  rgb[0] = rgb[1] = rgb[2] = GRAY;
+}
+
+static void open_picture(const char *name, void (*color)(int x, int y, float rgb[3]))
+{
+  char path[1100];
+  snprintf(path, sizeof(path), "%s/%s.pfm", work, name);
+  write_pfm(path, WIDE, HIGH, color);
+  if(!open_photo(path)) { printf("%s cannot be opened\n", path); exit(2); }
+  tt_adjust a = photo.start;
+  a.values[TT_HDR] = 1;
+  set(&a);
+}
+
+static tt_area area(const int id)
+{
+  tt_area a = { .id = id, .on = true, .opacity = 100, .adjust = photo.start };
+  snprintf(a.name, sizeof(a.name), "Area %d", id);
+  return a;
+}
+
+static tt_mask linear(const float x0, const float y0, const float x1, const float y1)
+{
+  return (tt_mask){ .kind = TT_LINEAR, .values = { x0, y0, x1, y1 } };
+}
+
+static tt_mask radial(const float x, const float y, const float a, const float b, const float turned)
+{
+  return (tt_mask){ .kind = TT_RADIAL, .values = { x, y, a, b, turned } };
+}
+
+static tt_mask shape(const float *numbers, const int count)
+{
+  return (tt_mask){ .kind = TT_SHAPE, .numbers = numbers, .count = count };
+}
+
+static tt_mask brush(const float *numbers, const int count)
+{
+  return (tt_mask){ .kind = TT_BRUSH, .numbers = numbers, .count = count };
+}
+
+#define COLUMNS 48
+#define ROWS 32
+typedef double grid[ROWS][COLUMNS];
+
+static void look_all(double all[ROWS][COLUMNS][3])
+{
+  for(int j = 0; j < ROWS; j++)
+    for(int i = 0; i < COLUMNS; i++)
+    {
+      float rgb[3];
+      look((i + 0.5) / COLUMNS, (j + 0.5) / ROWS, rgb);
+      for(int c = 0; c < 3; c++) all[j][i][c] = rgb[c];
+    }
+}
+
+static double before[ROWS][COLUMNS][3];
+
+/* How much an area selects everywhere: one stop more light there doubles it. */
+static void measure(tt_area a, grid mask)
+{
+  double after[ROWS][COLUMNS][3];
+  a.adjust = photo.start;
+  a.adjust.values[TT_EXPOSURE] = 1;
+  set_areas(&a, 1);
+  look_all(after);
+  for(int j = 0; j < ROWS; j++)
+    for(int i = 0; i < COLUMNS; i++)
+    {
+      double sum = 0, was = 0;
+      for(int c = 0; c < 3; c++) { sum += after[j][i][c]; was += before[j][i][c]; }
+      mask[j][i] = sum / was - 1;
+    }
+}
+
+/* x from 0 to 1, y from 0 to 1: the nearest of them */
+static double at(grid m, const double x, const double y)
+{
+  return m[(int)(y * ROWS)][(int)(x * COLUMNS)];
+}
+
+#define NEAR(m, x, y, value, tolerance, what) \
+  CHECK(fabs(at(m, x, y) - (value)) <= (tolerance), "%s: %.3f at %.2f, %.2f, not %.3f", what, at(m, x, y), (double)(x), (double)(y), (double)(value))
+
+static void every_kind(void)
+{
+  grid m, n;
+  printf("every kind of mask\n");
+  tt_area a = area(1);
+  a.mask_count = 1;
+
+  a.masks[0] = linear(0.2, 0.3, 0.6, 0.3);
+  measure(a, m);
+  NEAR(m, 0.05, 0.5, 1, 0.01, "linear, before it begins");
+  NEAR(m, 0.4, 0.2, 0.48, 0.02, "linear, in the middle");
+  NEAR(m, 0.4, 0.9, 0.48, 0.02, "linear, in the middle and further down");
+  NEAR(m, 0.7, 0.5, 0, 0.01, "linear, after its end");
+  bool falls = true;
+  for(int i = 1; i < COLUMNS; i++) falls &= m[5][i] <= m[5][i - 1] + 0.002;
+  CHECK(falls, "linear: it only falls");
+
+  a.masks[0] = radial(0.5, 0.5 * TALL, 0.3, 0.1, 0);
+  a.feather = 0;
+  measure(a, m);
+  NEAR(m, 0.5, 0.5, 1, 0.01, "radial, in the middle");
+  NEAR(m, 0.74, 0.5, 1, 0.01, "radial, inside on the right");
+  NEAR(m, 0.85, 0.5, 0, 0.01, "radial, outside on the right");
+  NEAR(m, 0.5, 0.75, 0, 0.01, "radial, outside below");
+  a.masks[0].values[4] = 90;
+  measure(a, n);
+  NEAR(n, 0.74, 0.5, 0, 0.01, "radial, turned, on the right");
+  NEAR(n, 0.5, 0.86, 1, 0.01, "radial, turned, below");
+  a.masks[0].values[4] = 30; // to the right: from the middle to the right and down
+  measure(a, n);
+  NEAR(n, 0.7, 0.5 + 0.115 / TALL, 1, 0.01, "radial, turned a little, to the right and down");
+  NEAR(n, 0.7, 0.5 - 0.115 / TALL, 0, 0.01, "radial, turned a little, to the right and up");
+  a.masks[0].values[4] = 0;
+  a.feather = 100;
+  measure(a, n);
+  CHECK(at(n, 0.5, 0.5) > 0.96 && at(n, 0.65, 0.5) > 0.4 && at(n, 0.65, 0.5) < 0.6 && at(n, 0.77, 0.5) < 0.1,
+        "radial, very soft: %.2f, %.2f, %.2f", at(n, 0.5, 0.5), at(n, 0.65, 0.5), at(n, 0.77, 0.5));
+
+  const float triangle[] = { 0.2, 0.1, 0.8, 0.1, 0.5, 0.6 };
+  a.masks[0] = shape(triangle, 6);
+  a.feather = 0;
+  measure(a, m);
+  NEAR(m, 0.5, 0.4, 1, 0.01, "shape, inside");
+  NEAR(m, 0.3, 0.2, 1, 0.01, "shape, inside on the left");
+  NEAR(m, 0.2, 0.6, 0, 0.01, "shape, outside on the left");
+  NEAR(m, 0.5, 0.05, 0, 0.01, "shape, above");
+  a.feather = 60;
+  measure(a, n);
+  CHECK(at(n, 0.5, 0.4) > 0.95 && at(n, 0.5, 0.15) > 0.2 && at(n, 0.5, 0.15) < 0.5 && at(n, 0.05, 0.9) < 0.01,
+        "shape, soft: %.2f, just outside %.2f, %.2f", at(n, 0.5, 0.4), at(n, 0.5, 0.15), at(n, 0.05, 0.9));
+
+  float strokes[] = { 0, 0.06, 0, 1, 3, 0.1, 0.2, 0.5, 0.2, 0.9, 0.2,
+                      1, 0.05, 0, 1, 2, 0.5, 0.1, 0.5, 0.3,
+                      0, 0.05, 0, 0.5, 2, 0.1, 0.5, 0.9, 0.5,
+                      0, 0.1, 1, 1, 1, 0.5, 0.4 };
+  a.masks[0] = brush(strokes, 20);
+  a.feather = 0;
+  measure(a, m);
+  NEAR(m, 0.2, 0.3, 1, 0.01, "brush, on the stroke");
+  NEAR(m, 0.8, 0.3, 1, 0.01, "brush, on its other half");
+  NEAR(m, 0.5, 0.3, 0, 0.01, "brush, where it was taken away again");
+  NEAR(m, 0.2, 0.5, 0, 0.01, "brush, beside it");
+  NEAR(m, 0.97, 0.3, 0, 0.01, "brush, after its end");
+  a.masks[0].count = 29;
+  measure(a, n);
+  NEAR(n, 0.2, 0.75, 0.5, 0.01, "brush, a stroke of half the strength");
+  NEAR(n, 0.2, 0.3, 1, 0.01, "brush, the first stroke is still there");
+  a.masks[0].count = 36;
+  measure(a, n);
+  NEAR(n, 0.5, 0.6, 0.97, 0.03, "brush, one soft dot");
+  CHECK(at(n, 0.55, 0.6) > 0.3 && at(n, 0.55, 0.6) < 0.8, "brush, the dot is soft: %.2f", at(n, 0.55, 0.6));
+
+  a.mask_count = 1;
+  a.masks[0] = linear(0.2, 0.3, 0.6, 0.3);
+  measure(a, m);
+  a.masks[0].inverted = true;
+  measure(a, n);
+  NEAR(n, 0.3, 0.5, 1 - at(m, 0.3, 0.5), 0.01, "an inverted mask");
+  a.inverted = true;
+  measure(a, n);
+  NEAR(n, 0.3, 0.5, at(m, 0.3, 0.5), 0.01, "an inverted mask in an inverted area");
+  a.opacity = 50;
+  measure(a, n);
+  NEAR(n, 0.3, 0.5, at(m, 0.3, 0.5) / 2, 0.01, "half the opacity");
+  NEAR(n, 0.05, 0.5, 0.5, 0.01, "half the opacity");
+  a.masks[0].inverted = false;
+  measure(a, n);
+  NEAR(n, 0.05, 0.5, 0, 0.01, "half the opacity in an inverted area");
+  NEAR(n, 0.95, 0.5, 0.5, 0.01, "half the opacity in an inverted area");
+  a.on = false;
+  measure(a, n);
+  NEAR(n, 0.95, 0.5, 0, 0, "an area that is off");
+  a.on = true;
+  a.mask_count = 0;
+  measure(a, n);
+  NEAR(n, 0.95, 0.5, 0, 0, "an inverted area without any mask");
+}
+
+/* -------------------------------------------------------- several together */
+
+static float chance(void)
+{
+  return random() / (float)RAND_MAX;
+}
+
+static tt_mask random_mask(const bool ranges)
+{
+  tt_mask m = { 0 };
+  const int kind = random() % (ranges ? 6 : 4);
+  float *n = NULL;
+  if(kind == 0) m = linear(chance(), TALL * chance(), chance(), TALL * chance());
+  if(kind == 1) m = radial(chance(), TALL * chance(), 0.1f + 0.4f * chance(), 0.1f + 0.4f * chance(), 180 * chance());
+  if(kind == 2)
+  {
+    m = shape(NULL, 8);
+    m.numbers = n = malloc(sizeof(float) * 8);
+    for(int k = 0; k < 4; k++) { n[2 * k] = chance(); n[2 * k + 1] = TALL * chance(); }
+  }
+  if(kind == 3)
+  {
+    m = brush(NULL, 2 * (TT_STROKE + 6));
+    m.numbers = n = malloc(sizeof(float) * m.count);
+    for(int k = 0; k < m.count; k++) n[k] = chance() * (k % 2 ? 1 : TALL);
+    n[0] = 0; n[1] = 0.05f + 0.1f * n[1]; n[4] = 3;
+    n[11] = random() % 2; n[12] = 0.05f + 0.1f * n[12]; n[15] = 3;
+  }
+  if(kind == 4) m = (tt_mask){ .kind = TT_COLOR_RANGE, .values = { 360 * chance(), 30 + 60 * chance(), 60, 30 + 70 * chance() } };
+  if(kind == 5) m = (tt_mask){ .kind = TT_BRIGHTNESS_RANGE, .values = { 0.4f * chance(), 0.5f + 0.4f * chance() } };
+  m.inverted = random() % 3 == 0;
+  return m;
+}
+
+static void free_masks(tt_area *a)
+{
+  for(int k = 0; k < a->mask_count; k++) free((void *)a->masks[k].numbers);
+  a->mask_count = 0;
+}
+
+/* each mask alone, and then what the words add, subtract and intersect mean */
+static void together(const int tries, const bool ranges, const double tolerance)
+{
+  static const char *USES[] = { "add", "subtract", "intersect" };
+  printf("masks together%s\n", ranges ? ", with ranges" : "");
+  for(int t = 0; t < tries; t++)
+  {
+    grid all, one, expected;
+    tt_area a = area(1 + t % TT_AREAS);
+    a.mask_count = 2 + t % 4;
+    a.feather = t % 3 * 20;
+    char words[200] = "";
+    for(int k = 0; k < a.mask_count; k++)
+    {
+      a.masks[k] = random_mask(ranges);
+      a.masks[k].use = random() % 3;
+      snprintf(words + strlen(words), sizeof(words) - strlen(words), " %s %d%s", USES[k ? a.masks[k].use : 0], a.masks[k].kind,
+               a.masks[k].inverted ? "i" : "");
+    }
+    for(int k = 0; k < a.mask_count; k++)
+    {
+      tt_area alone = area(a.id);
+      alone.feather = a.feather;
+      alone.mask_count = 1;
+      alone.masks[0] = a.masks[k];
+      measure(alone, one);
+      for(int j = 0; j < ROWS; j++)
+        for(int i = 0; i < COLUMNS; i++)
+        {
+          const double was = expected[j][i], m = one[j][i];
+          expected[j][i] = !k ? m : a.masks[k].use == TT_ADD ? was + m - was * m : a.masks[k].use == TT_SUBTRACT ? was * (1 - m) : was * m;
+        }
+    }
+    measure(a, all);
+    double most = 0, mean = 0;
+    for(int j = 0; j < ROWS; j++)
+      for(int i = 0; i < COLUMNS; i++)
+      {
+        const double d = fabs(all[j][i] - expected[j][i]);
+        most = fmax(most, d);
+        mean += d / (ROWS * COLUMNS);
+      }
+    CHECK(most < tolerance && mean < 0.005, "together as each alone:%s, feather %.0f: at most %.4f, mean %.4f", words, a.feather, most, mean);
+
+    // the same as the window hears
+    mask_now.came = 0;
+    tt_show_mask(e, a.id);
+    tt_wait(e);
+    CHECK(mask_now.came > 0 && mask_now.area == a.id, "the window hears of the mask");
+    most = mean = 0;
+    for(int j = 0; j < ROWS && mask_now.came; j++)
+      for(int i = 0; i < COLUMNS; i++)
+      {
+        const int x = (i + 0.5) / COLUMNS * mask_now.width, y = (j + 0.5) / ROWS * mask_now.height;
+        const double d = fabs(all[j][i] - mask_now.pixels[(size_t)y * mask_now.width + x] / 255.0);
+        most = fmax(most, d);
+        mean += d / (ROWS * COLUMNS);
+      }
+    CHECK(mean < 0.01, "the mask that the window shows, %d x %d: at most %.4f, mean %.4f", mask_now.width, mask_now.height, most, mean);
+    tt_show_mask(e, -1);
+    free_masks(&a);
+  }
+}
+
+static void masks(void)
+{
+  open_picture("gray", gray_color);
+  CHECK(places_came && places.photo == photo.id && places.width == 1 && fabs(places.height - TALL) < 1e-4
+        && fabs(places.at[0][0]) < 1e-3 && fabs(places.at[TT_PLACES * TT_PLACES - 1][0] - 1) < 1e-3
+        && fabs(places.at[TT_PLACES * TT_PLACES - 1][1] - TALL) < 1e-3, "places of a picture that is not cropped: %.4f, %.4f to %.4f, %.4f",
+        places.at[0][0], places.at[0][1], places.at[TT_PLACES * TT_PLACES - 1][0], places.at[TT_PLACES * TT_PLACES - 1][1]);
+  set_areas(NULL, 0);
+  look_all(before);
+  every_kind();
+  srandom(7);
+  together(16, false, 0.03);
+}
+
+/* ----------------------------------------------------------------- ranges */
+
+/* patches of color above, a gray scale below */
+#define PATCHES 8
+static const float COLORS[PATCHES][3] = { { 0.6f, 0.05f, 0.05f }, { 0.05f, 0.5f, 0.05f }, { 0.05f, 0.05f, 0.6f }, { 0.5f, 0.5f, 0.05f },
+                                          { 0.05f, 0.5f, 0.5f }, { 0.5f, 0.05f, 0.5f }, { 0.4f, 0.25f, 0.18f }, { 0.2f, 0.2f, 0.2f } };
+
+static void patch_color(const int x, const int y, float rgb[3])
+{
+  const int column = x * PATCHES / WIDE;
+  if(y < HIGH / 2)
+    for(int c = 0; c < 3; c++) rgb[c] = COLORS[column][c];
+  else
+    rgb[0] = rgb[1] = rgb[2] = GRAY * exp2f(column - 5);
+}
+
+static struct { bool found; float hue, chroma, lightness; } color;
+
+static void on_color(void *c, int32_t id, bool found, float hue, float chroma, float lightness)
+{
+  color.found = found;
+  color.hue = hue;
+  color.chroma = chroma;
+  color.lightness = lightness;
+}
+
+static void ranges(void)
+{
+  grid m;
+  printf("ranges\n");
+  open_picture("patches", patch_color);
+  set_areas(NULL, 0);
+  look_all(before);
+  tt_area a = area(3);
+  a.mask_count = 1;
+  a.feather = 50;
+  for(int p = 0; p < 7; p++)
+  {
+    color.found = false;
+    tt_find_color(e, (p + 0.5f) / PATCHES, 0.25f);
+    tt_wait(e);
+    CHECK(color.found, "patch %d has a color", p);
+    a.masks[0] = (tt_mask){ .kind = TT_COLOR_RANGE, .values = { color.hue, color.chroma, color.lightness, 50 } };
+    measure(a, m);
+    double others = 0;
+    for(int q = 0; q < 6; q++)
+      if(q != p) others = fmax(others, at(m, (q + 0.5) / PATCHES, 0.25));
+    CHECK(at(m, (p + 0.5) / PATCHES, 0.25) > 0.98 && others < (p == 6 ? 0.5 : 0.15) && at(m, 0.7, 0.75) < 0.02,
+          "color %d: itself %.3f, the others up to %.3f, gray %.3f", p, at(m, (p + 0.5) / PATCHES, 0.25), others, at(m, 0.7, 0.75));
+  }
+  // middle gray is the sixth of the scale and about 0.46 as it looks
+  static const float from_to[][2] = { { 0, 0.3 }, { 0.4, 0.55 }, { 0.62, 1 }, { 0, 1 } };
+  for(int k = 0; k < 4; k++)
+  {
+    a.masks[0] = (tt_mask){ .kind = TT_BRIGHTNESS_RANGE, .values = { from_to[k][0], from_to[k][1] } };
+    a.feather = 20;
+    measure(a, m);
+    double steps[PATCHES];
+    for(int p = 0; p < PATCHES; p++) steps[p] = at(m, (p + 0.5) / PATCHES, 0.75);
+    if(verbose)
+    {
+      printf("  brightness %.2f to %.2f:", from_to[k][0], from_to[k][1]);
+      for(int p = 0; p < PATCHES; p++) printf(" %.2f", steps[p]);
+      printf("\n");
+    }
+    const bool dark = steps[1] > 0.98, middle = steps[5] > 0.98, bright = steps[7] > 0.98;
+    const bool no_dark = steps[1] < 0.02, no_middle = steps[5] < 0.02, no_bright = steps[7] < 0.02;
+    CHECK(k == 0 ? dark && no_middle && no_bright : k == 1 ? no_dark && middle && no_bright : k == 2 ? no_dark && no_middle && bright
+                                                                                                    : dark && middle && bright,
+          "brightness %.2f to %.2f: dark %.3f, middle gray %.3f, bright %.3f", from_to[k][0], from_to[k][1], steps[1], steps[5], steps[7]);
+  }
+  // two areas: the second looks for the photo's own colors, not for what the first has made of them
+  tt_area two[2] = { area(1), area(2) };
+  for(int k = 0; k < 2; k++)
+  {
+    two[k].mask_count = 1;
+    two[k].feather = 50;
+    two[k].masks[0] = (tt_mask){ .kind = TT_BRIGHTNESS_RANGE, .values = { 0.4, 0.55 } };
+    two[k].adjust.values[TT_EXPOSURE] = 2;
+  }
+  double after[ROWS][COLUMNS][3];
+  set_areas(two, 2);
+  look_all(after);
+  const int column = 5.5 / PATCHES * COLUMNS, row = 0.75 * ROWS;
+  const double times = after[row][column][1] / before[row][column][1];
+  CHECK(fabs(times - 16) < 0.3, "two areas with the same range and two stops each: %.2f times as bright", times);
+  srandom(11);
+  together(10, true, 0.6); // a range also softens the edges of what is drawn a little
+}
+
+/* ---------------------------------------------------------------- the same */
+
+static tt_frame *shot(void)
+{
+  pthread_mutex_lock(&lock);
+  tt_frame *f = tt_frame_retain(last);
+  pthread_mutex_unlock(&lock);
+  return f;
+}
+
+/* the largest and the mean difference in a part of two pictures, x from 0 to 1 */
+static double part_differs(const tt_frame *a, const tt_frame *b, const double from, const double to, double *mean)
+{
+  double most = 0, sum = 0;
+  int count = 0;
+  if(a->width != b->width || a->height != b->height) return INFINITY;
+  for(int y = 0; y < a->height; y++)
+  {
+    const __fp16 *p = (const __fp16 *)((const char *)a->pixels + y * a->bytes_per_row);
+    const __fp16 *q = (const __fp16 *)((const char *)b->pixels + y * b->bytes_per_row);
+    for(int x = 4 * (int)(from * a->width); x < 4 * (int)(to * a->width); x++, count++)
+    {
+      const double d = fabs((double)p[x] - q[x]);
+      most = fmax(most, d);
+      sum += d;
+    }
+  }
+  if(mean) *mean = sum / count;
+  return most;
+}
+
+/* values: a control and what it is set to, up to -1 */
+static void change(tt_adjust *a, const float *values)
+{
+  for(int k = 0; values[2 * k] >= 0; k++) a->values[(int)values[2 * k]] = values[2 * k + 1];
+}
+
+static tt_shape bend(const float x, const float y, const float low, const float high)
+{
+  return (tt_shape){ .count = 3, .x = { 0, x, 1 }, .y = { low, y, high } };
+}
+
+#define EDGE 0.01 // so far from it nothing may be left of the other side
+
+/* An area over everything, and one over the left half with a hard edge. */
+static void same(const char *path)
+{
+  static const struct { const char *what; float values[12]; } SLIDERS[] = {
+    { "exposure", { TT_EXPOSURE, 1.3, -1 } },
+    { "highlights", { TT_HIGHLIGHTS, -80, -1 } },
+    { "shadows and blacks", { TT_SHADOWS, 60, TT_BLACKS, -40, -1 } },
+    { "white balance", { TT_WHITE_CHOSEN, 1, TT_TEMPERATURE, 7000, TT_TINT, 20, -1 } },
+    { "saturation", { TT_SATURATION, 50, -1 } },
+    { "vibrance and a wheel", { TT_VIBRANCE, -70, TT_SHADOWS_HUE, 200, TT_SHADOWS_STRENGTH, 60, -1 } },
+    { "clarity", { TT_CLARITY, 70, -1 } },
+    { "texture", { TT_TEXTURE, 80, -1 } },
+    { "dehaze", { TT_DEHAZE, 60, -1 } },
+    { "noise", { TT_NOISE, 80, TT_NOISE_BRIGHTNESS, 80, TT_NOISE_COLOR, 80, -1 } },
+    { "sharpness", { TT_SHARPNESS, 90, -1 } },
+    { "tone curve", { -1 } },
+    { "red curve", { -1 } },
+    { "chroma curve", { -1 } },
+    { "a hue curve", { -1 } },
+    { "saturation by hue", { -1 } },
+    { "a brightness curve", { -1 } },
+  };
+  static const int CURVES[][2] = { { 11, TT_CURVE_RGB }, { 12, TT_CURVE_RED }, { 13, TT_CURVE_CHROMA }, { 14, TT_HUE_HUE },
+                                   { 15, TT_HUE_SAT }, { 16, TT_LUM_SAT } };
+  if(!open_photo(path)) { failures++; return; }
+  printf("%s: areas and the whole photo\n", path);
+  tt_set_headroom(e, 1);
+  tt_adjust plain = photo.start;
+  set(&plain);
+  set_areas(NULL, 0);
+  tt_frame *none = shot();
+  const float all[] = { -1, -1, 2, -1, 2, 2, -1, 2 };
+  // the photo's left half as it is shown
+  float half[8];
+  const int middle = TT_PLACES / 2;
+  const float *corners[] = { places.at[0], places.at[middle], places.at[(TT_PLACES - 1) * TT_PLACES + middle], places.at[(TT_PLACES - 1) * TT_PLACES] };
+  for(int k = 0; k < 4; k++) memcpy(half + 2 * k, corners[k], sizeof(float) * 2);
+  for(size_t k = 0; k < sizeof(SLIDERS) / sizeof(SLIDERS[0]); k++)
+  {
+    tt_adjust a = photo.start;
+    change(&a, SLIDERS[k].values);
+    for(int c = 0; c < 6; c++)
+      if(CURVES[c][0] == (int)k)
+        a.curves[CURVES[c][1]] = CURVES[c][1] <= TT_CURVE_CHROMA ? bend(0.5, 0.65, 0, 1) : (tt_shape){ .count = 3, .x = { 0.1, 0.4, 0.8 }, .y = { 0.5, -0.4, 0.2 } };
+    set_areas(NULL, 0);
+    set(&a);
+    tt_frame *whole = shot();
+    set(&plain);
+    tt_area one = area(1);
+    one.adjust = a;
+    one.mask_count = 1;
+    one.masks[0] = shape(all, 8);
+    set_areas(&one, 1);
+    tt_frame *over = shot();
+    double mean, did, outside, inside;
+    const double most = difference(whole, over, &mean);
+    difference(whole, none, &did);
+    // these three go by brightness and by the haze's color, and what an area gets is corrected
+    // for the photo's light already
+    const char *what = SLIDERS[k].what;
+    const bool light = photo.raw && (!strcmp(what, "highlights") || !strcmp(what, "shadows and blacks") || !strcmp(what, "dehaze"));
+    const double allowed = fmax((light ? 0.35 : 0.02) * did, 1e-4);
+    CHECK(did > 0.0001 && mean < allowed, "%s: an area over everything as the photo: at most %.4f, mean %.5f of %.5f",
+          what, most, mean, did);
+    one.masks[0] = shape(half, 8);
+    set_areas(&one, 1);
+    tt_frame *left = shot();
+    part_differs(left, none, 0.5 + EDGE, 1, &outside);
+    part_differs(left, whole, 0, 0.5 - EDGE, &inside);
+    CHECK(outside < 1e-5 && inside < allowed, "%s: only in the left half: mean %.6f outside, %.5f inside", what, outside, inside);
+    tt_frame_release(left);
+    tt_frame_release(over);
+    tt_frame_release(whole);
+  }
+  // what an area's panels are switched off for, and what does not count in an area
+  tt_area one = area(1);
+  one.mask_count = 1;
+  one.masks[0] = shape(all, 8);
+  one.adjust.values[TT_EXPOSURE] = 2;
+  one.adjust.values[TT_LIGHT] = 0;
+  one.adjust.values[TT_BLACK_AND_WHITE] = 1;
+  one.adjust.values[TT_VIGNETTE] = 100;
+  one.adjust.values[TT_TONE] = TT_AGX;
+  one.adjust.values[TT_GRAIN] = 100;
+  set_areas(&one, 1);
+  tt_frame *off = shot();
+  double mean;
+  double most = difference(off, none, &mean);
+  CHECK(most == 0, "panels that are off, and what is only for the whole photo: %.5f", most);
+  // contrast is steeper around middle gray, both ways
+  double spread[3];
+  one.adjust = photo.start;
+  for(int k = 0; k < 3; k++)
+  {
+    double sum = 0, square = 0;
+    one.adjust.values[TT_CONTRAST] = 60 * (k - 1);
+    set_areas(&one, 1);
+    for(int j = 0; j < 100; j++)
+      for(int i = 0; i < 100; i++)
+      {
+        float rgb[3];
+        look((i + 0.5) / 100, (j + 0.5) / 100, rgb);
+        const double v = log2(fmax(rgb[1], 0.001));
+        sum += v;
+        square += v * v;
+      }
+    spread[k] = sqrt(square / 1e4 - sum * sum / 1e8);
+  }
+  CHECK(spread[0] < 0.9 * spread[1] && spread[2] > 1.1 * spread[1], "contrast in an area: spread of %.3f, %.3f, %.3f stops", spread[0], spread[1], spread[2]);
+  tt_frame_release(off);
+  tt_frame_release(none);
+}
+
+/* ----------------------------------------------------------------- storing */
+
+static const tt_control COUNTS[] = {
+  TT_CONTRAST, TT_EXPOSURE, TT_HIGHLIGHTS, TT_SHADOWS, TT_WHITES, TT_BLACKS, TT_SHADOWS_HUE, TT_SHADOWS_STRENGTH, TT_HIGHS_BRIGHTNESS,
+  TT_VIBRANCE, TT_SATURATION, TT_TEXTURE, TT_CLARITY, TT_DEHAZE, TT_NOISE, TT_SHARPNESS };
+
+static tt_area random_area(const int id, const bool ranges)
+{
+  tt_area a = area(id);
+  snprintf(a.name, sizeof(a.name), "%s %d = 50%%, \n?", id % 2 ? "Himmel & S\u00f8" : "Face", id);
+  a.feather = random() % 101;
+  a.opacity = 40 + random() % 61;
+  a.inverted = random() % 4 == 0;
+  a.mask_count = 1 + random() % 4;
+  for(int k = 0; k < a.mask_count; k++)
+  {
+    a.masks[k] = random_mask(ranges);
+    a.masks[k].use = k ? random() % 3 : TT_ADD;
+  }
+  for(size_t k = 0; k < sizeof(COUNTS) / sizeof(COUNTS[0]); k++)
+  {
+    float low, high;
+    tt_control_name(COUNTS[k], &low, &high);
+    if(random() % 2) a.adjust.values[COUNTS[k]] = low + (high - low) * (0.25f + 0.5f * chance());
+  }
+  if(random() % 2)
+  {
+    a.adjust.values[TT_WHITE_CHOSEN] = 1;
+    a.adjust.values[TT_TEMPERATURE] = 3000 + 5000 * chance();
+    a.adjust.values[TT_TINT] = 60 * chance() - 30;
+  }
+  for(int c = 0; c < TT_CURVES; c++)
+    if(random() % 3 == 0)
+      a.adjust.curves[c] = c <= TT_CURVE_CHROMA ? bend(0.3f + 0.4f * chance(), 0.3f + 0.4f * chance(), 0, 1)
+        : (tt_shape){ .count = 3, .x = { 0.1, 0.4, 0.8 }, .y = { chance() - 0.5f, chance() - 0.5f, chance() - 0.5f } };
+  return a;
+}
+
+static bool near(const float a, const float b) // as many digits as are kept
+{
+  return fabsf(a - b) <= 2e-6f * fmaxf(1, fabsf(a));
+}
+
+static bool equal_areas(const tt_area *a, const tt_area *b)
+{
+  if(a->id != b->id || a->on != b->on || strcmp(a->name, b->name) || !near(a->feather, b->feather) || !near(a->opacity, b->opacity)
+     || a->inverted != b->inverted || a->mask_count != b->mask_count) return false;
+  for(int k = 0; k < a->mask_count; k++)
+  {
+    const tt_mask *m = &a->masks[k], *n = &b->masks[k];
+    if(m->kind != n->kind || m->use != n->use || m->inverted != n->inverted || m->count != n->count) return false;
+    for(int i = 0; i < 8; i++) if(!near(m->values[i], n->values[i])) return false;
+    for(int i = 0; i < m->count; i++) if(!near(m->numbers[i], n->numbers[i])) return false;
+  }
+  for(int c = 0; c < TT_CONTROLS; c++) if(!near(a->adjust.values[c], b->adjust.values[c])) return false;
+  for(int c = 0; c < TT_CURVES; c++)
+  {
+    if(a->adjust.curves[c].count != b->adjust.curves[c].count) return false;
+    for(int k = 0; k < a->adjust.curves[c].count; k++)
+      if(!near(a->adjust.curves[c].x[k], b->adjust.curves[c].x[k]) || !near(a->adjust.curves[c].y[k], b->adjust.curves[c].y[k])) return false;
+  }
+  return true;
+}
+
+/* the mean of each of these parts of a picture */
+static void cells(grid means[3])
+{
+  memset(means, 0, 3 * sizeof(grid));
+  for(int j = 0; j < 5 * ROWS; j++)
+    for(int i = 0; i < 5 * COLUMNS; i++)
+    {
+      float rgb[3];
+      look((i + 0.5) / (5 * COLUMNS), (j + 0.5) / (5 * ROWS), rgb);
+      for(int c = 0; c < 3; c++) means[c][j / 5][i / 5] += rgb[c] / 25;
+    }
+}
+
+static double cells_differ(grid a[3], grid b[3], double *most)
+{
+  double sum = 0;
+  *most = 0;
+  for(int c = 0; c < 3; c++)
+    for(int j = 0; j < ROWS; j++)
+      for(int i = 0; i < COLUMNS; i++)
+      {
+        const double d = fabs(a[c][j][i] - b[c][j][i]);
+        sum += d;
+        *most = fmax(*most, d);
+      }
+  return sum / (3 * ROWS * COLUMNS);
+}
+
+static double thumbnail_mean;
+
+static void on_thumbnail(void *c, const tt_thumbnail *t)
+{
+  double sum = 0;
+  const uint8_t *p = t->pixels;
+  for(int k = 0; p && k < t->width * t->height; k++) sum += p[4 * k + 1];
+  thumbnail_mean = p ? sum / (t->width * t->height) : -1;
+}
+
+static double thumbnail(void)
+{
+  thumbnail_mean = -1;
+  tt_render_thumbnail(e, photo.id, 440);
+  tt_wait(e);
+  return thumbnail_mean;
+}
+
+static void on_saved(void *c, const char *path, const char *error)
+{
+  if(error) { failures++; printf("  WRONG  %s: %s\n", path, error); }
+}
+
+/* As the file that an export makes looks when it is opened. */
+static void exported(grid means[3])
+{
+  char file[1200];
+  snprintf(file, sizeof(file), "%s/exported.tif", work);
+  unlink(file);
+  tt_export(e, file);
+  tt_wait(e);
+  if(!open_photo(file)) { failures++; return; }
+  tt_adjust a = photo.start;
+  a.values[TT_TONE] = TT_AS_IN_FILE;
+  set(&a);
+  cells(means);
+}
+
+static void close_photo(void)
+{
+  tt_close(e);
+  tt_wait(e);
+}
+
+static void stored_areas(const char *path, const unsigned seed)
+{
+  grid view[3], file[3], plain_view[3], plain_file[3];
+  double mean, most;
+  if(!open_photo(path)) { failures++; return; }
+  printf("%s: areas are kept, seed %u\n", path, seed);
+  tt_set_headroom(e, 1);
+  srandom(seed);
+  set_areas(NULL, 0);
+  const tt_adjust start = photo.start;
+  set(&start);
+  tt_frame *none = shot();
+  cells(plain_view);
+  const double plain_small = thumbnail();
+  exported(plain_file);
+  const double usual = cells_differ(plain_view, plain_file, &most);
+  open_photo(path);
+
+  const int count = 2 + seed % 3;
+  tt_area a[4];
+  for(int k = 0; k < count; k++) a[k] = random_area(2 + 3 * k, k != 1);
+  a[count - 1].on = seed % 2;
+  tt_adjust values = photo.start;
+  values.values[TT_EXPOSURE] = 0.4f;
+  values.values[TT_SATURATION] = 20;
+  set(&values);
+  tt_frame *without = shot();
+  set_areas(a, count);
+  tt_frame *with = shot();
+  cells(view);
+  const double small = thumbnail();
+  difference(without, with, &mean);
+  CHECK(mean > 0.001, "%d areas change something: mean %.4f", count, mean);
+  close_photo();
+  CHECK(edited == 1, "the photo counts as edited");
+
+  open_photo(path);
+  bool all = areas_count == count;
+  for(int k = 0; all && k < count; k++) all = equal_areas(&a[k], &areas_then[k]);
+  CHECK(all, "all %d areas are there again", count);
+  tt_frame *again = shot();
+  most = difference(with, again, &mean);
+  // numbers are kept with seven digits
+  CHECK(most < 0.004 && mean < 1e-5, "opened again, it is the same picture: at most %.5f, mean %.6f", most, mean);
+  const double small_again = thumbnail();
+  CHECK(small > 0 && fabs(small - small_again) < 0.2, "and the same thumbnail: %.2f, %.2f, without areas %.2f", small, small_again, plain_small);
+  exported(file);
+  mean = cells_differ(view, file, &most);
+  CHECK(mean < usual + 0.004, "the export looks the same: mean %.4f, at most %.4f, without areas %.4f", mean, most, usual);
+
+  open_photo(path);
+  for(int k = 0; k < areas_count; k++) areas_then[k].on = false;
+  set_areas(areas_then, areas_count);
+  tt_frame *off = shot();
+  most = difference(off, without, NULL);
+  CHECK(most == 0, "all areas switched off: %.5f", most);
+  close_photo();
+  open_photo(path);
+  CHECK(areas_count == count, "and they are still there: %d", areas_count);
+  set_areas(NULL, 0);
+  set(&photo.start);
+  tt_frame *back = shot();
+  most = difference(back, none, NULL);
+  CHECK(most == 0, "without areas and adjustments: %.5f", most);
+  close_photo();
+  CHECK(edited == 0, "the photo does not count as edited any more");
+  open_photo(path);
+  CHECK(areas_count == 0, "and no areas are left");
+
+  for(int k = 0; k < count; k++) free_masks(&a[k]);
+  tt_frame *const frames[] = { none, without, with, again, off, back };
+  for(int k = 0; k < 6; k++) tt_frame_release(frames[k]);
+}
+
+/* ------------------------------------------------------------------ places */
+
+static void where(const char *path)
+{
+  if(!open_photo(path)) { failures++; return; }
+  printf("%s: places\n", path);
+  tt_set_headroom(e, 1);
+  set(&photo.start);
+  set_areas(NULL, 0);
+  CHECK(places.photo == photo.id, "the window knows where the photo's places are");
+  tt_frame *none = shot();
+  for(int k = 0; k < 6; k++)
+  {
+    const int column = 4 + random() % (TT_PLACES - 8), row = 4 + random() % (TT_PLACES - 8);
+    const float *at = places.at[row * TT_PLACES + column];
+    tt_area a = area(1);
+    a.mask_count = 1;
+    a.masks[0] = radial(at[0], at[1], 0.03, 0.03, 0);
+    a.adjust.values[TT_EXPOSURE] = 3;
+    set_areas(&a, 1);
+    // the middle of all that changed
+    double sum = 0, x = 0, y = 0;
+    for(int j = 0; j < none->height; j++)
+    {
+      const __fp16 *p = (const __fp16 *)((const char *)none->pixels + j * none->bytes_per_row);
+      const __fp16 *q = (const __fp16 *)((const char *)last->pixels + j * last->bytes_per_row);
+      for(int i = 0; i < none->width; i++)
+      {
+        const bool changed = fabs((double)p[4 * i + 1] - q[4 * i + 1]) > 0.002;
+        sum += changed;
+        x += changed * i;
+        y += changed * j;
+      }
+    }
+    x /= sum * none->width;
+    y /= sum * none->height;
+    const double wanted_x = column / (TT_PLACES - 1.0), wanted_y = row / (TT_PLACES - 1.0);
+    CHECK(sum > 100 && fabs(x - wanted_x) < 0.01 && fabs(y - wanted_y) < 0.01, "a spot for %.3f, %.3f is at %.3f, %.3f", wanted_x, wanted_y, x, y);
+  }
+  tt_frame_release(none);
+}
+
+/* ------------------------------------------------------------------ speed */
+
+#define STEPS 30
+
+static int compare(const void *a, const void *b)
+{
+  const double d = *(const double *)a - *(const double *)b;
+  return (d > 0) - (d < 0);
+}
+
+static void drag(const char *what, tt_area *areas, const int count, void (*step)(tt_area *a, int k), const int part)
+{
+  double took[STEPS];
+  int smaller = 0;
+  step(areas, 0);
+  set_areas(areas, count);
+  tt_focus_area(e, areas->id, part);
+  tt_wait(e);
+  tt_drag_began(e);
+  for(int k = 0; k < STEPS; k++)
+  {
+    step(areas, k + 1);
+    const double t = now_ms();
+    tt_set_areas(e, photo.id, areas, count);
+    tt_wait(e);
+    took[k] = now_ms() - t;
+    smaller += last->reduced;
+  }
+  const double first = took[0], ended = now_ms();
+  tt_drag_ended(e);
+  tt_wait(e);
+  const double sharp = now_ms() - ended;
+  qsort(took, STEPS, sizeof(double), compare);
+  printf("  %-34s first %4.0f  median %3.0f  95 of 100 %3.0f  worst %4.0f ms  smaller %2d  sharp after %4.0f\n", what, first, took[STEPS / 2],
+         took[(int)(STEPS * 0.95) - 1], took[STEPS - 1], smaller, sharp);
+}
+
+static void step_exposure(tt_area *a, const int k) { a->adjust.values[TT_EXPOSURE] = -1 - 0.02f * k; }
+static void step_highlights(tt_area *a, const int k) { a->adjust.values[TT_HIGHLIGHTS] = -30 - k; }
+static void step_clarity(tt_area *a, const int k) { a->adjust.values[TT_CLARITY] = 30 + k; }
+static void step_curve(tt_area *a, const int k) { a->adjust.curves[TT_CURVE_RGB] = bend(0.5, 0.5 + 0.005 * k, 0, 1); }
+static void step_opacity(tt_area *a, const int k) { a->opacity = 90 - k; }
+static void step_gradient(tt_area *a, const int k) { a->masks[0].values[3] = 0.3f + 0.003f * k; }
+static void step_radial(tt_area *a, const int k) { a->masks[0].values[0] = 0.3f + 0.01f * k; }
+static void step_feather(tt_area *a, const int k) { a->feather = 30 + k; }
+static void step_range(tt_area *a, const int k) { a->masks[0].values[1] = 0.6f + 0.005f * k; }
+
+static float painted[TT_STROKE + 2 * STEPS + 2];
+static void step_brush(tt_area *a, const int k)
+{
+  a->masks[0].count = TT_STROKE + 2 * (k + 1);
+  painted[4] = k + 1;
+}
+
+static void speed(const char *path)
+{
+  if(!open_photo(path)) { failures++; return; }
+  printf("%s in %d x %d\n", strrchr(path, '/') ? strrchr(path, '/') + 1 : path, last->shown_width, last->shown_height);
+  painted[1] = 0.04;
+  painted[2] = 0.5;
+  painted[3] = 1;
+  for(int k = 0; k <= STEPS; k++)
+  {
+    painted[TT_STROKE + 2 * k] = 0.2 + 0.015 * k;
+    painted[TT_STROKE + 2 * k + 1] = 0.3 + 0.05 * sin(k / 4.0);
+  }
+  for(int several = 0; several < 2; several++)
+  {
+    // one area, or five with something in all of them
+    tt_area a[5];
+    const int count = several ? 5 : 1;
+    printf(" %d area%s\n", count, several ? "s" : "");
+    for(int k = 0; k < 5; k++)
+    {
+      a[k] = area(k + 1);
+      a[k].mask_count = 1;
+      a[k].masks[0] = k % 2 ? radial(0.2 + 0.15 * k, 0.3, 0.2, 0.2, 0) : linear(0.5, 0, 0.5, 0.3);
+      a[k].feather = 50;
+      a[k].adjust.values[TT_EXPOSURE] = -1;
+      if(!k) continue;
+      a[k].adjust.values[TT_SATURATION] = 20;
+      a[k].adjust.values[TT_CLARITY] = 20;
+      a[k].adjust.values[TT_SHADOWS] = 30;
+    }
+    drag("exposure", a, count, step_exposure, TT_EXPOSURE);
+    drag("highlights", a, count, step_highlights, TT_HIGHLIGHTS);
+    drag("clarity", a, count, step_clarity, TT_CLARITY);
+    drag("tone curve", a, count, step_curve, TT_CONTROLS + TT_CURVE_RGB);
+    drag("opacity", a, count, step_opacity, -1);
+    drag("moving a gradient", a, count, step_gradient, -1);
+    a->masks[0] = radial(0.3, 0.3, 0.2, 0.15, 20);
+    drag("moving a radial gradient", a, count, step_radial, -1);
+    drag("feather of a radial gradient", a, count, step_feather, -1);
+    a->masks[0] = brush(painted, TT_STROKE + 2);
+    a->feather = 10;
+    drag("painting", a, count, step_brush, -1);
+    a->feather = 50;
+    a->masks[0] = (tt_mask){ .kind = TT_BRIGHTNESS_RANGE, .values = { 0.4, 0.7 } };
+    drag("moving a brightness range", a, count, step_range, -1);
+    drag("exposure in a brightness range", a, count, step_exposure, TT_EXPOSURE);
+  }
+}
+
+/* ------------------------------------------------------------------- main */
+
+int main(int argc, char **argv)
+{
+  if(argc < 5) return 2;
+  setlinebuf(stdout);
+  char config[1024], cache[1024];
+  const char *library = getenv("LIBRARY");
+  snprintf(config, sizeof(config), "%s/config", argv[2]);
+  snprintf(cache, sizeof(cache), "%s/cache", argv[2]);
+  snprintf(work, sizeof(work), "%s", argv[3]);
+  const char *options[] = { "--conf", "plugins/imageio/format/tiff/bpp=32", NULL };
+  const tt_config settings = { .engine_dir = argv[1], .config_dir = config, .cache_dir = cache, .options = options,
+                               .library = library ? library : ":memory:" };
+  const tt_callbacks callbacks = { .started = on_started, .opened = on_opened_areas, .frame = on_frame, .adjusted = on_adjusted,
+                                   .saved = on_saved, .thumbnail = on_thumbnail, .places = on_places, .mask = on_mask,
+                                   .color = on_color };
+  e = tt_start(&settings, &callbacks, NULL);
+  if(!e) return 2;
+  tt_set_headroom(e, 1000);
+  tt_set_view(e, &(tt_view){ 1600, 1000, 0, 0.5, 0.5 });
+  tt_wait(e);
+  for(int k = 4; k < argc; k++)
+  {
+    if(!strcmp(argv[k], "-v")) verbose = true;
+    else if(!strcmp(argv[k], "masks")) masks();
+    else if(!strcmp(argv[k], "ranges")) ranges();
+    else if(!strcmp(argv[k], "same") && k + 1 < argc) same(argv[++k]);
+    else if(!strcmp(argv[k], "stored") && k + 2 < argc) { stored_areas(argv[k + 2], atoi(argv[k + 1])); k += 2; }
+    else if(!strcmp(argv[k], "places") && k + 1 < argc) where(argv[++k]);
+    else if(!strcmp(argv[k], "speed") && k + 1 < argc)
+    {
+      tt_set_headroom(e, 1);
+      tt_set_view(e, &(tt_view){ 2400, 1600, 0, 0.5, 0.5 });
+      speed(argv[++k]);
+    }
+    else { printf("unknown suite %s\n", argv[k]); failures++; }
+  }
+  tt_frame_release(last);
+  tt_stop(e);
+  printf("%d checks, %d wrong\n", checks, failures);
+  return failures > 0;
+}

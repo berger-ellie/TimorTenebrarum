@@ -15,8 +15,11 @@
 
 #include "timor_bridge.h"
 
+#include "develop/blend.h"
 #include "develop/develop.h"
 #include "develop/imageop.h"
+
+#include "areas.h"
 
 typedef struct adjust_t adjust_t; // one photo's
 
@@ -28,12 +31,16 @@ void adjust_end(adjust_t *a);
 const tt_adjust *adjust_start(const adjust_t *a);  // changes nothing
 const tt_adjust *adjust_stored(const adjust_t *a); // as the library has it
 
-/* Write the values into the modules; returns whether that changed anything. */
-gboolean adjust_apply(adjust_t *a, const tt_adjust *values);
+/* Write the values and the areas into the modules; returns whether that changed anything.
+ * Without areas there are none. */
+gboolean adjust_apply(adjust_t *a, const tt_adjust *values, const areas_list_t *areas);
 
 /* Everything into the library, in one step: the values and the photo's history,
  * without what only the view uses. Returns what went wrong, or NULL. */
-const char *adjust_store(adjust_t *a, const tt_adjust *values, gboolean *edited);
+const char *adjust_store(adjust_t *a, const tt_adjust *values, const areas_list_t *areas, gboolean *edited);
+
+/* The first part that is not the same in both, or -1. */
+int adjust_first_difference(const tt_adjust *a, const tt_adjust *b);
 
 /* Without numbers that make no sense. The two functions that follow need it so. */
 void adjust_valid(tt_adjust *values);
@@ -97,5 +104,40 @@ static inline void *bridge_copy(const void *memory, const size_t length)
 {
   return memcpy(g_malloc(length), memory, length);
 }
+
+/* ---- for the areas */
+
+areas_t *adjust_areas(const adjust_t *a);
+
+/* What there is to do: panels that are switched off do nothing. */
+void adjust_effective(const adjust_t *a, const tt_adjust *from, tt_adjust *to);
+
+/* What a new copy of the module that bridge_module() knows by this name needs to do that.
+ * params are its defaults and become its settings; without m and params it is only asked
+ * whether there is anything to do. */
+gboolean adjust_settings(const adjust_t *a, const char *name, const tt_adjust *effective, dt_iop_module_t *m, void *params);
+
+/* The light in an area, for a module that corrects it. The photo has been corrected for its
+ * own light already, so what is left is the difference between the two: the light that has as
+ * much more of each cone's color than white as the area's has more than the photo's. Both are
+ * the values of an adjust. */
+void adjust_put_light(dt_iop_module_t *m, void *params, const float *area, const float *photo);
+
+/* The module that those of the areas in this group come after. */
+dt_iop_module_t *adjust_last(const adjust_t *a, areas_group_t group);
+
+/* Another one of darktable's op module, with this name, right after a module. Only on the
+ * engine's thread, and never during a render. */
+dt_iop_module_t *bridge_new_copy(dt_develop_t *dev, const char *op, const char *name, dt_iop_module_t *after);
+
+/* Masks: for the colors a point color reaches, softness times as soft as usual; for what is not
+ * almost gray; and the same as another module's. */
+void adjust_reach(dt_develop_blend_params_t *b, const tt_point *point, float softness);
+void adjust_colorful(dt_develop_blend_params_t *b);
+void adjust_same_mask(dt_develop_blend_params_t *b, const dt_iop_module_t *of, gboolean inverted);
+
+/* only what is not as the photo's start, as text and back */
+char *adjust_as_text(const adjust_t *a, const tt_adjust *values);
+void adjust_from_text(const char *text, tt_adjust *values);
 
 #endif

@@ -219,6 +219,80 @@ typedef struct tt_adjust {
   char paper[TT_STOCK];    // "" for the one the film is usually printed on
 } tt_adjust;
 
+/* ---- areas: adjustments for a part of the photo. An area is one or more masks, and
+ * what is adjusted where they are. Its values are as the photo's, and only these count:
+ *   Light without the tone mapping, where TT_CONTRAST is a contrast of its own; White
+ *   balance; Presence; the tone curves; Color without black and white; the color
+ *   curves; noise reduction and sharpening.
+ * They start as tt_photo.start.
+ *
+ * Places and sizes are in the picture as the camera recorded it, before it is turned,
+ * straightened or cropped, so a mask stays on what it was made for. The longer side of
+ * that picture is 1; both start at 0 in its top left corner. places() tells where that is
+ * in the photo as it is shown. */
+#define TT_AREAS 16        // in one photo
+#define TT_MASKS 8         // in one area
+
+typedef enum tt_mask_kind {
+  TT_BRUSH = 1, TT_LINEAR, TT_RADIAL, TT_SHAPE, TT_OBJECT, TT_COLOR_RANGE, TT_BRIGHTNESS_RANGE
+} tt_mask_kind;
+
+/* How a mask changes what those before it have selected. The first one always adds. */
+typedef enum tt_mask_use { TT_ADD, TT_SUBTRACT, TT_INTERSECT } tt_mask_use;
+
+typedef struct tt_mask {
+  int32_t kind, use;
+  bool inverted;
+  /* TT_LINEAR            x, y where all is selected, x, y where nothing is any more
+   * TT_RADIAL            x, y of the middle, its two radii, and by how many degrees the
+   *                      first of them is turned to the right
+   * TT_COLOR_RANGE       hue, chroma and lightness as tt_find_color() tells, 0 to 100 for
+   *                      how far it reaches
+   * TT_BRIGHTNESS_RANGE  from, to: 0 is black and 1 white, about as the photo looks */
+  float values[8];
+  /* TT_BRUSH: strokes, one after the other. Each is TT_STROKE numbers and then x, y of
+   * every point: 1 if it takes away what was painted before it, else 0; its radius; its
+   * softness and its strength, both 0 to 1; how many points.
+   * TT_SHAPE: x, y of every corner. */
+  const float *numbers;
+  int32_t count;           // of all numbers
+  char object[TT_NAME];    // TT_OBJECT: which one, see tt_find_object()
+} tt_mask;
+#define TT_STROKE 5
+
+typedef struct tt_area {
+  int32_t id;              // 1 to TT_AREAS, no two the same. Lower ones work first
+  bool on;
+  char name[128];
+  /* How soft its edge is, 0 to 100. The edge of a TT_RADIAL goes this far to its middle;
+   * a TT_LINEAR has its own two places for that. */
+  float feather;
+  float opacity;           // 0 to 100
+  bool inverted;
+  int32_t mask_count;      // without any there is no area yet, even if it is inverted
+  tt_mask masks[TT_MASKS];
+  tt_adjust adjust;
+} tt_area;
+
+/* Where the photo as it is shown comes from. at[row * TT_PLACES + column] is the place
+ * that is that many steps from the left and from the top, where the last ones are the
+ * photo's edges; in between it is even. */
+#define TT_PLACES 33
+typedef struct tt_places {
+  int32_t photo;
+  float width, height;     // of the picture as the camera recorded it; the longer one is 1
+  float at[TT_PLACES * TT_PLACES][2];
+} tt_places;
+
+/* An area's mask over the whole photo as it is shown: 0 to 255 for each pixel. */
+typedef struct tt_mask_picture {
+  int32_t photo, area;
+  uint64_t change;         // as in tt_frame
+  bool small;              // for a list; else for tt_show_mask()
+  const uint8_t *pixels;
+  int32_t width, height;   // without space between the rows
+} tt_mask_picture;
+
 /* A part of the adjustments: a tt_control, or one of these. */
 #define TT_PART_CURVE(curve) (TT_CONTROLS + (int32_t)(curve))
 #define TT_PART_POINT(number) (TT_PART_CURVE(TT_CURVES) + (int32_t)(number)) // what it does
@@ -258,6 +332,8 @@ typedef struct tt_photo {
   bool monochrome;         // made by a camera without color: no white balance
   tt_adjust adjust;        // as it is now
   tt_adjust start;         // what the photo looks like without any changes
+  const tt_area *areas;    // only valid during the call
+  int32_t area_count;
 } tt_photo;
 
 /* What the user thinks of a photo. label: 0 none, 1 red, 2 yellow, 3 green,
@@ -326,6 +402,10 @@ typedef struct tt_callbacks {
   void (*curve)(void *context, const tt_curve_photo *curve);
   // the answer to tt_find_color()
   void (*color)(void *context, int32_t id, bool found, float hue, float chroma, float lightness);
+  // where the shown photo comes from; when it is opened and whenever that changes
+  void (*places)(void *context, const tt_places *places);
+  // see tt_show_mask() and tt_watch_masks(); only valid during the call
+  void (*mask)(void *context, const tt_mask_picture *mask);
   // everything in it is only valid during the call, on another thread than the rest
   void (*scopes)(void *context, const tt_scopes *scopes);
 } tt_callbacks;
@@ -373,6 +453,15 @@ void tt_set_headroom(tt_engine *engine, float headroom);
 uint64_t tt_set_adjust(tt_engine *engine, int32_t photo, const tt_adjust *adjust);
 /* The control the user will probably move next, see tt_focus(). */
 void tt_focus_control(tt_engine *engine, int32_t part);
+/* The same for the areas: all of them, not only what changed. The engine keeps copies. */
+uint64_t tt_set_areas(tt_engine *engine, int32_t photo, const tt_area *areas, int32_t count);
+/* As tt_focus_control(), for a control of this area. */
+void tt_focus_area(tt_engine *engine, int32_t area, int32_t part);
+/* Tell mask() about this area's mask, now and whenever it has changed, also during a
+ * drag; -1 for none. */
+void tt_show_mask(tt_engine *engine, int32_t area);
+/* The same for small pictures of all areas' masks, but not during a drag. */
+void tt_watch_masks(tt_engine *engine, bool watch);
 /* Show the photo without the user's changes, without changing anything. */
 void tt_show_original(tt_engine *engine, bool original);
 
