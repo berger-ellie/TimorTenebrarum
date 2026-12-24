@@ -17,6 +17,8 @@ enum Look {
     static let border = color(0x383838), text = color(0xececec), secondary = color(0xb9b9b9)
     static let star = color(0xffd9a0), accent = color(0xff6b57)
     static let raised = color(0x323232)
+    /// Behind photos that could be one stack.
+    static let found = color(0x4a4a4a)
 
     static func color(_ hex: Int) -> NSColor {
         NSColor(srgbRed: CGFloat(hex >> 16) / 255, green: CGFloat(hex >> 8 & 255) / 255,

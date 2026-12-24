@@ -16,6 +16,7 @@ import Foundation
 enum Stacks {
     /// Where a photo that is shown is in its stack, among those that match the filters.
     struct Place: Equatable {
+        /// 0 if this only could be a stack.
         var stack: Int32, number: Int, count: Int
         var isTop: Bool, isOpen: Bool
     }

@@ -76,7 +76,7 @@ press Cmd+G.
 - Making and changing stacks are steps to undo.
 
 "Stack similar shots…" finds them: photos of one camera that were taken at most 1 second to 5 minutes apart and, if you like, look
-alike. It says how many stacks that would be before anything changes. A raw file, its JPEG and their versions count as one
+alike. The grid shows them on a lighter ground, and the bar says how many stacks that would be, before anything changes. A raw file, its JPEG and their versions count as one
 shot. macOS compares the pictures (the Vision framework), on the Mac itself.
 
 `Stacks.swift` has the rules, without a window or an engine. The library keeps the stacks in the table `main.timor_stacks`, and not in
@@ -740,7 +740,8 @@ $BUILD_DIR/clipping_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder photo.n
 In the app, `--clipping` tries it in Adjust and Edit, and measures a drag with and without it.
 In the app, `--frame` crops, turns and straightens with the mouse, `--frame-speed` measures that, `--lens` chooses lenses, `--looks` copies and pastes, and
 `--looks-many 500` does it with 500 photos and watches the window meanwhile. `--saved-looks` saves, applies and replaces looks
-with a name, `--stacks` makes, opens, changes and undoes stacks and names the color labels, `--stacked stack.txt` checks after a
+with a name, `--stacks` makes, opens, changes and undoes stacks, names the color labels, and tries Show original if a photo is edited
+(such as after `--adjust-many 3`), `--stacked stack.txt` checks after a
 restart what that one left, `--similar` looks for similar shots and lists how different the pictures are, and `--import-rename FOLDER` imports
 a folder with new names, which changes its files: only for copies. `--versions` makes, names, shows and removes versions, in Culling and Adjust. It leaves one, so that a
 second start with `--compare` can see if it is still there.

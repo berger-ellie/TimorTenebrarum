@@ -18,7 +18,8 @@ final class StackFinder: ObservableObject {
     let asked: Int, isPart: Bool
     @Published var pause = StackFinder.lastPause { didSet { if pause != oldValue { Self.lastPause = pause; look() } } }
     @Published var mustLookAlike = StackFinder.lastMust { didSet { if mustLookAlike != oldValue { Self.lastMust = mustLookAlike; look() } } }
-    @Published private(set) var found: [[Stacks.Shot]] = []
+    @Published private(set) var found: [[Stacks.Shot]] = [] { didSet { onFound() } }
+    var onFound: () -> Void = {}
     @Published private(set) var isLooking = false
     /// While pictures have to be read for that.
     @Published private(set) var progress: (done: Int, total: Int)?
@@ -27,7 +28,8 @@ final class StackFinder: ObservableObject {
     static let pauses: [(seconds: Double, words: String)] = [(1, "1 second"), (3, "3 seconds"), (10, "10 seconds"), (30, "30 seconds"), (60, "1 minute"), (300, "5 minutes")]
     private static var lastPause = 10.0, lastMust = true
     /// How different two pictures may be, as Vision measures it: 0 is the same picture, and about 1 has nothing in common.
-    nonisolated static let limit: Float = 0.5
+    /// The same subject from the same side is up to about 0.55, and another one begins at about 0.63.
+    nonisolated static let limit: Float = 0.58
 
     private let shots: [Stacks.Shot], queue = WorkQueue()
     private var missing: Set<Int32> = [], turn = 0

@@ -55,10 +55,11 @@ extension SelfTest {
         check("Reject: the next photo of the stack is there instead", library.current.map { some.contains($0.id) && $0.id != some[3] } ?? false && library.place(of: library.current!.id) == 2 && words(library.current!.id) == "Stack of 4")
         press("z", .command); await settle(); steps -= 1
         check("and back", library.current?.id == some[3] && words(some[3]) == "Stack of 5")
+        func label() -> NSPoint { grid.cellForTest?.stackLabel.map { NSPoint(x: $0.midX, y: $0.midY) } ?? .zero }
         if let cell = grid.cellForTest {
-            click(NSPoint(x: 20, y: 18), in: cell); await settle()
+            click(label(), in: cell); await settle()
             check("a click on its label opens it", library.stackPlaces[some[3]]?.isOpen ?? false)
-            click(NSPoint(x: 20, y: 18), in: grid.cellForTest ?? cell); await settle()
+            click(label(), in: grid.cellForTest ?? cell); await settle()
             check("and closes it", library.stackPlaces[some[3]]?.isOpen == false)
         } else { check("the cell is on screen", false) }
 
@@ -145,9 +146,9 @@ extension SelfTest {
         menu?.update()
         check("and the menu", menu?.items.contains { $0.title == "To the client (red)" } ?? false)
         await pictureIfAsked("labels-named")
-        library.openFilter = .location; await settle()
+        library.openLocation = .town; library.openFilter = .location; await settle()
         await pictureIfAsked("places")
-        library.openFilter = nil
+        library.openFilter = nil; library.openLocation = .folder
         library.filter = Filter(); await settle()
         press("z", .command); await settle()
         library.setLabelNames([:])
@@ -181,6 +182,8 @@ extension SelfTest {
         _ = await wait(120) { !finder.isLooking }
         func result() -> String { "\(finder.found.count) stacks with \(finder.found.joined().reduce(0) { $0 + $1.photos.count }) photos" }
         say("        \(all) photos, 10 seconds apart: \(result()) after \(text((CACurrentMediaTime() - begin) * 1000)) ms")
+        let grouped = finder.found.joined().flatMap(\.photos).map(\.id)
+        check("the grid shows which photos would be stacked", Set(library.found.keys) == Set(grouped) && library.found.values.allSatisfy { $0.stack == 0 })
         await pictureIfAsked("similar")
         for (seconds, words) in StackFinder.pauses {
             finder.pause = seconds; _ = await wait(120) { !finder.isLooking }
@@ -201,6 +204,7 @@ extension SelfTest {
         if options["--pictures"] != nil { sheet(pairs.map { (shots[$0.place].photo, shots[$0.place + 1].photo, String(format: "%.2f, %.0f s", $0.difference, $0.seconds)) }) }
         let stacks = finder.found.count, photos = finder.found.joined().reduce(0) { $0 + $1.photos.count }
         library.stackFound(); await settle()
+        check("nothing is only proposed any more", library.found.isEmpty)
         if stacks > 0 {
             check("they are stacked, all closed", Set(library.stackPlaces.values.map(\.stack)).count == stacks && library.shown.count == all - photos + stacks && library.counts.inside == photos - stacks)
             await pictureIfAsked("similar-stacked")
@@ -214,11 +218,13 @@ extension SelfTest {
     /// Pairs of photos side by side, small, to judge by eye.
     private func sheet(_ pairs: [(Photo, Photo, String)]) {
         let shown = pairs.count > 24 ? stride(from: 0, to: pairs.count, by: max(1, pairs.count / 24)).map { pairs[$0] } : pairs
-        let columns = 4, w = 330, h = 135, rows = (shown.count + columns - 1) / columns
+        let columns = 4, w = 330, h = 182, rows = (shown.count + columns - 1) / columns
         guard rows > 0, let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: columns * w, pixelsHigh: rows * h, bitsPerSample: 8, samplesPerPixel: 4,
                                                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return }
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor.black.setFill()
+        NSRect(x: 0, y: 0, width: columns * w, height: rows * h).fill()
         for (k, pair) in shown.enumerated() {
             let x = Double(k % columns * w), y = Double((rows - 1 - k / columns) * h)
             for (side, photo) in [pair.0, pair.1].enumerated() {

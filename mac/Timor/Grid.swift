@@ -161,7 +161,7 @@ final class GridView: NSView {
 
     private func show(_ place: Int, in cell: Cell) {
         let photo = library.photo(at: place)
-        cell.show(photo, library.thumbnails[photo.id], library.stackPlaces[photo.id], isSelected: library.selection.contains(photo.id),
+        cell.show(photo, library.thumbnails[photo.id], library.stackPlaces[photo.id] ?? library.found[photo.id], isSelected: library.selection.contains(photo.id),
                   isCurrent: library.current?.id == photo.id)
     }
 
@@ -313,13 +313,14 @@ final class Cell: NSView, NSViewToolTipOwner {
     private let strip = Strip(), pill = StackPill()
     private(set) var photo: Photo?
 
-    private static let inset = 6.0, stripHeight = 44.0
+    private static let inset = 6.0, stripHeight = 44.0, sheetStep = 2.5
     static func height(_ width: Double) -> Double { (width * 2 / 3).rounded() + inset + stripHeight }
 
     init(library: Library, frame: NSRect) {
         self.library = library
         super.init(frame: frame)
         wantsLayer = true
+        clipsToBounds = false // the band goes on to the next photo
         layerContentsRedrawPolicy = .never
         layer?.cornerRadius = 6
         picture.contentsGravity = .resizeAspect
@@ -350,13 +351,16 @@ final class Cell: NSView, NSViewToolTipOwner {
     }
 
     private func place() {
-        let area = bounds.insetBy(dx: Self.inset, dy: 0)
-        let height = bounds.height - Self.stripHeight - Self.inset
-        picture.frame = CGRect(x: area.minX, y: Self.inset, width: area.width, height: height)
-        message.frame = CGRect(x: area.minX, y: Self.inset + height / 2 - 8, width: area.width, height: 16)
+        let area = pictureArea
+        picture.frame = area
+        message.frame = CGRect(x: area.minX, y: area.midY - 8, width: area.width, height: 16)
         strip.frame = NSRect(x: area.minX, y: bounds.height - Self.stripHeight, width: area.width, height: Self.stripHeight)
-        setTips()
         placeStack()
+        setTips()
+    }
+
+    private var pictureArea: CGRect {
+        CGRect(x: Self.inset, y: Self.inset, width: bounds.width - 2 * Self.inset, height: bounds.height - Self.stripHeight - Self.inset)
     }
 
     private func setTips() {
@@ -370,7 +374,17 @@ final class Cell: NSView, NSViewToolTipOwner {
         let stack = pill.place, isPile = stack.map { !$0.isOpen } ?? false
         for sheet in sheets { sheet.isHidden = !isPile }
         band.isHidden = isPile || stack == nil
+        // a pile needs some room above and beside its picture
+        let room = isPile ? Self.sheetStep * Double(sheets.count) - 1 : 0, area = pictureArea
+        picture.frame = CGRect(x: area.minX, y: area.minY + room, width: area.width - room, height: area.height - room)
         guard let stack else { return }
+        // where the picture itself is in its frame
+        var size = picture.bounds.size
+        if let image, image.width > 0, image.height > 0 {
+            let scale = min(size.width / Double(image.width), size.height / Double(image.height))
+            size = CGSize(width: Double(image.width) * scale, height: Double(image.height) * scale)
+        }
+        let box = CGRect(x: picture.frame.midX - size.width / 2, y: picture.frame.midY - size.height / 2, width: size.width, height: size.height)
         if stack.isOpen {
             let half = GridView.gap / 2, before = stack.number > 1 ? half : 0, after = stack.number < stack.count ? half : 0
             band.frame = CGRect(x: -before, y: 0, width: bounds.width + before + after, height: bounds.height)
@@ -380,19 +394,14 @@ final class Cell: NSView, NSViewToolTipOwner {
             band.maskedCorners = corners
             band.cornerRadius = 6
         } else {
-            // where the picture itself is in its frame
-            var size = picture.bounds.size
-            if let image, image.width > 0, image.height > 0 {
-                let scale = min(size.width / Double(image.width), size.height / Double(image.height))
-                size = CGSize(width: Double(image.width) * scale, height: Double(image.height) * scale)
-            }
-            let box = CGRect(x: picture.frame.midX - size.width / 2, y: picture.frame.midY - size.height / 2, width: size.width, height: size.height)
             for (k, sheet) in sheets.enumerated() {
-                let step = 2.5 * Double(sheets.count - k)
+                let step = Self.sheetStep * Double(sheets.count - k)
                 sheet.frame = box.offsetBy(dx: step, dy: -step)
             }
         }
-        pill.setFrameOrigin(NSPoint(x: Self.inset + 5, y: Self.inset + 5))
+        // in the corner of the picture, or in its middle if that is very narrow
+        let isNarrow = pill.frame.width + 10 > box.width
+        pill.setFrameOrigin(NSPoint(x: (isNarrow ? box.midX - pill.frame.width / 2 : box.minX + 5).rounded(), y: (box.minY + 5).rounded()))
     }
 
     override func viewDidChangeBackingProperties() {
@@ -417,8 +426,10 @@ final class Cell: NSView, NSViewToolTipOwner {
             message.string = nil
         }
         hasPicture = loaded != nil
-        if pill.place != stack { pill.show(stack); setTips() }
+        let label = stackLabel
+        if pill.place != stack { pill.show(stack) }
         if stack != nil || !band.isHidden || !sheets[0].isHidden { placeStack() }
+        if stackLabel != label { setTips() }
         picture.backgroundColor = loaded == nil ? Look.sidebar.cgColor : nil
         picture.opacity = photo.marks.rejected ? 0.35 : 1
         select(isSelected, current: isCurrent)
@@ -427,10 +438,12 @@ final class Cell: NSView, NSViewToolTipOwner {
     private(set) var hasPicture = false
     private var image: CGImage?
     var nameOnScreen: String? { strip.photo?.name }
+    /// Where the words about the stack are, if there are any.
+    var stackLabel: NSRect? { pill.isHidden ? nil : pill.frame }
 
     func select(_ selected: Bool, current: Bool) {
         layer?.backgroundColor = (current && selected ? Look.border : selected ? Look.sidebar : NSColor.clear).cgColor
-        band.backgroundColor = (current && selected ? Look.border : Look.color(0x2c2c2c)).cgColor // covers the cell
+        band.backgroundColor = (current && selected ? Look.border : pill.place?.stack == 0 ? Look.found : Look.color(0x2c2c2c)).cgColor // covers the cell
         layer?.borderColor = Look.accent.cgColor
         layer?.borderWidth = selected ? (current ? 2.5 : 1.5) : 0
     }
@@ -443,7 +456,7 @@ final class Cell: NSView, NSViewToolTipOwner {
     override func mouseDown(with event: NSEvent) {
         guard let photo else { return }
         window?.makeFirstResponder(superview)
-        if !pill.isHidden, pill.frame.contains(convert(event.locationInWindow, from: nil)) { return library.toggleStacks(of: photo.id) }
+        if let stack = pill.place, stack.stack != 0, pill.frame.contains(convert(event.locationInWindow, from: nil)) { return library.toggleStacks(of: photo.id) }
         let part = strip.part(at: strip.convert(event.locationInWindow, from: nil))
         switch part {
         case .star1, .star2, .star3, .star4, .star5:
@@ -484,7 +497,9 @@ final class Cell: NSView, NSViewToolTipOwner {
     nonisolated func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
                           userData: UnsafeMutableRawPointer?) -> String {
         MainActor.assumeIsolated {
-            if let stack = pill.place, pill.frame.contains(point) { return stack.isOpen ? "Close the stack (S)" : "Open the stack (S)" }
+            if let stack = pill.place, pill.frame.contains(point) {
+                return stack.stack == 0 ? "These \(stack.count) photos would be one stack" : stack.isOpen ? "Close the stack (S)" : "Open the stack (S)"
+            }
             return switch strip.part(at: convert(point, to: strip)) {
             case .label: "Color label: \(library.name(of: photo?.marks.label ?? .none)). Click to choose one."
             case .reject: photo?.marks.rejected == true ? "Take the photo back (X)" : "Reject the photo (X)"
@@ -505,7 +520,7 @@ final class Cell: NSView, NSViewToolTipOwner {
         let marks = photo.marks
         return [photo.name, photo.versionWords, marks.stars == 0 ? "no stars" : marks.stars == 1 ? "1 star" : "\(marks.stars) stars",
                 marks.label == .none ? nil : library.words(for: marks.label), marks.rejected ? "rejected" : nil,
-                pill.place.map { $0.isOpen ? "\($0.words) in a stack" : "\($0.words), closed" }]
+                pill.place.map { $0.stack == 0 ? "\($0.words) that could be one stack" : $0.isOpen ? "\($0.words) in a stack" : "\($0.words), closed" }]
             .compactMap { $0 }.joined(separator: ", ")
     }
 
@@ -524,7 +539,7 @@ final class Cell: NSView, NSViewToolTipOwner {
         return [action(photo.marks.rejected ? "Take back" : "Reject", .reject)]
             + (0...5).map { action($0 == 0 ? "No stars" : $0 == 1 ? "1 star" : "\($0) stars", .stars($0)) }
             + Photo.Label.allCases.map { action(library.words(for: $0), .label($0)) }
-            + (pill.place.map { place in
+            + (library.stackPlaces[id].map { place in
                 [NSAccessibilityCustomAction(name: place.isOpen ? "Close the stack" : "Open the stack") { library.toggleStacks(of: id); return true }]
             } ?? [])
     }

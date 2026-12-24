@@ -55,6 +55,8 @@ final class Library: ObservableObject {
     @Published private(set) var albums = SmartAlbums()
     /// What the user calls the color labels, by their numbers.
     @Published private(set) var labelNames: [Int: String] = [:]
+    /// Which of folders, places and imports the filter bar shows.
+    @Published var openLocation = Filter.Field.folder
     /// The colors are getting names, in the sidebar.
     @Published var isNamingLabels = false
     /// All tags with how many photos have them, and the ones used last.
@@ -106,6 +108,8 @@ final class Library: ObservableObject {
     private var openedStack: Int32?
     /// Looks for shots that could be stacks, while its strip is there.
     @Published private(set) var finder: StackFinder?
+    /// What it has found, for the grid: which photos would be one stack.
+    private(set) var found: [Int32: Stacks.Place] = [:]
     private(set) var selection: Set<Int32> = []
     /// If several photos were selected in the grid, the other views stay with them.
     @Published private(set) var scope: [Int32]?
@@ -1474,14 +1478,28 @@ final class Library: ObservableObject {
     func startStacking() {
         guard isReady, !isRenaming, renaming == nil, counts.shown > 0 else { return }
         closeNotice()
+        if importing?.finished == true, troubles.isEmpty { closeImport() } // one notice is enough
         if mode != .grid { show(.grid) }
         finder?.stop()
         finder = StackFinder(selection.count > 1 ? selected : allShown, isPart: selection.count > 1, in: photos)
+        finder?.onFound = { [weak self] in self?.showFound() }
+        showFound()
+    }
+
+    private func showFound() {
+        let old = found
+        found = [:]
+        for group in finder?.found ?? [] {
+            let ids = group.flatMap(\.photos).map(\.id).filter { shownPlaces[$0] != nil }.sorted { shownPlaces[$0]! < shownPlaces[$1]! }
+            for (k, id) in ids.enumerated() { found[id] = Stacks.Place(stack: 0, number: k + 1, count: ids.count, isTop: false, isOpen: true) }
+        }
+        if found != old { grid?.refresh(Array(Set(old.keys).union(found.keys))) }
     }
 
     func closeStacking() {
         finder?.stop()
         finder = nil
+        showFound()
         takeKeys()
     }
 

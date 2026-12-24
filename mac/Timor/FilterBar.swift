@@ -19,7 +19,6 @@ struct FilterBar: View {
 
     @ObservedObject var library: Library
     @State private var field = Filter.Field.date
-    @State private var place = Filter.Field.folder
     @State private var valuesHeight = 26.0
     @State private var name = ""
     @FocusState private var focus: Focus?
@@ -47,7 +46,7 @@ struct FilterBar: View {
             case .text: text
             case .attribute: attribute
             case .metadata: values(Filter.Field.metadata, $field)
-            case .location: values(Filter.Field.location, $place)
+            case .location: values(Filter.Field.location, $library.openLocation)
             }
             let parts = filter.parts { library.words(for: Photo.Label(rawValue: $0) ?? .none) }
             if !parts.isEmpty {
