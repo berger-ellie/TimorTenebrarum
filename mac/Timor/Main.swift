@@ -119,7 +119,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             if mine { item.target = self }
             return item
         }
-        menu("Timor", [item("Hide Timor", #selector(NSApplication.hide(_:)), "h", mine: false), .separator(),
+        menu("Timor", [item("About Timor", #selector(showAbout)), .separator(),
+                       item("Hide Timor", #selector(NSApplication.hide(_:)), "h", mine: false), .separator(),
                        item("Quit Timor", #selector(NSApplication.terminate(_:)), "q", mine: false)])
         menu("File", [item("Import folder…", #selector(importFolder), "i"), .separator(),
                       item("Rename…", #selector(renamePhotos), "r"), item("Undo the last rename", #selector(undoRename)), .separator(),
@@ -163,6 +164,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func typeTag() { library.typeTag() }
     @objc private func makeFavorite() { library.makeFavorite() }
     @objc private func removePhotos() { library.removeSelected() }
+    /// With what its license asks for: who made the film data, and the terms.
+    @objc private func showAbout() {
+        let text = NSMutableAttributedString(), style = NSMutableParagraphStyle()
+        style.alignment = .center
+        for (words, link) in [("The engine is ", nil), ("darktable", "https://www.darktable.org"), (", under the GNU GPL 3.\n\nFilm looks: ", nil),
+                              ("spektrafilm by Andrea Volpato", "https://github.com/andreavolpato/spektrafilm"), ("\n", nil),
+                              ("Licensed CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/")] as [(String, String?)] {
+            var look: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor, .paragraphStyle: style]
+            look[.link] = link.flatMap(URL.init(string:))
+            text.append(NSAttributedString(string: words, attributes: look))
+        }
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: text])
+    }
+
     @objc private func setMode(_ item: NSMenuItem) { library.show(Library.Mode.allCases[item.tag]) }
     @objc private func toggleZoom() { if library.tab == .adjust { library.editor.toggleZoom() } else { library.zoom.toggle() } }
     @objc private func toggleOriginal() { library.editor.setOriginal(!library.editor.showsOriginal) }

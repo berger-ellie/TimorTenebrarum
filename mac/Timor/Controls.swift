@@ -32,8 +32,9 @@ struct ControlSlider: View {
 
     static func format(_ control: tt_control) -> NumberFormat {
         switch control {
-        case TT_EXPOSURE, TT_MIDDLE: .stops
+        case TT_EXPOSURE, TT_MIDDLE, TT_FILM_EXPOSURE, TT_FILM_PUSH: .stops
         case TT_TEMPERATURE: .kelvin
+        case TT_SHARP_RADIUS: .exact(unit: " px", signed: false)
         default: Adjust.range(control).upperBound == 360 ? .degrees : Adjust.range(control).lowerBound == 0 ? .plain : .signed
         }
     }
@@ -91,7 +92,7 @@ enum NumberFormat: Equatable {
         return Float(number.replacingOccurrences(of: ",", with: ".")).flatMap { $0.isFinite ? $0 : nil }
     }
 
-    var step: Float { self == .stops ? 0.1 : self == .kelvin ? 50 : 1 }
+    var step: Float { self == .stops || self == .exact(unit: " px", signed: false) ? 0.1 : self == .kelvin ? 50 : 1 }
 }
 
 // MARK: numbers

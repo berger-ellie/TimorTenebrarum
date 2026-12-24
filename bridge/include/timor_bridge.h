@@ -132,6 +132,28 @@ typedef enum tt_control {
   TT_SOFTNESS,             // of the color curves, 0 to 100
   TT_POINT_COLOR,
   TT_GRAY_LAST,            // 1: the gray mix comes after the color curves and point color
+
+  TT_PRESENCE,
+  TT_TEXTURE, TT_CLARITY,  // contrast of small things, and of large ones
+  TT_DEHAZE,
+
+  TT_FINISH,               // the switch of Detail and finish
+  TT_NOISE,                // how much of it goes away, 0 to 100
+  TT_NOISE_BRIGHTNESS, TT_NOISE_COLOR, // and how much of that in each, 0 to 100
+  TT_SHARPNESS,            // 0 to 100
+  TT_SHARP_RADIUS,         // 0.5 to 5 pixels of the photo
+  TT_SHARP_THRESHOLD,      // 0 to 100, leaves out what has less contrast than that
+  TT_LUT_STRENGTH,         // 0 to 100
+  TT_GRAIN, TT_GRAIN_SIZE, // both 0 to 100
+  TT_VIGNETTE,             // 100 makes the edges dark, -100 bright
+  TT_VIGNETTE_SIZE,        // how far it reaches from the corners to the middle, 0 to 100
+  TT_VIGNETTE_SOFTNESS,    // 0 to 100
+  // what the chosen film does. Without one these change nothing
+  TT_FILM_EXPOSURE,        // -3 to 3 stops more light on the film
+  TT_FILM_PUSH,            // developed for longer or shorter, -2 to 2 stops
+  TT_FILM_GLOW, TT_FILM_GRAIN, // 0 to 200, where 100 is as this film has it
+  TT_PRINT_BRIGHTNESS, TT_PRINT_CONTRAST, // of the paper, for films that are printed
+  TT_PRINT_WARMTH, TT_PRINT_TINT, // blue to yellow, green to magenta
   TT_CONTROLS
 } tt_control;
 
@@ -183,17 +205,37 @@ typedef struct tt_point {
   float range;             // 0 to 100
 } tt_point;
 
+#define TT_NAME 256
+#define TT_STOCK 64
+
 typedef struct tt_adjust {
   float values[TT_CONTROLS];
   tt_shape curves[TT_CURVES];
   tt_point points[TT_POINTS];
+  char lut[TT_NAME];       // as tt_add_lut() tells, or "" for none
+  // the id of a tt_stock, or "" for none. A film takes the place of the tone mapping
+  // and its contrast, whose values stay as they are for when it is taken out again
+  char film[TT_STOCK];
+  char paper[TT_STOCK];    // "" for the one the film is usually printed on
 } tt_adjust;
 
 /* A part of the adjustments: a tt_control, or one of these. */
 #define TT_PART_CURVE(curve) (TT_CONTROLS + (int32_t)(curve))
 #define TT_PART_POINT(number) (TT_PART_CURVE(TT_CURVES) + (int32_t)(number)) // what it does
 #define TT_PART_RANGE(number) (TT_PART_POINT(TT_POINTS) + (int32_t)(number)) // and to which colors
-#define TT_PARTS TT_PART_RANGE(TT_POINTS)
+#define TT_PART_LUT TT_PART_RANGE(TT_POINTS) // which one
+#define TT_PART_FILM (TT_PART_LUT + 1)
+#define TT_PART_PAPER (TT_PART_LUT + 2)
+#define TT_PARTS (TT_PART_LUT + 3)
+
+/* A film, or a paper that films are printed on. */
+typedef struct tt_stock {
+  char id[TT_STOCK];       // never changes
+  char name[TT_STOCK];     // as people know it, like "Kodak Portra 400"
+  bool paper;
+  bool slide;              // a film that is not printed, but seen as it is
+  bool gray;               // black and white
+} tt_stock;
 
 /* What the engine has to say about one curve of the open photo. */
 typedef struct tt_curve_photo {
@@ -364,6 +406,19 @@ void tt_wheel_color(float hue, float strength, float rgb[3]);
 /* The light of a temperature and tint, as CIE 1931 x and y, and back. Any thread. */
 void tt_white_to_xy(float temperature, float tint, float *x, float *y);
 void tt_xy_to_white(float x, float y, float *temperature, float *tint);
+/* A look from a .cube or .png file. The engine keeps a copy in its own folder and gives
+ * it a name for tt_adjust, which ends with the file's own name after a "/". Returns
+ * NULL, or in plain words why the file can't be used. Any thread. */
+const char *tt_add_lut(tt_engine *engine, const char *path, char name[TT_NAME]);
+bool tt_has_lut(tt_engine *engine, const char *name); // or has the copy been deleted?
+bool tt_lut(tt_engine *engine, int number, char name[TT_NAME]); // all there are, from 0 on
+
+/* The films and papers that there is data for, from 0 on; first the films, then the
+ * papers. NULL after the last one, and always if the data is not there. They stay
+ * valid until tt_stop(); there are none before started() is called. */
+const tt_stock *tt_film(tt_engine *engine, int number);
+/* What this film is printed on if nothing else is chosen; NULL for slides. */
+const tt_stock *tt_film_paper(tt_engine *engine, const char *film);
 /* "exposure" for TT_EXPOSURE and so on, and which values it can have. */
 const char *tt_control_name(tt_control control, float *lowest, float *highest);
 
