@@ -17,6 +17,7 @@
 #include "live_scopes.h"
 #include "library.h"
 #include "lut.h"
+#include "objects.h"
 #include "spots.h"
 
 #include "common/colorspaces.h"
@@ -291,6 +292,8 @@ struct tt_engine
   dt_imgid_t curves_of; // the photo it has heard about
   gboolean find_color;
   float color_x, color_y;
+  float *clicks; // for tt_find_object(), or NULL; three numbers for each
+  int click_count;
 
   // only the engine's thread uses the rest
   tt_places places; // as the window knows them, or without a photo
@@ -440,6 +443,7 @@ static void _close_photo(tt_engine *e)
   e->adjust = NULL;
   e->imgid = NO_IMGID;
   e->adjusted = e->unstored = e->original = e->find_white = e->find_color = e->scopes_due = FALSE;
+  g_clear_pointer(&e->clicks, g_free);
   e->shown_range = e->shown_mask = -1;
   e->curves_area = 0;
   e->mask_due = FALSE;
@@ -683,8 +687,10 @@ static picture_t _mask_in(const dt_dev_pixelpipe_t *pipe, const dt_iop_module_t 
 /* The photo as the module at this place in the order gets it, the longer side with this many
  * pixels. Exposure and the tone equalizer can be left out. With a module, it is only
  * wanted for that one to run: if it finds an area's mask, this is what is returned, and a
- * haze removal keeps what it finds for itself. */
-static picture_t _picture_before(tt_engine *e, const int order, const gboolean lights, const int size, const dt_iop_module_t *only)
+ * haze removal keeps what it finds for itself. With a place it is not turned, straightened or
+ * cropped, and that gets which part of what the camera recorded it is, as masks count. */
+static picture_t _picture_with(tt_engine *e, const int order, const gboolean lights, const int size, const dt_iop_module_t *only,
+                               float place[4])
 {
   const gboolean mask = only && !dt_iop_module_is(only, "hazeremoval");
   picture_t picture = { NULL };
@@ -707,7 +713,10 @@ static picture_t _picture_before(tt_engine *e, const int order, const gboolean l
     {
       dt_dev_pixelpipe_iop_t *piece = l->data;
       if(piece->module->iop_order >= order
-         || (!lights && (dt_iop_module_is(piece->module, "exposure") || dt_iop_module_is(piece->module, "toneequal"))))
+         || (!lights && (dt_iop_module_is(piece->module, "exposure") || dt_iop_module_is(piece->module, "toneequal")))
+         // rawprepare cuts off what is not picture, and has to
+         || (place && (piece->module->operation_tags() & IOP_TAG_DISTORT) && !dt_iop_module_is(piece->module, "rawprepare"))
+         || (place && dt_iop_module_is(piece->module, "lens")))
         piece->enabled = FALSE;
       if(piece->module != only) continue;
       piece->enabled = TRUE;
@@ -716,6 +725,12 @@ static picture_t _picture_before(tt_engine *e, const int order, const gboolean l
     dt_dev_pixelpipe_get_dimensions(&pipe, e->dev, pipe.iwidth, pipe.iheight,
                                     &pipe.processed_width, &pipe.processed_height);
     const float scale = fminf(1.0f, size / (float)MAX(pipe.processed_width, pipe.processed_height));
+    if(place)
+    {
+      memcpy(place, (float[]){ 0.0f, 0.0f, pipe.processed_width, pipe.processed_height }, sizeof(float) * 4);
+      dt_dev_distort_backtransform_plus(e->dev, &pipe, 0, DT_DEV_TRANSFORM_DIR_ALL, place, 2);
+      for(int k = 0; k < 4; k++) place[k] /= MAX(pipe.iwidth, pipe.iheight);
+    }
     const int width = scale * pipe.processed_width, height = scale * pipe.processed_height;
     const gboolean done = width > 0 && height > 0
       && !dt_dev_pixelpipe_process(&pipe, e->dev, 0, 0, width, height, scale, DT_DEVICE_NONE) && pipe.backbuf;
@@ -739,6 +754,11 @@ static picture_t _picture_before(tt_engine *e, const int order, const gboolean l
   }
   dt_mipmap_cache_release(&raw);
   return picture;
+}
+
+static picture_t _picture_before(tt_engine *e, const int order, const gboolean lights, const int size, const dt_iop_module_t *only)
+{
+  return _picture_with(e, order, lights, size, only, NULL);
 }
 
 /* Haze removal looks for the haziest part of the photo, and from that decides about all of
@@ -927,6 +947,21 @@ static void _find_color(tt_engine *e, const float x, const float y)
   }
   g_free(p.pixels);
   if(e->callbacks.color) e->callbacks.color(e->context, e->imgid, found, hue, chroma, lightness);
+}
+
+/* What was clicked on. The model gets the photo in the light of its white balance and exposure,
+ * but as the camera recorded it, as masks are. */
+static void _find_object(tt_engine *e, const float *clicks, const int count)
+{
+  if(objects_find(e->imgid, clicks, count)) return;
+  objects_photo_t photo = { .id = e->imgid, .turned = dt_image_orientation(&e->dev->image_storage) };
+  const picture_t p = _picture_with(e, bridge_module(e->dev, "channelmixerrgb")->iop_order + 1, TRUE, OBJECTS_SIZE, NULL, photo.place);
+  photo.pixels = p.pixels;
+  photo.width = p.width;
+  photo.height = p.height;
+  if(p.pixels) objects_look(&photo, clicks, count);
+  else if(e->callbacks.object)
+    e->callbacks.object(e->context, &(tt_object){ .photo = e->imgid, .clicks = clicks, .count = 3 * count, .problem = "the photo could not be rendered" });
 }
 
 /* --------------------------------------------------------- masks of areas */
@@ -1411,6 +1446,10 @@ static const char *_start_darktable(tt_engine *e)
     darktable.lib->proxy.histogram.process = _scopes_picture;
   }
   film_begin();
+  // the same folder as the films', see film_folder()
+  char *models = g_build_filename(g_get_user_data_dir(), "darktable", "models", NULL);
+  objects_begin(models, &e->callbacks, e->context);
+  g_free(models);
   areas_begin_masks();
   return library_begin(e->library);
 }
@@ -1503,6 +1542,16 @@ static void *_run(void *data)
       _find_color(e, x, y);
       pthread_mutex_lock(&e->lock);
     }
+    else if(e->clicks && e->dev)
+    {
+      float *clicks = e->clicks;
+      const int count = e->click_count;
+      e->clicks = NULL;
+      pthread_mutex_unlock(&e->lock);
+      _find_object(e, clicks, count);
+      g_free(clicks);
+      pthread_mutex_lock(&e->lock);
+    }
     else if(e->find_white && e->dev)
     {
       const float x = e->white_x, y = e->white_y;
@@ -1562,6 +1611,7 @@ static void *_run(void *data)
   if(!error)
   {
     _close_photo(e);
+    objects_end();
     scopes_end(e->scopes);
     library_end(e->library);
     dt_cleanup();
@@ -1644,6 +1694,8 @@ tt_engine *tt_start(const tt_config *config, const tt_callbacks *callbacks, void
   // cameras' own pictures are fine if they are large enough, but at full size
   // only the engine will do; darktable would take a small one even then
   _add(a, "plugins/lighttable/thumbnail_raw_min_level=8K");
+  _add(a, "--conf");
+  _add(a, "plugins/ai/enabled=TRUE"); // for objects; it never downloads anything by itself
   e->luts = g_build_filename(config->config_dir, "luts", NULL);
   _add(a, "--conf");
   g_ptr_array_add(a, g_strconcat("plugins/darkroom/lut3d/def_path=", e->luts, NULL));
@@ -1682,6 +1734,7 @@ void tt_stop(tt_engine *e)
   g_free(e->open_path);
   g_queue_free_full(e->files, g_free);
   g_queue_free_full(e->works, g_free);
+  g_free(e->clicks);
   g_array_free(e->changes, TRUE);
   g_ptr_array_free(e->arguments, TRUE);
   g_free(e->luts);
@@ -1978,6 +2031,18 @@ void tt_find_color(tt_engine *e, const float x, const float y)
   pthread_mutex_unlock(&e->lock);
 }
 
+void tt_find_object(tt_engine *e, const float *clicks, const int32_t count)
+{
+  pthread_mutex_lock(&e->lock);
+  g_free(e->clicks);
+  e->click_count = MAX(count, 0) / 3;
+  e->clicks = g_malloc(sizeof(float) * 3 * e->click_count + 1); // it is there even without any
+  if(e->click_count) memcpy(e->clicks, clicks, sizeof(float) * 3 * e->click_count);
+  if(e->extra) _interrupt(e);
+  pthread_cond_signal(&e->wake);
+  pthread_mutex_unlock(&e->lock);
+}
+
 void tt_show_range(tt_engine *e, const int32_t point)
 {
   pthread_mutex_lock(&e->lock);
@@ -2104,12 +2169,13 @@ void tt_wait(tt_engine *e)
   pthread_mutex_lock(&e->lock);
   while(!e->over && (e->busy || _leaving(e) || !g_queue_is_empty(e->files) || !g_queue_is_empty(e->works)
                      || (e->unstored && !e->dragging) || (e->find_white && e->dev)
-                     || (e->find_color && e->dev) || _curve_waits(e) || _mask_waits(e, FALSE) || _small_mask_waits(e)
+                     || (e->find_color && e->dev) || (e->clicks && e->dev) || _curve_waits(e) || _mask_waits(e, FALSE) || _small_mask_waits(e)
                      || (e->scopes_due && e->scopes_kinds && !e->dragging)
                      || _next_render(e, &(int){ 0 }) != _NOTHING))
     pthread_cond_wait(&e->idle, &e->lock);
   pthread_mutex_unlock(&e->lock);
   if(e->scopes) scopes_wait(e->scopes);
+  objects_wait();
   library_wait(e->library);
 }
 

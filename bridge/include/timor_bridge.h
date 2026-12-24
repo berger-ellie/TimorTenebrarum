@@ -253,10 +253,11 @@ typedef struct tt_mask {
   /* TT_BRUSH: strokes, one after the other. Each is TT_STROKE numbers and then x, y of
    * every point: 1 if it takes away what was painted before it, else 0; its radius; its
    * softness and its strength, both 0 to 1; how many points.
-   * TT_SHAPE: x, y of every corner. */
+   * TT_SHAPE: x, y of every corner.
+   * TT_OBJECT: the clicks it was found with, as in tt_find_object(); only to go on from. */
   const float *numbers;
   int32_t count;           // of all numbers
-  char object[TT_NAME];    // TT_OBJECT: which one, see tt_find_object()
+  char object[TT_NAME];    // TT_OBJECT: the name that the engine has given it
 } tt_mask;
 #define TT_STROKE 5
 
@@ -318,6 +319,19 @@ typedef struct tt_mask_picture {
   const uint8_t *pixels;
   int32_t width, height;   // without space between the rows
 } tt_mask_picture;
+
+/* What a click says about an object, the third of its numbers. Two corners make a box that
+ * the whole of it is in. */
+typedef enum tt_click { TT_CLICK_OUT, TT_CLICK_IN, TT_CLICK_CORNER } tt_click;
+
+/* The answer to tt_find_object(). */
+typedef struct tt_object {
+  int32_t photo;
+  const char *name;        // for tt_mask; NULL if there is nothing
+  const float *clicks;     // what the question was
+  int32_t count;
+  const char *problem;     // if the model could not be used
+} tt_object;
 
 /* A part of the adjustments: a tt_control, or one of these. */
 #define TT_PART_CURVE(curve) (TT_CONTROLS + (int32_t)(curve))
@@ -434,6 +448,8 @@ typedef struct tt_callbacks {
   void (*places)(void *context, const tt_places *places);
   // see tt_show_mask() and tt_watch_masks(); only valid during the call
   void (*mask)(void *context, const tt_mask_picture *mask);
+  // the answer to tt_find_object(); only valid during the call, on another thread than the rest
+  void (*object)(void *context, const tt_object *object);
   // everything in it is only valid during the call, on another thread than the rest
   void (*scopes)(void *context, const tt_scopes *scopes);
 } tt_callbacks;
@@ -491,6 +507,13 @@ uint64_t tt_set_retouch(tt_engine *engine, int32_t photo, const tt_retouch *reto
  * how far that place is from the spot; returns false if there is none in the frame. */
 bool tt_suggest_source(const tt_frame *frame, float size, const float *points, int32_t count,
                        const float *avoid, int32_t avoid_count, float move[2]);
+/* What object there is where somebody clicked in the open photo: a model for that runs on this
+ * computer. clicks: x, y as in masks and a tt_click for each; count is that of all numbers.
+ * Without any it only looks at the photo already, which takes a moment, and says when it is
+ * done. New clicks before an answer replace the old ones. */
+void tt_find_object(tt_engine *engine, const float *clicks, int32_t count);
+/* Whether the model is there, see object-data.sh. */
+bool tt_can_find_objects(tt_engine *engine);
 /* As tt_focus_control(), for a control of this area. */
 void tt_focus_area(tt_engine *engine, int32_t area, int32_t part);
 /* Tell mask() about this area's mask, now and whenever it has changed, also during a

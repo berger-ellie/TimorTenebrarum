@@ -19,6 +19,7 @@
  */
 
 #include "masks.h"
+#include "objects.h"
 
 #include "common/darktable.h"
 #include "common/math.h"
@@ -53,7 +54,7 @@ void masks_valid(tt_mask *m, float *numbers)
   m->object[TT_NAME - 1] = '\0';
   if(m->kind == TT_RADIAL)
     for(int k = 2; k < 4; k++) m->values[k] = CLAMP(m->values[k], 1e-4f, 100.0f);
-  if(m->kind != TT_BRUSH && m->kind != TT_SHAPE) m->count = 0;
+  if(m->kind != TT_BRUSH && m->kind != TT_SHAPE && m->kind != TT_OBJECT) m->count = 0;
   m->count = numbers ? MAX(m->count, 0) : 0;
   for(int k = 0; k < m->count; k++) numbers[k] = _finite(numbers[k], -1e7f, 1e7f, 0.0f);
   int end = 0;
@@ -70,6 +71,7 @@ void masks_valid(tt_mask *m, float *numbers)
   }
   if(m->kind == TT_BRUSH) m->count = end;
   if(m->kind == TT_SHAPE) m->count &= ~1;
+  if(m->kind == TT_OBJECT) m->count -= m->count % 3;
   m->numbers = m->count ? numbers : NULL;
 }
 
@@ -371,6 +373,8 @@ static float _sharpest(const masks_of_t *of)
     const float *v = m->values;
     float edge = blur;
     if(m->kind == TT_LINEAR) edge = hypotf(v[2] - v[0], v[3] - v[1]);
+    // more pixels than it has do not make it sharper
+    if(m->kind == TT_OBJECT) edge = fmaxf(blur, PIXELS_FOR_AN_EDGE / OBJECTS_SIZE);
     if(m->kind == TT_RADIAL) edge = of->feather / 100.0f * fminf(v[2], v[3]);
     if(m->kind == TT_BRUSH)
       for(int s = 0; s < m->count; s += TT_STROKE + 2 * (int)m->numbers[s + 4])
@@ -432,6 +436,7 @@ static masks_picture_t _picture(const masks_of_t *of, const int longest)
       case TT_RADIAL: _radial(m->values, of->feather, width, height, longest, out); break;
       case TT_BRUSH: _brush(m, width, height, longest, out); break;
       case TT_SHAPE: _shape(m, width, height, longest, out); break;
+      case TT_OBJECT: objects_draw(m->object, width, height, longest, out); break;
       default: break;
     }
     if(m->kind != TT_LINEAR && m->kind != TT_RADIAL) _blur(out, width, height, _sigma(of->feather) * longest);

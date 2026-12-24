@@ -23,6 +23,7 @@
 #include "areas.h"
 #include "adjust.h"
 #include "masks.h"
+#include "objects.h"
 #include "spots.h"
 
 #include "common/colorspaces_inline_conversions.h"
@@ -208,12 +209,25 @@ static void _add_words(GString *text, const char *name, const char *words)
   g_free(escaped);
 }
 
+/* The pictures of all objects in it, each once. */
+static void _add_objects(const areas_list_t *list, GString *text)
+{
+  GHashTable *there = g_hash_table_new(g_str_hash, g_str_equal);
+  for(int k = 0; k < list->count; k++)
+    for(int m = 0; m < list->area[k].mask_count; m++)
+    {
+      const tt_mask *mask = &list->area[k].masks[m];
+      if(mask->kind == TT_OBJECT && mask->object[0] && g_hash_table_add(there, (void *)mask->object)) objects_as_text(mask->object, text);
+    }
+  g_hash_table_destroy(there);
+}
+
 /* A line for each area, for each of its masks and for its adjustments, as in
  *   area id=1 on=1 feather=50 opacity=100 inverted=0 name=Sky
  *   mask kind=linear use=add inverted=0 values=0.5,0.1,0.5,0.4
  *   adjust exposure=-0.5
  * What comes first in it is the photo's size, which masks are drawn for, and last what is
- * retouched. */
+ * retouched and what the objects look like. */
 static char *_as_text(const areas_t *s, const areas_list_t *list)
 {
   GString *text = g_string_new(NULL);
@@ -242,6 +256,7 @@ static char *_as_text(const areas_t *s, const areas_list_t *list)
     g_free(adjust);
   }
   spots_as_text(&list->retouch, text);
+  _add_objects(list, text);
   return g_string_free(text, FALSE);
 }
 
@@ -285,7 +300,7 @@ static areas_list_t *_from_text(const char *text, const tt_adjust *start, float 
       area.id = 0;
     }
     if(!*line) break;
-    if(spots_from_line(*line, &list->retouch)) continue;
+    if(spots_from_line(*line, &list->retouch) || objects_from_line(*line)) continue;
     if(is_area)
       area = (tt_area){ .opacity = 100.0f, .adjust = start ? *start : (tt_adjust){ { 0 } } };
     if(g_str_has_prefix(*line, "adjust ") && area.id && start)

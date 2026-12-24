@@ -21,6 +21,8 @@
  *   retouch    healing and cloning on a picture with dust, and where to take it from
  *   spots PHOTO    the same photo with a hundred spots: opened again, exported, and how long
  *                  that takes
+ *   objects    clicking on things in a made up picture, with the model from object-data.sh.
+ *                  With a LIBRARY, a second run finds what the first one has selected there
  *   speed PHOTO    how long steps take, of sliders and of masks
  *   -v         also print what is right
  */
@@ -628,6 +630,18 @@ static void same(const char *path)
   for(int k = 0; k < 4; k++) memcpy(half + 2 * k, corners[k], sizeof(float) * 2);
   for(size_t k = 0; k < sizeof(SLIDERS) / sizeof(SLIDERS[0]); k++)
   {
+    const char *what = SLIDERS[k].what;
+    // a photo of 46 megapixels that is made small has no use for more sharpness
+    const bool close = !strcmp(what, "sharpness");
+    tt_frame *before = none;
+    if(close)
+    {
+      set_areas(NULL, 0);
+      set(&plain);
+      tt_set_view(e, &(tt_view){ 1600, 1000, 1, 0.5, 0.5 });
+      tt_wait(e);
+      before = shot();
+    }
     tt_adjust a = photo.start;
     change(&a, SLIDERS[k].values);
     for(int c = 0; c < 6; c++)
@@ -645,10 +659,9 @@ static void same(const char *path)
     tt_frame *over = shot();
     double mean, did, outside, inside;
     const double most = difference(whole, over, &mean);
-    difference(whole, none, &did);
+    difference(whole, before, &did);
     // these three go by brightness and by the haze's color, and what an area gets is corrected
     // for the photo's light already
-    const char *what = SLIDERS[k].what;
     const bool light = photo.raw && (!strcmp(what, "highlights") || !strcmp(what, "shadows and blacks") || !strcmp(what, "dehaze"));
     const double allowed = fmax((light ? 0.35 : 0.02) * did, 1e-4);
     CHECK(did > 0.0001 && mean < allowed, "%s: an area over everything as the photo: at most %.4f, mean %.5f of %.5f",
@@ -656,9 +669,15 @@ static void same(const char *path)
     one.masks[0] = shape(half, 8);
     set_areas(&one, 1);
     tt_frame *left = shot();
-    part_differs(left, none, 0.5 + EDGE, 1, &outside);
+    part_differs(left, before, 0.5 + EDGE, 1, &outside);
     part_differs(left, whole, 0, 0.5 - EDGE, &inside);
     CHECK(outside < 1e-5 && inside < allowed, "%s: only in the left half: mean %.6f outside, %.5f inside", what, outside, inside);
+    if(close)
+    {
+      tt_set_view(e, &(tt_view){ 1600, 1000, 0, 0.5, 0.5 });
+      tt_wait(e);
+      tt_frame_release(before);
+    }
     tt_frame_release(left);
     tt_frame_release(over);
     tt_frame_release(whole);
@@ -752,7 +771,8 @@ static bool equal_areas(const tt_area *a, const tt_area *b)
   for(int k = 0; k < a->mask_count; k++)
   {
     const tt_mask *m = &a->masks[k], *n = &b->masks[k];
-    if(m->kind != n->kind || m->use != n->use || m->inverted != n->inverted || m->count != n->count) return false;
+    if(m->kind != n->kind || m->use != n->use || m->inverted != n->inverted || m->count != n->count
+       || strcmp(m->object, n->object)) return false;
     for(int i = 0; i < 8; i++) if(!near(m->values[i], n->values[i])) return false;
     for(int i = 0; i < m->count; i++) if(!near(m->numbers[i], n->numbers[i])) return false;
   }
@@ -1377,6 +1397,183 @@ static void many_spots(const char *path)
   tt_frame_release(again);
 }
 
+/* ---------------------------------------------------------------- objects */
+
+static struct { int came; char name[TT_NAME], problem[200]; int count; float first; } object;
+
+static void on_object(void *c, const tt_object *o)
+{
+  object.came++;
+  snprintf(object.name, sizeof(object.name), "%s", o->name ? o->name : "");
+  snprintf(object.problem, sizeof(object.problem), "%s", o->problem ? o->problem : "");
+  object.count = o->count;
+  object.first = o->count ? o->clicks[0] : -1;
+}
+
+/* two balls and a box on a table, pixels in a picture of WIDE x HIGH */
+static const float BALL[2][3] = { { 330, 420, 130 }, { 850, 300, 90 } }, BOX[4] = { 700, 520, 980, 680 };
+
+static bool on_ball(const int k, const float x, const float y)
+{
+  return hypotf(x - BALL[k][0], y - BALL[k][1]) < BALL[k][2];
+}
+
+static bool on_box(const float x, const float y)
+{
+  return x > BOX[0] && x < BOX[2] && y > BOX[1] && y < BOX[3];
+}
+
+static void things_color(const int x, const int y, float rgb[3])
+{
+  static const float colors[4][3] = { { 0.5f, 0.05f, 0.04f }, { 0.05f, 0.15f, 0.5f }, { 0.5f, 0.35f, 0.05f }, { 0.25f, 0.25f, 0.24f } };
+  const int what = on_ball(0, x, y) ? 0 : on_ball(1, x, y) ? 1 : on_box(x, y) ? 2 : 3;
+  float light = 0.8f + 0.4f * y / HIGH;
+  if(what < 2)
+  {
+    // lit from the top left
+    const float dx = (x - BALL[what][0]) / BALL[what][2], dy = (y - BALL[what][1]) / BALL[what][2];
+    light = 0.25f + 0.9f * fmaxf(0.0f, (sqrtf(fmaxf(1.0f - dx * dx - dy * dy, 0.0f)) - 0.6f * dx - 0.6f * dy) / 1.31f);
+  }
+  const float noise = 1.0f + 0.03f * sinf(12.9898f * x + 78.233f * y);
+  for(int c = 0; c < 3; c++) rgb[c] = colors[what][c] * light * noise;
+}
+
+static const char *ask(const float *clicks, const int count)
+{
+  object.came = 0;
+  tt_find_object(e, clicks, 3 * count);
+  tt_wait(e);
+  return object.name;
+}
+
+/* How well the mask of an area fits: what both select, as a part of what one of them does. */
+static double fits(const tt_area *a, const bool balls[2], const bool box)
+{
+  mask_now.came = 0;
+  set_areas(a, 1);
+  tt_show_mask(e, a->id);
+  tt_wait(e);
+  tt_show_mask(e, -1);
+  if(!mask_now.came) return -1;
+  size_t both = 0, any = 0;
+  for(int y = 0; y < mask_now.height; y++)
+    for(int x = 0; x < mask_now.width; x++)
+    {
+      const float at_x = (x + 0.5f) * WIDE / mask_now.width - 0.5f, at_y = (y + 0.5f) * HIGH / mask_now.height - 0.5f;
+      const bool is = (balls[0] && on_ball(0, at_x, at_y)) || (balls[1] && on_ball(1, at_x, at_y)) || (box && on_box(at_x, at_y));
+      const bool selected = mask_now.pixels[(size_t)y * mask_now.width + x] > 127;
+      both += is && selected;
+      any += is || selected;
+    }
+  return any ? (double)both / any : 0;
+}
+
+static tt_mask thing(const char *name)
+{
+  tt_mask m = { .kind = TT_OBJECT };
+  snprintf(m.object, sizeof(m.object), "%s", name);
+  return m;
+}
+
+static void objects(void)
+{
+  static const bool NONE[2] = { 0, 0 }, FIRST[2] = { 1, 0 }, BOTH[2] = { 1, 1 };
+  grid view[3], file[3], second[3];
+  double most, mean;
+  char path[1100];
+  snprintf(path, sizeof(path), "%s/things.pfm", work);
+  if(access(path, F_OK)) write_pfm(path, WIDE, HIGH, things_color);
+  if(!open_photo(path)) { printf("%s cannot be opened\n", path); failures++; return; }
+  printf("objects, %d areas are there already\n", areas_count);
+  if(areas_count)
+  {
+    const double fit = fits(&areas_then[0], BOTH, false);
+    CHECK(fit > 0.96, "the area from the last time fits: %.3f", fit);
+  }
+  set_areas(NULL, 0);
+  set(&photo.start);
+  tt_frame *none = shot();
+  if(!tt_can_find_objects(e)) { printf("  there is no model to find objects with, see object-data.sh\n"); return; }
+
+  const double start = now_ms();
+  ask(NULL, 0);
+  printf("  looking at the photo: %.0f ms\n", now_ms() - start);
+  CHECK(object.came == 1 && !object.name[0] && !object.problem[0] && !object.count, "it has looked at the photo: %d answers, %s", object.came, object.problem);
+
+  const float first[] = { BALL[0][0] / WIDE, BALL[0][1] / WIDE, TT_CLICK_IN }, blue[] = { BALL[1][0] / WIDE, BALL[1][1] / WIDE, TT_CLICK_IN };
+  const float both[] = { first[0], first[1], first[2], blue[0], blue[1], blue[2] };
+  const float around[] = { (BOX[2] + 20) / WIDE, (BOX[1] - 20) / WIDE, TT_CLICK_CORNER, (BOX[0] - 20) / WIDE, (BOX[3] + 20) / WIDE, TT_CLICK_CORNER };
+  char red[TT_NAME], other[TT_NAME];
+  tt_area a = area(3);
+  a.mask_count = 1;
+  const double before = now_ms();
+  a.masks[0] = thing(ask(first, 1));
+  printf("  one click: %.0f ms\n", now_ms() - before);
+  snprintf(red, sizeof(red), "%s", object.name);
+  double fit = fits(&a, FIRST, false);
+  CHECK(red[0] && object.count == 3 && object.first == first[0] && fit > 0.97, "a click on the red ball selects it: %.3f %s", fit, object.problem);
+  CHECK(!strcmp(ask(first, 1), red), "the same click finds the same");
+
+  a.masks[0] = thing(ask(both, 2));
+  fit = fits(&a, BOTH, false);
+  CHECK(fit > 0.97, "clicks on both balls select both: %.3f", fit);
+  a.masks[0] = thing(ask(around, 2));
+  fit = fits(&a, NONE, true);
+  CHECK(fit > 0.97, "corners around the box select it: %.3f", fit);
+
+  // only the last one counts
+  object.came = 0;
+  tt_find_object(e, first, 3);
+  tt_find_object(e, both, 6);
+  tt_find_object(e, blue, 3);
+  tt_wait(e);
+  CHECK(object.came >= 1 && object.came <= 3 && object.first == blue[0] && object.name[0], "the last answer is for the last question");
+  snprintf(other, sizeof(other), "%s", object.name);
+
+  a.mask_count = 2;
+  a.masks[0] = thing(red);
+  a.masks[0].numbers = first;
+  a.masks[0].count = 3;
+  a.masks[1] = thing(other);
+  fit = fits(&a, BOTH, false);
+  CHECK(fit > 0.97, "two objects in one area: %.3f", fit);
+  a.masks[1].use = TT_INTERSECT;
+  fit = fits(&a, NONE, false);
+  CHECK(fit == 0, "what is in both of them is nothing: %.3f", fit);
+  a.masks[1].use = TT_ADD;
+  a.adjust.values[TT_EXPOSURE] = -1;
+  set_areas(&a, 1);
+  tt_frame *with = shot();
+  cells(view);
+  difference(none, with, &mean);
+  close_photo();
+  open_photo(path);
+  CHECK(areas_count == 1 && equal_areas(&a, &areas_then[0]), "the area is there again");
+  tt_frame *again = shot();
+  most = difference(with, again, NULL);
+  CHECK(mean > 0.001 && most < 0.004, "opened again, it is the same picture: at most %.5f, the area does %.4f", most, mean);
+  const int32_t id = photo.id;
+  exported(file);
+  mean = cells_differ(view, file, &most);
+  CHECK(mean < 0.004, "the export looks the same: mean %.4f", mean);
+  queued(path, id, second);
+  mean = cells_differ(file, second, &most);
+  CHECK(mean < 0.001 && most < 0.02, "and so does one from the queue: mean %.5f, at most %.4f", mean, most);
+
+  open_photo(path);
+  tt_area lost = area(3);
+  lost.mask_count = 1;
+  lost.masks[0] = thing("0123456789abcdef");
+  lost.adjust.values[TT_EXPOSURE] = -1;
+  set_areas(&lost, 1);
+  tt_frame *nothing = shot();
+  CHECK(difference(none, nothing, NULL) == 0, "an object that is not there selects nothing");
+  set_areas(&a, 1); // for the next run
+  close_photo();
+  tt_frame *const frames[] = { none, with, again, nothing };
+  for(int k = 0; k < 4; k++) tt_frame_release(frames[k]);
+}
+
 int main(int argc, char **argv)
 {
   if(argc < 5) return 2;
@@ -1391,7 +1588,7 @@ int main(int argc, char **argv)
                                .library = library ? library : ":memory:" };
   const tt_callbacks callbacks = { .started = on_started, .opened = on_opened_areas, .frame = on_frame, .adjusted = on_adjusted,
                                    .saved = on_saved, .thumbnail = on_thumbnail, .places = on_places, .mask = on_mask,
-                                   .color = on_color, .curve = on_curve };
+                                   .color = on_color, .curve = on_curve, .object = on_object };
   e = tt_start(&settings, &callbacks, NULL);
   if(!e) return 2;
   tt_set_headroom(e, 1000);
@@ -1407,6 +1604,7 @@ int main(int argc, char **argv)
     else if(!strcmp(argv[k], "places") && k + 1 < argc) where(argv[++k]);
     else if(!strcmp(argv[k], "retouch")) retouch();
     else if(!strcmp(argv[k], "spots") && k + 1 < argc) many_spots(argv[++k]);
+    else if(!strcmp(argv[k], "objects")) objects();
     else if(!strcmp(argv[k], "speed") && k + 1 < argc)
     {
       tt_set_headroom(e, 1);
