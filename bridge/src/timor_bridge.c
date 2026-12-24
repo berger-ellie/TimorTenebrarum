@@ -1976,11 +1976,11 @@ static void *_run(void *data)
   pthread_setname_np("timor engine");
   pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
   const char *error = _start_darktable(e);
-  int count = 0;
-  dt_imgid_t *again = error ? NULL : looks_again(&count);
+  int again_count = 0;
+  dt_imgid_t *again = error ? NULL : looks_again(&again_count);
   pthread_mutex_lock(&e->lock);
   e->again = again;
-  e->again_count = count;
+  e->again_count = again_count;
   pthread_mutex_unlock(&e->lock);
   if(e->callbacks.started) e->callbacks.started(e->context, error);
 

@@ -8,6 +8,7 @@ set -e -o pipefail
 here=${0:a:h}; cd $here
 : ${ENGINE_BUILD:?set ENGINE_BUILD, see README.md} ${ENGINE_PREFIX:?set ENGINE_PREFIX, see README.md} ${DEPS_PREFIX:?set DEPS_PREFIX, see README.md}
 out=${BUILD_DIR:-../build}; mkdir -p $out; out=${out:a}
+rm -f $out/libtimorbridge.dylib # or an app would get the old one after an error here
 # the same compiler settings as darktable's own code
 how=$(ninja -C $ENGINE_BUILD -t commands darktable-mcp)
 compile() { # NAME LIKE: compile src/NAME as darktable compiles its LIKE
