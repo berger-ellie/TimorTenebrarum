@@ -27,6 +27,7 @@
 #include "adjust.h"
 #include "curves.h"
 #include "library.h"
+#include "lut.h"
 
 #include "common/chromatic_adaptation.h"
 #include "common/colorspaces_inline_conversions.h"
@@ -86,6 +87,23 @@ static const struct { const char *name; float low, high, start; } CONTROLS[TT_CO
   [TT_SOFTNESS] = { "softness", 0, 100, 0 },
   [TT_POINT_COLOR] = { "point-color", 0, 1, 1 },
   [TT_GRAY_LAST] = { "gray-last", 0, 1, 0 },
+  [TT_PRESENCE] = { "presence", 0, 1, 1 },
+  [TT_TEXTURE] = { "texture", -100, 100, 0 },
+  [TT_CLARITY] = { "clarity", -100, 100, 0 },
+  [TT_DEHAZE] = { "dehaze", -100, 100, 0 },
+  [TT_FINISH] = { "finish", 0, 1, 1 },
+  [TT_NOISE] = { "noise", 0, 100, 0 },
+  [TT_NOISE_BRIGHTNESS] = { "noise-brightness", 0, 100, 100 },
+  [TT_NOISE_COLOR] = { "noise-color", 0, 100, 100 },
+  [TT_SHARPNESS] = { "sharpness", 0, 100, 0 },
+  [TT_SHARP_RADIUS] = { "sharp-radius", 0.5, 5, 2 },
+  [TT_SHARP_THRESHOLD] = { "sharp-threshold", 0, 100, 10 },
+  [TT_LUT_STRENGTH] = { "lut-strength", 0, 100, 100 },
+  [TT_GRAIN] = { "grain", 0, 100, 0 },
+  [TT_GRAIN_SIZE] = { "grain-size", 0, 100, 50 },
+  [TT_VIGNETTE] = { "vignette", -100, 100, 0 },
+  [TT_VIGNETTE_SIZE] = { "vignette-size", 0, 100, 50 },
+  [TT_VIGNETTE_SOFTNESS] = { "vignette-softness", 0, 100, 50 },
 };
 
 static const char *CURVES[TT_CURVES] = {
@@ -94,6 +112,7 @@ static const char *CURVES[TT_CURVES] = {
   [TT_HUE_SAT] = "hue-sat", [TT_HUE_LUM] = "hue-lum", [TT_LUM_SAT] = "lum-sat", [TT_SAT_SAT] = "sat-sat",
   [TT_SAT_LUM] = "sat-lum" };
 #define POINT "point-" // and its number from 1
+#define LUT_NAME "lut"
 
 /* darktable's own modules, and then the copies in the order they work in. Those
  * from CHROMA on follow after color balance rgb, those from DARKER on after the tone
@@ -101,6 +120,7 @@ static const char *CURVES[TT_CURVES] = {
 typedef enum _which_t
 {
   EXPOSURE, TONES, WHITE, COLORS, FILMIC, SIGMOID, AGX, LUM_SAT,
+  NOISE, HAZE, DETAILS, SHARPEN, GRAINS, LUT, VIGNETTE,
   CHROMA, HUES, SATURATIONS, SELECT, POINTS = SELECT + TT_POINTS, SHOW = POINTS + TT_POINTS, LAST_GRAY,
   DARKER, CURVE, CHANNELS, BRIGHTER,
   MODULES
@@ -112,6 +132,8 @@ static const struct { const char *op, *name; } NAMES[MODULES] = {
   [EXPOSURE] = { "exposure" }, [TONES] = { "toneequal" }, [WHITE] = { "channelmixerrgb" },
   [COLORS] = { "colorbalancergb" }, [FILMIC] = { "filmicrgb" }, [SIGMOID] = { "sigmoid" }, [AGX] = { "agx" },
   [LUM_SAT] = { "colorzones" },
+  [NOISE] = { "denoiseprofile" }, [HAZE] = { "hazeremoval" }, [DETAILS] = { "contrastntexture" },
+  [SHARPEN] = { "sharpen" }, [GRAINS] = { "grain" }, [LUT] = { "lut3d" }, [VIGNETTE] = { "vignette" },
   [CHROMA] = { "satcurvergb", "chroma" },
   [HUES] = { "colorzones", "hue curves" },
   [SATURATIONS] = { "satcurvergb", "saturation curves" },
@@ -539,6 +561,7 @@ void adjust_valid(tt_adjust *v)
   for(int c = 0; c < TT_CONTROLS; c++) v->values[c] = _valid(c, v->values[c]);
   for(int c = 0; c < TT_CURVES; c++) curves_valid(c, &v->curves[c]);
   for(int p = 0; p < TT_POINTS; p++) _valid_point(&v->points[p]);
+  lut_valid(v->lut);
 }
 
 /* What there is to do: panels that are switched off do nothing, and neither do curves
@@ -552,7 +575,9 @@ static void _effective(const adjust_t *a, const tt_adjust *from, tt_adjust *to)
                                           { TT_WHITE_BALANCE, TT_WHITE_CHOSEN, TT_TINT },
                                           { TT_COLOR, TT_BLACK_AND_WHITE, TT_HIGHS_REACH },
                                           { TT_COLOR, TT_GRAY_RED, TT_GRAY_BLUE },
-                                          { TT_COLOR, TT_GRAY_LAST, TT_GRAY_LAST } };
+                                          { TT_COLOR, TT_GRAY_LAST, TT_GRAY_LAST },
+                                          { TT_PRESENCE, TT_TEXTURE, TT_DEHAZE },
+                                          { TT_FINISH, TT_NOISE, TT_VIGNETTE_SOFTNESS } };
   for(size_t p = 0; p < G_N_ELEMENTS(panels); p++)
     for(int c = panels[p][1]; v[panels[p][0]] == 0.0f && c <= (int)panels[p][2]; c++)
       v[c] = a->start.values[c];
@@ -564,6 +589,8 @@ static void _effective(const adjust_t *a, const tt_adjust *from, tt_adjust *to)
   v[TT_TONE] = roundf(v[TT_TONE]);
   v[TT_PRESERVE_COLOR] = roundf(v[TT_PRESERVE_COLOR]);
   if(a->raw && v[TT_TONE] == TT_AS_IN_FILE) v[TT_TONE] = TT_SMOOTH; // exactly one is on
+
+  if(v[TT_FINISH] == 0.0f || v[TT_LUT_STRENGTH] == 0.0f) to->lut[0] = '\0';
 
   const gboolean gray = v[TT_BLACK_AND_WHITE] != 0.0f;
   for(int c = 0; c < TT_CURVES; c++)
@@ -666,6 +693,88 @@ static void _put_exposure(dt_iop_module_t *m, void *params, const float stops)
   _put(m, params, "exposure", stops);
   _put(m, params, "compensate_exposure_bias", FALSE);
   _put(m, params, "compensate_hilite_pres", FALSE);
+}
+
+/* -------------------------------------------- presence, detail and finish */
+
+/* Each of these writes what its sliders ask for and tells whether that is anything. */
+
+/* darktable splits what is smaller than about 200 pixels into three bands that fade into
+ * each other: around 100 pixels and more, 20, and 3, in a photo of 7000. Clarity is the
+ * first one, and Texture the others. The finest band is mostly noise, so it gets
+ * less. All of them follow edges, which is why there are no halos. */
+static gboolean _put_details(dt_iop_module_t *m, void *params, const float *v)
+{
+  const float texture = v[TT_TEXTURE] / 100.0f, clarity = v[TT_CLARITY] / 100.0f;
+  if(!texture && !clarity) return FALSE;
+  _put(m, params, "gain_coarse", clarity * (clarity > 0.0f ? 1.2f : 0.75f));
+  _put(m, params, "gain_medium", texture * (texture > 0.0f ? 1.0f : 0.7f) + clarity * (clarity > 0.0f ? 0.25f : 0.15f));
+  _put(m, params, "gain_fine", texture * (texture > 0.0f ? 0.6f : 0.5f));
+  return TRUE;
+}
+
+static gboolean _put_haze(dt_iop_module_t *m, void *params, const float *v)
+{
+  if(!v[TT_DEHAZE]) return FALSE;
+  _put(m, params, "strength", v[TT_DEHAZE] / 100.0f);
+  _put(m, params, "distance", 0.2f);
+  return TRUE;
+}
+
+#define NOISE_BANDS 7
+
+/* darktable knows how much noise the photo has from its camera and ISO, and smooths
+ * what is not more than that, for each size of detail and for brightness and color on
+ * their own. The number for each is y, from 0 to 1, and what counts is its square. The
+ * strength is as much as fine foliage at ISO 6400 bears without looking painted. */
+static gboolean _put_noise(dt_iop_module_t *m, void *params, const float *v)
+{
+  const float bright = v[TT_NOISE] / 100.0f * v[TT_NOISE_BRIGHTNESS] / 100.0f;
+  const float color = v[TT_NOISE] / 100.0f * v[TT_NOISE_COLOR] / 100.0f;
+  if(!bright && !color) return FALSE;
+  _put(m, params, "mode", 1); // wavelets
+  _put(m, params, "wavelet_color_mode", 1); // brightness and color
+  _put(m, params, "strength", 1.2);
+  for(int band = 0; band < NOISE_BANDS; band++)
+  {
+    char name[32];
+    snprintf(name, sizeof(name), "y[4][%d]", band);
+    _put(m, params, name, sqrtf(bright));
+    snprintf(name, sizeof(name), "y[5][%d]", band);
+    _put(m, params, name, sqrtf(color));
+  }
+  return TRUE;
+}
+
+static gboolean _put_sharpness(dt_iop_module_t *m, void *params, const float *v)
+{
+  if(!v[TT_SHARPNESS]) return FALSE;
+  _put(m, params, "amount", v[TT_SHARPNESS] / 100.0f * 1.5f);
+  _put(m, params, "radius", v[TT_SHARP_RADIUS]);
+  _put(m, params, "threshold", v[TT_SHARP_THRESHOLD] / 20.0f);
+  return TRUE;
+}
+
+static gboolean _put_grain(dt_iop_module_t *m, void *params, const float *v)
+{
+  if(!v[TT_GRAIN]) return FALSE;
+  _put(m, params, "strength", v[TT_GRAIN] * 0.6f);
+  // darktable's slider says ISO, from 200 to 6400 here
+  _put(m, params, "scale", 200.0f * powf(32.0f, v[TT_GRAIN_SIZE] / 100.0f) / 213.2f);
+  return TRUE;
+}
+
+static gboolean _put_vignette(dt_iop_module_t *m, void *params, const float *v)
+{
+  if(!v[TT_VIGNETTE]) return FALSE;
+  const float size = v[TT_VIGNETTE_SIZE] / 100.0f, soft = v[TT_VIGNETTE_SOFTNESS] / 100.0f;
+  _put(m, params, "brightness", -v[TT_VIGNETTE] / 100.0f * (v[TT_VIGNETTE] > 0.0f ? 0.8f : 0.5f));
+  _put(m, params, "saturation", 0.0);
+  _put(m, params, "scale", 130.0f - 110.0f * size);
+  _put(m, params, "falloff_scale", 5.0f + 115.0f * soft);
+  _put(m, params, "autoratio", TRUE); // as wide and as high as the photo
+  _put(m, params, "unbound", TRUE);
+  return TRUE;
 }
 
 /* one curve of a module: "curve_nodes[0]" and "curve_num_nodes[0]" and so on */
@@ -785,7 +894,13 @@ static void _same_mask(const adjust_t *a, dt_develop_blend_params_t *b, const _w
  * none before it can reach needs no other module for this. */
 static void _blending(const adjust_t *a, const _which_t which, const tt_adjust *v, dt_develop_blend_params_t *b)
 {
-  if(which == HUES)
+  if(which == LUT)
+  {
+    b->mask_mode = DEVELOP_MASK_ENABLED;
+    b->blend_cst = DEVELOP_BLEND_CS_RGB_SCENE;
+    b->opacity = v->values[TT_LUT_STRENGTH];
+  }
+  else if(which == HUES)
   {
     // gray has no hue that could be told from noise
     const float whole = 128.0f * M_SQRT2_F;
@@ -961,6 +1076,22 @@ static gboolean _settings(const adjust_t *a, const _which_t which, const tt_adju
       return TRUE;
     }
 
+    case NOISE: return _put_noise(m, params, v) || on;
+    case HAZE: return _put_haze(m, params, v) || on;
+    case DETAILS: return _put_details(m, params, v) || on;
+    case SHARPEN: return _put_sharpness(m, params, v) || on;
+    case GRAINS: return _put_grain(m, params, v) || on;
+    case VIGNETTE: return _put_vignette(m, params, v) || on;
+
+    case LUT:
+    {
+      if(!all->lut[0]) return on;
+      dt_introspection_type_t type;
+      char *path = params ? bridge_parameter(m, params, "filepath[0]", &type) : NULL;
+      if(path) g_strlcpy(path, all->lut, TT_NAME);
+      return TRUE;
+    }
+
     default: // one of the tone mappings
     {
       const int tone = v[TT_TONE];
@@ -1011,7 +1142,7 @@ gboolean adjust_apply(adjust_t *a, const tt_adjust *values)
     void *params = bridge_copy(a->original[k].params, m->params_size);
     dt_develop_blend_params_t blend = a->original[k].blend;
     const gboolean enabled = _settings(a, k, &v, a->scale, params);
-    if(k >= COPIES && enabled) _blending(a, k, &v, &blend);
+    if((k >= COPIES || k == LUT) && enabled) _blending(a, k, &v, &blend);
     if(enabled != m->enabled || memcmp(params, m->params, m->params_size)
        || memcmp(&blend, m->blend_params, sizeof(blend)))
     {
@@ -1061,6 +1192,7 @@ gboolean adjust_refine(adjust_t *a, const gboolean fine)
 static _which_t _which(const adjust_t *a, const tt_adjust *values, const int part)
 {
   tt_adjust v;
+  if(part == TT_PART_LUT) return LUT;
   if(part >= TT_PART_RANGE(0))
   {
     // most point colors find their range themselves, see _blending()
@@ -1097,6 +1229,13 @@ static _which_t _which(const adjust_t *a, const tt_adjust *values, const int par
     case TT_PRESERVE_COLOR: return CURVE;
     case TT_COLOR_CURVES: case TT_SOFTNESS: return HUES;
     case TT_POINT_COLOR: return POINTS;
+    case TT_PRESENCE: case TT_DEHAZE: return HAZE;
+    case TT_TEXTURE: case TT_CLARITY: return DETAILS;
+    case TT_FINISH: case TT_NOISE: case TT_NOISE_BRIGHTNESS: case TT_NOISE_COLOR: return NOISE;
+    case TT_SHARPNESS: case TT_SHARP_RADIUS: case TT_SHARP_THRESHOLD: return SHARPEN;
+    case TT_LUT_STRENGTH: return LUT;
+    case TT_GRAIN: case TT_GRAIN_SIZE: return GRAINS;
+    case TT_VIGNETTE: case TT_VIGNETTE_SIZE: case TT_VIGNETTE_SOFTNESS: return VIGNETTE;
     default: return COLORS;
   }
 }
@@ -1105,6 +1244,22 @@ void adjust_module(const adjust_t *a, const tt_adjust *values, const int part, c
 {
   char full[64];
   g_strlcpy(name, _name(_which(a, values, part), full), 64);
+}
+
+float adjust_around(const adjust_t *a)
+{
+  static const _which_t looks_around[] = { TONES, NOISE, HAZE, DETAILS, SHARPEN };
+  float most = 0.0f;
+  for(size_t k = 0; k < G_N_ELEMENTS(looks_around); k++)
+  {
+    dt_iop_module_t *m = a->original[looks_around[k]].module;
+    if(!m || !m->enabled) continue;
+    most = fmaxf(most, 40.0f);
+    // the largest details are found relative to the photo's size
+    if(looks_around[k] == DETAILS && _get(m, NULL, "gain_coarse") != 0.0)
+      most = 0.04f * MAX(a->dev->image_storage.width, a->dev->image_storage.height);
+  }
+  return most;
 }
 
 gboolean adjust_uses_masks(const adjust_t *a)
@@ -1193,6 +1348,12 @@ static char *_as_text(const adjust_t *a, const tt_adjust *values)
       _add_number(text, ":", s->y[k]);
     }
   }
+  if(values->lut[0])
+  {
+    char *name = g_uri_escape_string(values->lut, "/", TRUE);
+    g_string_append_printf(text, "%s" LUT_NAME "=%s", text->len ? " " : "", name);
+    g_free(name);
+  }
   for(int p = 0; p < TT_POINTS; p++)
   {
     const tt_point *q = &values->points[p];
@@ -1248,6 +1409,13 @@ static void _from_text(const char *text, tt_adjust *values)
       if(!strcmp(*p, CONTROLS[c].name)) values->values[c] = _valid(c, g_ascii_strtod(number, NULL));
     for(int c = 0; c < TT_CURVES; c++)
       if(!strcmp(*p, CURVES[c])) _curve_from_text(number, c, &values->curves[c]);
+    if(!strcmp(*p, LUT_NAME))
+    {
+      char *name = g_uri_unescape_string(number, NULL);
+      g_strlcpy(values->lut, name ? name : "", TT_NAME);
+      lut_valid(values->lut);
+      g_free(name);
+    }
     const int point = g_str_has_prefix(*p, POINT) ? atoi(*p + strlen(POINT)) : 0;
     if(point >= 1 && point <= TT_POINTS) _point_from_text(number, &values->points[point - 1]);
   }
