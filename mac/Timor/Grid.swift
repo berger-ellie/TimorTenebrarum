@@ -22,7 +22,8 @@ final class GridView: NSView {
     /// What the window begins with: the first photo of that row, and how much of the row is scrolled away.
     private var top = (place: 0, part: 0.0), keepsTop = false
 
-    private static let smallest = 190.0, gap = 10.0, margin = 14.0
+    private static let smallest = 190.0, margin = 14.0
+    fileprivate static let gap = 10.0
 
     init(library: Library) {
         self.library = library
@@ -160,7 +161,7 @@ final class GridView: NSView {
 
     private func show(_ place: Int, in cell: Cell) {
         let photo = library.photo(at: place)
-        cell.show(photo, library.thumbnails[photo.id], isSelected: library.selection.contains(photo.id),
+        cell.show(photo, library.thumbnails[photo.id], library.stackPlaces[photo.id], isSelected: library.selection.contains(photo.id),
                   isCurrent: library.current?.id == photo.id)
     }
 
@@ -248,12 +249,20 @@ final class GridView: NSView {
                 if !event.isARepeat { library.mark(.stars(stars)) }
             } else if key == "x" {
                 if !event.isARepeat { library.mark(.reject) }
+            } else if key == "s" {
+                if !event.isARepeat { library.toggleStacks() }
+            } else if key == "t" {
+                if !event.isARepeat { library.putOnTop() }
             } else if key == "\u{1b}", !isGrid {
                 library.show(.grid)
+            } else if key == "\u{1b}", library.finder != nil {
+                library.closeStacking()
             } else if key == "z", !isGrid {
                 if !event.isARepeat { library.zoom.toggle() }
             } else if key == "p", !isGrid {
                 if !event.isARepeat { library.showsPeaking.toggle() }
+            } else if key == "o", !isGrid {
+                if !event.isARepeat { library.showsOriginal.toggle() }
             } else if key == "j", !isGrid {
                 if !event.isARepeat { library.editor.clipping.toggle() }
             } else if key == "f", library.mode == .compare {
@@ -295,12 +304,13 @@ final class GridView: NSView {
 }
 
 /// One photo: the picture, and under it the name, the stars, the color label
-/// and the Reject button.
+/// and the Reject button. A closed stack looks like a pile, and the photos of an
+/// open one share a band.
 @MainActor
 final class Cell: NSView, NSViewToolTipOwner {
     private let library: Library
-    private let picture = CALayer(), message = CATextLayer()
-    private let strip = Strip()
+    private let picture = CALayer(), message = CATextLayer(), band = CALayer(), sheets = [CALayer(), CALayer()]
+    private let strip = Strip(), pill = StackPill()
     private(set) var photo: Photo?
 
     private static let inset = 6.0, stripHeight = 44.0
@@ -316,9 +326,17 @@ final class Cell: NSView, NSViewToolTipOwner {
         message.alignmentMode = .center
         message.fontSize = 11
         message.foregroundColor = Look.secondary.cgColor
+        layer?.addSublayer(band)
+        for sheet in sheets {
+            sheet.backgroundColor = Look.raised.cgColor
+            sheet.borderColor = Look.color(0x7a7a7a).cgColor
+            sheet.borderWidth = 1
+            layer?.addSublayer(sheet)
+        }
         layer?.addSublayer(picture)
         layer?.addSublayer(message)
         addSubview(strip)
+        addSubview(pill)
         place()
     }
 
@@ -337,8 +355,44 @@ final class Cell: NSView, NSViewToolTipOwner {
         picture.frame = CGRect(x: area.minX, y: Self.inset, width: area.width, height: height)
         message.frame = CGRect(x: area.minX, y: Self.inset + height / 2 - 8, width: area.width, height: 16)
         strip.frame = NSRect(x: area.minX, y: bounds.height - Self.stripHeight, width: area.width, height: Self.stripHeight)
+        setTips()
+        placeStack()
+    }
+
+    private func setTips() {
         removeAllToolTips()
         for part in Strip.Part.allCases { addToolTip(convert(strip.box(part), from: strip), owner: self, userData: nil) }
+        if !pill.isHidden { addToolTip(pill.frame, owner: self, userData: nil) }
+    }
+
+    /// The sheets behind a closed stack, and the band behind an open one, which goes on to the next photo.
+    private func placeStack() {
+        let stack = pill.place, isPile = stack.map { !$0.isOpen } ?? false
+        for sheet in sheets { sheet.isHidden = !isPile }
+        band.isHidden = isPile || stack == nil
+        guard let stack else { return }
+        if stack.isOpen {
+            let half = GridView.gap / 2, before = stack.number > 1 ? half : 0, after = stack.number < stack.count ? half : 0
+            band.frame = CGRect(x: -before, y: 0, width: bounds.width + before + after, height: bounds.height)
+            var corners: CACornerMask = []
+            if before == 0 { corners.formUnion([.layerMinXMinYCorner, .layerMinXMaxYCorner]) }
+            if after == 0 { corners.formUnion([.layerMaxXMinYCorner, .layerMaxXMaxYCorner]) }
+            band.maskedCorners = corners
+            band.cornerRadius = 6
+        } else {
+            // where the picture itself is in its frame
+            var size = picture.bounds.size
+            if let image, image.width > 0, image.height > 0 {
+                let scale = min(size.width / Double(image.width), size.height / Double(image.height))
+                size = CGSize(width: Double(image.width) * scale, height: Double(image.height) * scale)
+            }
+            let box = CGRect(x: picture.frame.midX - size.width / 2, y: picture.frame.midY - size.height / 2, width: size.width, height: size.height)
+            for (k, sheet) in sheets.enumerated() {
+                let step = 2.5 * Double(sheets.count - k)
+                sheet.frame = box.offsetBy(dx: step, dy: -step)
+            }
+        }
+        pill.setFrameOrigin(NSPoint(x: Self.inset + 5, y: Self.inset + 5))
     }
 
     override func viewDidChangeBackingProperties() {
@@ -346,11 +400,13 @@ final class Cell: NSView, NSViewToolTipOwner {
         message.contentsScale = window?.backingScaleFactor ?? 2
     }
 
-    func show(_ photo: Photo, _ loaded: Thumbnails.Picture?, isSelected: Bool, isCurrent: Bool) {
+    func show(_ photo: Photo, _ loaded: Thumbnails.Picture?, _ stack: Stacks.Place?, isSelected: Bool, isCurrent: Bool) {
         if self.photo?.id != photo.id || self.photo?.marks != photo.marks || self.photo?.name != photo.name || self.photo?.hasVersions != photo.hasVersions { strip.show(photo) }
         self.photo = photo
+        image = nil
         switch loaded {
         case .image(let image):
+            self.image = image
             picture.contents = image
             message.string = nil
         case .problem(let text):
@@ -361,16 +417,20 @@ final class Cell: NSView, NSViewToolTipOwner {
             message.string = nil
         }
         hasPicture = loaded != nil
+        if pill.place != stack { pill.show(stack); setTips() }
+        if stack != nil || !band.isHidden || !sheets[0].isHidden { placeStack() }
         picture.backgroundColor = loaded == nil ? Look.sidebar.cgColor : nil
         picture.opacity = photo.marks.rejected ? 0.35 : 1
         select(isSelected, current: isCurrent)
     }
 
     private(set) var hasPicture = false
+    private var image: CGImage?
     var nameOnScreen: String? { strip.photo?.name }
 
     func select(_ selected: Bool, current: Bool) {
         layer?.backgroundColor = (current && selected ? Look.border : selected ? Look.sidebar : NSColor.clear).cgColor
+        band.backgroundColor = (current && selected ? Look.border : Look.color(0x2c2c2c)).cgColor // covers the cell
         layer?.borderColor = Look.accent.cgColor
         layer?.borderWidth = selected ? (current ? 2.5 : 1.5) : 0
     }
@@ -383,6 +443,7 @@ final class Cell: NSView, NSViewToolTipOwner {
     override func mouseDown(with event: NSEvent) {
         guard let photo else { return }
         window?.makeFirstResponder(superview)
+        if !pill.isHidden, pill.frame.contains(convert(event.locationInWindow, from: nil)) { return library.toggleStacks(of: photo.id) }
         let part = strip.part(at: strip.convert(event.locationInWindow, from: nil))
         switch part {
         case .star1, .star2, .star3, .star4, .star5:
@@ -404,7 +465,7 @@ final class Cell: NSView, NSViewToolTipOwner {
     private func labelMenu() -> NSMenu {
         let menu = NSMenu()
         for label in Photo.Label.allCases {
-            let item = NSMenuItem(title: label == .none ? "No color label" : label.name,
+            let item = NSMenuItem(title: label == .none ? "No color label" : library.name(of: label),
                                   action: #selector(chooseLabel), keyEquivalent: "")
             item.target = self
             item.tag = label.rawValue
@@ -423,8 +484,9 @@ final class Cell: NSView, NSViewToolTipOwner {
     nonisolated func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
                           userData: UnsafeMutableRawPointer?) -> String {
         MainActor.assumeIsolated {
-            switch strip.part(at: convert(point, to: strip)) {
-            case .label: "Color label: \(photo?.marks.label.name.lowercased() ?? "none"). Click to choose one."
+            if let stack = pill.place, pill.frame.contains(point) { return stack.isOpen ? "Close the stack (S)" : "Open the stack (S)" }
+            return switch strip.part(at: convert(point, to: strip)) {
+            case .label: "Color label: \(library.name(of: photo?.marks.label ?? .none)). Click to choose one."
             case .reject: photo?.marks.rejected == true ? "Take the photo back (X)" : "Reject the photo (X)"
             case let star?: star.rawValue == 0 ? "1 star" : "\(star.rawValue + 1) stars"
             case nil: ""
@@ -442,7 +504,8 @@ final class Cell: NSView, NSViewToolTipOwner {
         guard let photo else { return nil }
         let marks = photo.marks
         return [photo.name, photo.versionWords, marks.stars == 0 ? "no stars" : marks.stars == 1 ? "1 star" : "\(marks.stars) stars",
-                marks.label == .none ? nil : "\(marks.label.name.lowercased()) label", marks.rejected ? "rejected" : nil]
+                marks.label == .none ? nil : library.words(for: marks.label), marks.rejected ? "rejected" : nil,
+                pill.place.map { $0.isOpen ? "\($0.words) in a stack" : "\($0.words), closed" }]
             .compactMap { $0 }.joined(separator: ", ")
     }
 
@@ -460,7 +523,37 @@ final class Cell: NSView, NSViewToolTipOwner {
         }
         return [action(photo.marks.rejected ? "Take back" : "Reject", .reject)]
             + (0...5).map { action($0 == 0 ? "No stars" : $0 == 1 ? "1 star" : "\($0) stars", .stars($0)) }
-            + Photo.Label.allCases.map { action($0 == .none ? "No color label" : "\($0.name) label", .label($0)) }
+            + Photo.Label.allCases.map { action(library.words(for: $0), .label($0)) }
+            + (pill.place.map { place in
+                [NSAccessibilityCustomAction(name: place.isOpen ? "Close the stack" : "Open the stack") { library.toggleStacks(of: id); return true }]
+            } ?? [])
+    }
+}
+
+/// On the picture: how many photos are in the stack, or which of them this is.
+@MainActor
+private final class StackPill: NSView {
+    private(set) var place: Stacks.Place?
+    private static let style: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: Look.text]
+
+    override var isFlipped: Bool { true }
+
+    func show(_ place: Stacks.Place?) {
+        self.place = place
+        isHidden = place == nil
+        guard let place else { return }
+        setFrameSize(NSSize(width: (place.words as NSString).size(withAttributes: Self.style).width.rounded(.up) + 14, height: 20))
+        needsDisplay = true
+    }
+
+    override func draw(_ dirty: NSRect) {
+        guard let place else { return }
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)
+        Look.window.withAlphaComponent(0.88).setFill()
+        shape.fill()
+        Look.color(0x7a7a7a).setStroke()
+        shape.stroke()
+        (place.words as NSString).draw(at: NSPoint(x: 7, y: 3), withAttributes: Self.style)
     }
 }
 

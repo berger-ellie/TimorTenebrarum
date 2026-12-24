@@ -126,6 +126,12 @@ private struct ExportPhotos: View {
                 }
                 .focusable(false)
                 Text(words).foregroundStyle(Color.secondaryText).fixedSize(horizontal: false, vertical: true)
+                let inside = library.countInside(selected: isSelection)
+                if inside > 0 {
+                    Text(inside == 1 ? "1 photo inside a closed stack is left out." : "\(inside.formatted()) photos inside closed stacks are left out.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Open the stacks and take all") { library.bringOut(selected: isSelection) }.buttonStyle(SmallButton()).focusable(false)
+                }
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 9), count: 2), spacing: 9) {
                     ForEach(Array(photos.enumerated()), id: \.element.id) { place, photo in ExportPhoto(library: library, photo: photo, place: place) }
                 }
@@ -137,7 +143,7 @@ private struct ExportPhotos: View {
 
     private var words: String {
         if isSelection { return photos.count == 1 ? "The photo that is selected in Culling." : "The photos that are selected in Culling." }
-        let parts = library.filter.parts { Photo.Label(rawValue: $0)?.name ?? "" }.map(\.words)
+        let parts = library.filter.parts { library.words(for: Photo.Label(rawValue: $0) ?? .none) }.map(\.words)
         return parts.isEmpty ? "Everything that Culling shows." : "Everything that Culling shows with these filters: \(parts.joined(separator: ", "))."
     }
 }

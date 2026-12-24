@@ -74,6 +74,7 @@ private struct CullingView: View {
             if let news = library.importing { ImportStrip(library: library, news: news) }
             if library.removed != (0, 0) { RemovedStrip(library: library) }
             if let news = library.applying { LookStrip(library: library, news: news) }
+            if let finder = library.finder { StackStrip(library: library, finder: finder) }
             if let renamed = library.renamed { RenamedStrip(library: library, words: renamed.words, canUndo: renamed.canUndo) }
             HStack(spacing: 0) {
                 ZStack { // the grid stays where it was, and gets the keys
@@ -151,6 +152,8 @@ private struct TopBar: View {
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: Look.color(0x4c4c4c))))
             .disabled(library.counts.shown == 0)
+            Button("Stack similar…") { library.startStacking() }.buttonStyle(SmallButton(isOn: library.finder != nil)).disabled(library.counts.shown == 0)
+                .help("Find shots that were taken one after the other and look alike, so that they can take one place in the grid")
             Button("Rename…") { library.startRenaming() }.buttonStyle(SmallButton()).disabled(!library.canRename)
                 .help("Give the selected photos new names, or all that are shown if only one is selected")
         }
@@ -161,8 +164,9 @@ private struct TopBar: View {
     private var summary: String {
         let c = library.counts
         guard c.all > 0 else { return "" }
-        let hidden = library.filter.showsRejected ? 0 : c.rejected
-        return [(c.shown < c.all ? "\(c.shown.formatted()) of " : "") + (c.all == 1 ? "1 photo" : "\(c.all.formatted()) photos"),
+        let hidden = library.filter.showsRejected ? 0 : c.rejected, matching = c.shown + c.inside
+        return [(matching < c.all ? "\(matching.formatted()) of " : "") + (c.all == 1 ? "1 photo" : "\(c.all.formatted()) photos"),
+                c.inside > 0 ? "\(c.inside.formatted()) inside closed stacks" : nil,
                 hidden > 0 ? "\(hidden.formatted()) rejected and hidden" : nil,
                 c.selected > 1 ? "\(c.selected.formatted()) selected" : nil].compactMap { $0 }.joined(separator: ", ")
     }
