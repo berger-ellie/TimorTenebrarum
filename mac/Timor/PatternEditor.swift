@@ -18,8 +18,10 @@ struct PatternEditor: View {
     /// For the menus with formats.
     let example: NameFacts
     let title: String
-    /// Typing goes into the job name at first.
-    var beginsWithJob = false
+    /// The blocks to choose from.
+    var kinds = NamePattern.Kind.allCases
+    /// There is a field for the job name. Typing can go into it at first.
+    var asksJob = true, beginsWithJob = false
     /// For Esc in one of the fields.
     let close: () -> Void
     /// Hears where the blocks are on screen; the test of renaming drags them.
@@ -111,11 +113,11 @@ struct PatternEditor: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("Add a block").foregroundStyle(Color.secondaryText).frame(width: 84, alignment: .leading)
             Flow {
-                ForEach(NamePattern.Kind.allCases.filter { !pattern.has($0) }, id: \.self) { kind in
+                ForEach(kinds.filter { !pattern.has($0) }, id: \.self) { kind in
                     Button(kind.title) { pattern.add(kind); if kind == .job { isTypingJob = true } }.buttonStyle(SmallButton())
                 }
             }
-            if pattern.blocks.count == NamePattern.Kind.allCases.count { Text("All blocks are in the name.").foregroundStyle(Color.secondaryText) }
+            if kinds.allSatisfy(pattern.has) { Text("All blocks are in the name.").foregroundStyle(Color.secondaryText) }
         }
     }
 
@@ -128,12 +130,12 @@ struct PatternEditor: View {
                 }
             }
             HStack(spacing: 8) {
-                if pattern.has(.job) {
+                if pattern.has(.job), asksJob {
                     Text("Job name").foregroundStyle(Color.secondaryText).frame(width: 84, alignment: .leading)
                     Entry(words: "Such as Harbor", text: $job, width: 260, commit: { isTypingJob = false }, cancel: close).focused($isTypingJob)
                 }
                 if pattern.has(.sequence) {
-                    Text("Numbers start at").foregroundStyle(Color.secondaryText).padding(.leading, pattern.has(.job) ? 14 : 0)
+                    Text("Numbers start at").foregroundStyle(Color.secondaryText).padding(.leading, pattern.has(.job) && asksJob ? 14 : 0)
                     Entry(words: "1", text: $start, width: 70, commit: { isTypingJob = false }, cancel: close)
                         .onChange(of: start) {
                             let digits = String(start.filter { $0.isASCII && $0.isNumber }.prefix(6))

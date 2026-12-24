@@ -105,14 +105,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
 
-    /// Nothing is lost, but nothing is exported either while the app is not there.
+    /// Nothing is lost, but nothing is copied or exported either while the app is not there.
     func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
         let left = library.queue.waiting
-        guard left > 0, test == nil else { return .terminateNow }
+        guard left > 0 || library.isCopying, test == nil else { return .terminateNow }
         let question = NSAlert()
-        question.messageText = left == 1 ? "1 photo is not exported yet" : "\(left.formatted()) photos are not exported yet"
-        question.informativeText = "If you quit now, the export goes on when you open Timor again."
-        question.addButton(withTitle: "Keep exporting")
+        if let news = library.copying, library.isCopying {
+            question.messageText = "Photos are still being copied from “\(news.card)”"
+            question.informativeText = "\(news.done.formatted()) of \(news.total.formatted()) are here. If you quit now, the others stay on the card. Import it again to go on."
+            question.addButton(withTitle: "Keep copying")
+        } else {
+            question.messageText = left == 1 ? "1 photo is not exported yet" : "\(left.formatted()) photos are not exported yet"
+            question.informativeText = "If you quit now, the export goes on when you open Timor again."
+            question.addButton(withTitle: "Keep exporting")
+        }
         question.addButton(withTitle: "Quit")
         if question.runModal() == .alertSecondButtonReturn { return .terminateNow }
         window?.makeKeyAndOrderFront(nil) // it may have been closed
@@ -122,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     func applicationWillTerminate(_ note: Notification) {
         window?.orderOut(nil)
         library.queue.stop()
+        library.endCopying()
         library.engine.stop() // stores the last marks first
     }
 
@@ -146,7 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         menu("Timor", [item("About Timor", #selector(showAbout)), .separator(),
                        item("Hide Timor", #selector(NSApplication.hide(_:)), "h", mine: false), .separator(),
                        item("Quit Timor", #selector(NSApplication.terminate(_:)), "q", mine: false)])
-        menu("File", [item("Import folder…", #selector(importFolder), "i"), .separator(),
+        menu("File", [item("Import folder or card…", #selector(importFolder), "i"), .separator(),
                       item("Rename…", #selector(renamePhotos), "r"), item("Undo the last rename", #selector(undoRename)), .separator(),
                       item("Close window", #selector(NSWindow.performClose(_:)), "w", mine: false)])
         let looks = item("Apply saved look", #selector(applyLook)), list = NSMenu()

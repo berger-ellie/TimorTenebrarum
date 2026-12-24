@@ -53,6 +53,8 @@ struct NamePattern: Codable, Equatable {
 
     /// 2026-12-23_Harbor_001
     static let usual = NamePattern([Block(.date), Block(.job), Block(.sequence)], ["", "_", "_", ""])
+    /// 2026-12-23_Harbor
+    static let usualFolder = NamePattern([Block(.date), Block(.job)], ["", "_", ""])
 
     init(_ blocks: [Block], _ texts: [String]) {
         self.blocks = blocks
@@ -151,6 +153,16 @@ struct NamePattern: Codable, Equatable {
 
     /// Only what macOS, Windows and common servers accept in a file name.
     static func allowed(_ text: String) -> (String, Set<Character>) {
+        var (result, replaced) = withoutSigns(text)
+        // a dot in front hides a file; Windows drops spaces and dots at the end
+        while let first = result.first, first == "." || first.isWhitespace { result.removeFirst() }
+        while let last = result.last, last == "." || last.isWhitespace { result.removeLast() }
+        // names that Windows keeps for devices, also with an ending
+        if let head = result.split(separator: ".", omittingEmptySubsequences: false).first, devices.contains(head.uppercased()) { result = "_" + result }
+        return (result, replaced)
+    }
+
+    private static func withoutSigns(_ text: String) -> (String, Set<Character>) {
         var result = "", replaced: Set<Character> = []
         for character in text.precomposedStringWithCanonicalMapping {
             if notAllowed.contains(character) || character.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) {
@@ -160,16 +172,65 @@ struct NamePattern: Codable, Equatable {
                 result.append(character)
             }
         }
-        // a dot in front hides a file; Windows drops spaces and dots at the end
-        while let first = result.first, first == "." || first.isWhitespace { result.removeFirst() }
-        while let last = result.last, last == "." || last.isWhitespace { result.removeLast() }
-        // names that Windows keeps for devices, also with an ending
-        if let head = result.split(separator: ".", omittingEmptySubsequences: false).first, devices.contains(head.uppercased()) { result = "_" + result }
         return (result, replaced)
     }
 
     private static let notAllowed = Set("/\\:*?\"<>|#%")
     private static let devices = Set(["CON", "PRN", "AUX", "NUL"] + (1...9).flatMap { ["COM\($0)", "LPT\($0)"] })
+}
+
+// MARK: for several photos
+
+extension NamePattern {
+    /// Substitutes, replaced characters and longer numbers, in words. `missing` says how many
+    /// photos have no value for a block.
+    func notes(missing: [Kind: Int], replaced: Set<Character>, count: Int) -> [String] {
+        var notes: [String] = []
+        for kind in Kind.allCases {
+            guard let n = missing[kind] else { continue }
+            let who = n == 1 ? "1 photo doesn’t" : "\(n.formatted()) photos don’t"
+            switch kind {
+            case .job: notes.append("There is no job name yet, so it is left out.")
+            case .date, .time: notes.append("\(who) say when \(n == 1 ? "it was" : "they were") taken. “\(kind.substitute)” is used instead.")
+            default: notes.append("\(who) name the \(kind == .lens ? "lens" : "camera"). “\(kind.substitute)” is used instead.")
+            }
+        }
+        if !replaced.isEmpty {
+            let list = replaced.sorted().map { $0.unicodeScalars.allSatisfy { $0.value < 32 } ? "line breaks" : "“\($0)”" }
+            notes.append("File names can’t have \(list.formatted(.list(type: .or).locale(Locale(identifier: "en_US")))). There is a dash instead.")
+        }
+        if let block = self[.sequence], digits(count) > block.format.digits {
+            notes.append("The numbers have \(digits(count)) digits, so that all names sort in order.")
+        }
+        return notes
+    }
+
+    /// The highest number among these names without endings, as far as this pattern can have
+    /// made them, with cameras and lenses like these. nil if there is none.
+    func highest(in names: [String], like facts: [NameFacts], job: String) -> Int? {
+        guard has(.sequence), !has(.original), !names.isEmpty else { return nil }
+        var pattern = self
+        if Kind.job.value(NameFacts(), job: job, .full) == nil { pattern.remove(.job) }
+        func plain(_ text: String) -> String { NSRegularExpression.escapedPattern(for: Self.withoutSigns(text).0) }
+        var rule = "^" + plain(pattern.texts[0])
+        for (k, block) in pattern.blocks.enumerated() {
+            switch block.kind {
+            case .sequence: rule += "([0-9]{1,9})"
+            case .date where block.format == .words: rule += "[0-9]{1,2} [a-z]{3} [0-9]{4}"
+            case .date, .time: rule += "[0-9-]+"
+            case .stars: rule += "[0-9](?: stars?)?"
+            default: rule += "(?:" + Set(facts.map { plain(block.kind.value($0, job: job, block.format) ?? block.kind.substitute) }).sorted().joined(separator: "|") + ")"
+            }
+            rule += plain(pattern.texts[k + 1])
+        }
+        guard let known = try? NSRegularExpression(pattern: rule + "$", options: .caseInsensitive) else { return nil }
+        return names.compactMap { name in
+            let name = name.precomposedStringWithCanonicalMapping
+            guard let found = known.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)),
+                  let number = Range(found.range(at: 1), in: name) else { return nil }
+            return Int(name[number])
+        }.max()
+    }
 }
 
 extension NamePattern.Kind {

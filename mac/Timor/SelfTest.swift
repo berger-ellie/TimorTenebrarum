@@ -22,6 +22,7 @@ import QuartzCore
 ///                             [--finish] [--finish-speed] [--frame] [--frame-speed] [--lens] [--looks] [--looks-many N]
 ///                             [--saved-looks] [--versions]
 ///                             [--stacks] [--stacked FILE] [--similar] [--import-rename FOLDER]
+///                             [--import-card FOLDER | --leave-copying FOLDER | --go-on-copying FOLDER] [--copy-to FOLDER]
 ///                             [--camera-speed] [--shoot] [--edit] [--panels]
 ///                             [--export] [--export-leave N] [--exported N]
 ///
@@ -30,7 +31,8 @@ import QuartzCore
 /// pictures of the window's content. --compare checks the marks at the start
 /// against such a file. --kill ends the app the hard way right after the last
 /// changes, without giving it a chance to store anything. --rename, --stage and
-/// --import-rename give files new names: only for copies.
+/// --import-rename give files new names: only for copies. --import-card and the two after it
+/// take a folder with DCIM in it for a card, and copy its photos to the folder of --copy-to.
 @MainActor
 final class SelfTest: NSObject {
     /// What the last measured drag took in the engine, and how late the app was for each event.
@@ -275,6 +277,9 @@ final class SelfTest: NSObject {
         if let file = options["--stacked"] { await stackAfterRestart(file) }
         if options["--similar"] != nil { await findingSimilar() }
         if let folder = options["--import-rename"] { await renamingImport(folder) }
+        if let folder = options["--import-card"] { await importingCard(folder) }
+        if let folder = options["--leave-copying"] { await leaveCopying(folder) }
+        if let folder = options["--go-on-copying"] { await goOnCopying(folder) }
         if let n = options["--looks-many"].flatMap({ Int($0) }) { await pastingToMany(n) }
         if options["--finish-speed"] != nil { await finishSpeed() }
         if options["--edit"] != nil { await editing() }

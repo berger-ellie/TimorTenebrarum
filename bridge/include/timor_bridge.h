@@ -751,6 +751,17 @@ void tt_import(tt_engine *engine, const char *folder);
 /* End all imports after the current photo. What was added stays. */
 void tt_import_stop(tt_engine *engine);
 
+/* What a file that is not in the library tells about its photo, as the library would have
+ * it: raw, taken, camera, maker and lens. All else is empty. NULL if it can't be read. Give
+ * it back with tt_items_free(). Runs right here, on any thread. */
+tt_item *tt_look(const char *path);
+/* Add one photo, such as a copy that was just made. original is the name it had before, and
+ * imported is as in tt_item, so that several can be one import. Returns the photo with all
+ * its versions, or NULL if it is there already or has a problem, which stays valid. Only
+ * inside tt_between(). */
+tt_item *tt_add(tt_engine *engine, const char *path, const char *original, int64_t imported, int32_t *count,
+                const char **problem);
+
 /* Marks count at once and are stored right after. These three return the new
  * marks of the photos that changed, to be freed with free(), or NULL if none
  * did. Each tt_mark() that changed something is one step for tt_undo(). */
@@ -809,6 +820,9 @@ bool tt_is_cut_off(const char *path);
 
 /* The endings of all files that can be photos, without the dot; ends with NULL. */
 const char *const *tt_photo_endings(void);
+/* If a folder with this name is shown as one document, such as a Photos library. What is in
+ * there belongs to another program, and an import leaves it out. */
+bool tt_is_document(const char *name);
 
 /* ---- renaming. The bridge itself never changes a file in a photo folder. */
 

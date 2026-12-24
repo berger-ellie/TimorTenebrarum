@@ -34,6 +34,7 @@ struct AppView: View {
         .font(.system(size: 13))
         .frame(minWidth: 1100, minHeight: 560)
         .sheet(item: $library.renaming) { RenameView(library: library, model: $0).interactiveDismissDisabled() }
+        .sheet(item: $library.choosing) { CopyView(library: library, model: $0).interactiveDismissDisabled() }
     }
 
     private var tabs: some View {
@@ -72,6 +73,7 @@ private struct CullingView: View {
                     .padding(.horizontal, 14).padding(.vertical, 8).background(Color.raised)
             }
             if let news = library.importing { ImportStrip(library: library, news: news) }
+            if let news = library.copying { CopyStrip(library: library, news: news) }
             if library.removed != (0, 0) { RemovedStrip(library: library) }
             if let news = library.applying { LookStrip(library: library, news: news) }
             if let finder = library.finder {
@@ -100,13 +102,13 @@ private struct CullingView: View {
     }
 
     @ViewBuilder private var empty: some View {
-        if library.counts.shown == 0, library.importing?.finished ?? true, library.problem == nil {
+        if library.counts.shown == 0, library.importing?.finished ?? true, !library.isCopying, library.problem == nil {
             VStack(spacing: 8) {
                 if !library.isReady {
                     Text("Opening your photos…").foregroundStyle(Color.secondaryText)
                 } else if library.counts.all == 0 {
                     Text("No photos yet").font(.system(size: 20, weight: .semibold))
-                    Text("Import a folder to begin. The photos stay where they are.").foregroundStyle(Color.secondaryText)
+                    Text("Import a folder, and its photos stay where they are. Import a memory card, and they are copied to your Mac.").foregroundStyle(Color.secondaryText)
                 } else {
                     let areRejected = library.filter.isEmpty
                     Text(areRejected ? "All photos are rejected" : "No photo matches the filters")
@@ -133,7 +135,7 @@ private struct TopBar: View {
 
     var body: some View {
         HStack(spacing: 16) {
-            Button("Import folder…") { library.chooseFolder() }
+            Button("Import…") { library.chooseFolder() }
                 .buttonStyle(MainButton()).disabled(!library.isReady)
             Text(summary).foregroundStyle(Color.secondaryText).monospacedDigit().lineLimit(1)
             Spacer()
