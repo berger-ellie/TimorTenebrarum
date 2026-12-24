@@ -195,6 +195,9 @@ func files(_ work: String) {
          ["IMG_1.CR3": "x_001.CR3", "IMG_1.JPG": "x_001.JPG", "IMG_1.CR3.xmp": "x_001.CR3.xmp", "IMG_1_01.CR3.xmp": "x_001_01.CR3.xmp",
           "IMG_1_12.CR3.xmp": "x_001_12.CR3.xmp", "IMG_1.CR3.dtdata": "x_001.CR3.dtdata", "IMG_1_01.CR3.dtdata": "x_001_01.CR3.dtdata",
           "IMG_1.JPG.xmp": "x_001.JPG.xmp", "IMG_1.WAV": "x_001.WAV", "IMG_1.CR3.pp3": "x_001.CR3.pp3", "IMG_2.CR3": "x_002.CR3", "IMG_2.xmp": "x_002.xmp"])
+    let versions = p.source(["IMG_2.CR3", "IMG_2.CR3", "IMG_10.CR3"])
+    same("two versions of one photo have one file, and one number", RenamePlan(versions, numbered, job: "").rows.map(\.new), ["x_001.CR3", "x_001.xmp", "x_002.CR3", "x_002.CR3.xmp"])
+    same("and count once", [versions.asked, RenamePlan(versions, numbered, job: "").photos], [2, 2])
     var made = RenamePlan(p.source(["IMG_1.CR3", "IMG_2.CR3"]), numbered, job: "")
     check("the window tells what goes along: \(made.notes)", made.notes.count == 3 && made.photos == 3)
     same("both halves chosen count once", RenamePlan(p.source(["IMG_1.CR3", "IMG_1.JPG", "IMG_2.CR3"]), numbered, job: "").rows.map(\.new).filter { $0.hasSuffix("CR3") },
@@ -292,6 +295,7 @@ func files(_ work: String) {
     try! FileManager.default.removeItem(atPath: p.path + "/c.CR3")
     let some = p.source(["a.CR3", "b.CR3", "c.CR3"])
     same("a locked JPEG keeps its raw file, and one is gone", some.leftOut.map { "\($0.name) \($0.reason)" }, ["b.CR3 locked", "c.CR3 missing"])
+    same("two versions of it are still one photo", p.source(["b.CR3", "b.CR3"]).leftOut.count, 1)
     same("the others go on, without gaps in the numbers", RenamePlan(some, numbered, job: "").rows.map(\.new), ["x_001.CR3"])
     print("        " + RenameSource.Reason.allCases.map { $0.words(2) }.joined(separator: " "))
     chflags(p.path + "/b.JPG", 0)

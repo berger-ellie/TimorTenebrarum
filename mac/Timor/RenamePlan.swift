@@ -53,7 +53,7 @@ struct RenameSource {
     /// In the order of the photos.
     private(set) var groups: [Group] = []
     private(set) var leftOut: [LeftOut] = []
-    /// How many photos this was asked for.
+    /// How many photos this was asked for. The versions of one photo have one file, so they count once.
     private(set) var asked = 0
     /// By folder: names that are taken by files that stay. See Folder.taken().
     fileprivate var taken: [String: [String: String]] = [:]
@@ -62,13 +62,16 @@ struct RenameSource {
 
     /// `known` are the library's photos in these folders, by path.
     init(_ photos: [Photo], known: [String: Int32]) {
-        asked = photos.count
+        asked = Set(photos.map(\.path)).count
         var folders: [String: Folder] = [:], places: [String: Int] = [:]
         var all: [(files: [File], photos: [Photo], reason: Reason?)] = []
         for photo in photos {
             let folder = folders[photo.folder] ?? Folder(photo.folder), stem = Self.stem(photo.name), key = Self.key(stem)
             folders[photo.folder] = folder
-            if let at = places[photo.folder + "/" + key] { all[at].photos.append(photo); continue }
+            if let at = places[photo.folder + "/" + key] {
+                if !all[at].photos.contains(where: { $0.path == photo.path }) { all[at].photos.append(photo) }
+                continue
+            }
             let length = stem.count
             func file(_ name: String, _ kind: File.Kind) -> File {
                 File(folder: photo.folder, name: name, tail: String(name.dropFirst(length)), kind: kind, photo: known[photo.folder + "/" + name])

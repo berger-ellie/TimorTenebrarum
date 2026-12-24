@@ -15,6 +15,8 @@ import SwiftUI
 @MainActor
 final class RenameModel: ObservableObject, Identifiable {
     let photos: [Photo], known: [String: Int32]
+    /// Without counting several versions of one photo.
+    let asked: Int
     @Published var pattern: NamePattern { didSet { if pattern != oldValue { update() } } }
     @Published var job: String { didSet { if job != oldValue { update() } } }
     @Published private(set) var source: RenameSource?
@@ -33,6 +35,7 @@ final class RenameModel: ObservableObject, Identifiable {
 
     init(_ photos: [Photo], known: [String: Int32], _ patterns: NamePatterns) {
         self.photos = photos
+        asked = Set(photos.map(\.path)).count
         self.known = known
         var last = patterns.last
         last[.sequence]?.start = 1 // a new series
@@ -94,7 +97,7 @@ struct RenameView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Rename \(photos(model.photos.count))").font(.system(size: 20, weight: .semibold))
+                Text("Rename \(photos(model.asked))").font(.system(size: 20, weight: .semibold))
                 Spacer()
                 patterns
             }

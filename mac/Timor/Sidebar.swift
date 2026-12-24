@@ -29,6 +29,7 @@ struct Sidebar: View {
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         Text(photo.name).font(.system(size: 14, weight: .semibold))
+                        VersionPick(library: library, photo: photo, isActive: library.tab == .culling).frame(width: 200).padding(.vertical, 4)
                         if library.counts.selected > 1 {
                             Text("Marks and tags go to all \(library.counts.selected.formatted()) selected photos.")
                                 .foregroundStyle(Color.secondaryText)
@@ -43,12 +44,20 @@ struct Sidebar: View {
                     Rectangle().fill(Color.border).frame(height: 1)
                     Tags(library: library)
                     Rectangle().fill(Color.border).frame(height: 1)
-                    LookButtons(library: library)
+                    LookButtons(library: library, isActive: library.tab == .culling)
                     Rectangle().fill(Color.border).frame(height: 1)
                     details(photo)
                     Rectangle().fill(Color.border).frame(height: 1)
                     VStack(alignment: .leading, spacing: 7) {
-                        Button("Remove from library") { library.removeSelected() }.buttonStyle(SmallButton()).focusable(false)
+                        let isOne = library.counts.selected < 2
+                        HStack(spacing: 8) {
+                            Button(isOne && photo.hasVersions ? "Remove this version" : "Remove from library") { library.removeSelected() }
+                            if library.leavesVersions {
+                                Button(isOne ? "Remove all \(library.versions(of: photo).count) versions" : "With all versions") { library.removeSelected(allVersions: true) }
+                                    .help("Also the versions that are not selected")
+                            }
+                        }
+                        .buttonStyle(SmallButton()).focusable(false)
                         Text(library.counts.selected > 1 ? "The files of all \(library.counts.selected.formatted()) photos stay in their folders."
                              : "The file stays in its folder.").foregroundStyle(Color.secondaryText)
                     }

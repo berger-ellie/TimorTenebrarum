@@ -144,6 +144,90 @@ extension SelfTest {
         await go(.culling)
     }
 
+    /// Looks with a name.
+    func savingLooks() async {
+        library.filter = Filter()
+        library.show(.grid)
+        await go(.culling)
+        guard library.shown.count >= 9 else { return check("enough photos", false) }
+        let ids = library.shown.map { library.photos[$0].id }
+        let file = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TIMOR_DATA_DIR"] ?? "/").appendingPathComponent("looks.json")
+        for name in library.savedLooks.names { library.deleteLook(name) }
+        let before = allLooks()
+
+        library.select(ids[1])
+        await go(.adjust)
+        guard await ready() else { return check("a photo is open", false) }
+        library.startSavingLook()
+        check("a window opens", await wait(3) { popover != nil })
+        await pictureIfAsked("saved-look-nothing", of: popover)
+        check("a photo without changes has nothing to save", library.newLook?.changed == 0)
+        library.openLooks = nil; await pause(0.5)
+
+        editor.change { $0[TT_EXPOSURE] = 0.7; $0[TT_VIBRANCE] = 40; $0[TT_STRAIGHTEN] = 4 }
+        await settle(); _ = await ready()
+        library.startSavingLook()
+        check("a window for the name, and one can type", await wait(3) { popover?.isKeyWindow ?? false })
+        await type("Warm  evening ")
+        await pictureIfAsked("saved-look", of: popover)
+        press("\r")
+        check("saved under its name: \(library.savedLooks.names)", await wait(2) { library.savedLooks.names == ["Warm evening"] } && library.openLooks == nil)
+        check("with the panels that have changes, without Frame: \(library.savedLooks["Warm evening"]?.panels ?? [])", library.savedLooks["Warm evening"]?.panels == ["Light", "Color"])
+        check("it is on the disk", SavedLooks(file)["Warm evening"] == library.savedLooks["Warm evening"])
+        await pause(0.4)
+        library.select(ids[2]); await settle(); _ = await ready()
+        editor.setGray(true); await settle()
+        library.startSavingLook(); check("a second one", library.saveLook("Gray"))
+        await pause(0.4)
+
+        await go(.culling)
+        select([3, 4, 6]); await pause(0.3)
+        library.openLooks = .list
+        check("the list of looks", await wait(3) { popover != nil })
+        await pictureIfAsked("saved-looks", of: popover)
+        guard let one = await applied({ library.applyLook("Warm evening") }) else { return check("applying ends", false) }
+        var after = allLooks()
+        check("applied to \(one.news.changed) photos in \(text(one.seconds, 2)) s, without the frame", one.news.changed == 3 && one.news.name == "Warm evening"
+              && [3, 4, 6].allSatisfy { after[ids[$0]]!.contains("vibrance=40") && !after[ids[$0]]!.contains("straighten") })
+        check("the list stays open", popover != nil && library.openLooks == .list)
+        await pictureIfAsked("saved-looks-applied")
+        // one after the other, faster than they are applied
+        var ended: [String?] = []
+        library.onPasted = { ended.append($0.name) }
+        library.applyLook("Gray"); library.applyLook("Warm evening"); library.applyLook("Gray")
+        _ = await wait(20) { ended.count == 2 }
+        await pause(0.3)
+        library.onPasted = { _ in }
+        after = allLooks()
+        check("three clicks at once: the last one counts (\(ended.map { $0 ?? "" }))", !library.isPasting && [3, 4, 6].allSatisfy { after[ids[$0]]!.contains("black-and-white") || after[ids[$0]]! == library.savedLooks["Gray"]!.text })
+
+        // the list itself
+        check("a name that another one has", library.renameLook("Gray", " Warm evening") != nil && library.savedLooks.names == ["Gray", "Warm evening"])
+        check("another name", library.renameLook("Gray", "Plain gray") == nil && library.savedLooks.names == ["Plain gray", "Warm evening"] && SavedLooks(file).names == library.savedLooks.names)
+        library.deleteLook("Warm evening"); await pause(0.2)
+        check("deleted", library.savedLooks.names == ["Plain gray"])
+        await pictureIfAsked("saved-looks-deleted", of: popover)
+        library.bringLookBack()
+        check("and back", library.savedLooks["Warm evening"]?.panels == ["Light", "Color"] && library.deletedLook == nil)
+        library.openLooks = nil; await pause(0.5)
+
+        // over an old one
+        library.select(ids[2]); await settle()
+        library.startSavingLook("Warm evening")
+        check("the name is there already", await wait(3) { popover?.isKeyWindow ?? false } && library.newLookName == "Warm evening")
+        await pictureIfAsked("saved-look-replace", of: popover)
+        press("\r")
+        check("replaced", await wait(2) { library.openLooks == nil } && library.savedLooks["Warm evening"]?.text == library.savedLooks["Plain gray"]?.text)
+        await pause(0.4)
+
+        var steps = 0
+        while library.canUndo, steps < 40 { press("z", .command); await pause(0.4); _ = await wait(20) { !library.isPasting && !editor.isWaiting }; steps += 1 }
+        await pause(1)
+        check("after \(steps) undos every photo is as it was before", allLooks() == before)
+        for name in library.savedLooks.names { library.deleteLook(name) }
+        await go(.culling)
+    }
+
     /// One look for many photos, stopping, and the way back.
     func pastingToMany(_ count: Int) async {
         library.filter = Filter()

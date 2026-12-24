@@ -52,7 +52,7 @@ final class Window: NSWindow {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
     private let library = Library()
     private var window: NSWindow?
     private var test: SelfTest?
@@ -147,9 +147,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         menu("File", [item("Import folder…", #selector(importFolder), "i"), .separator(),
                       item("Rename…", #selector(renamePhotos), "r"), item("Undo the last rename", #selector(undoRename)), .separator(),
                       item("Close window", #selector(NSWindow.performClose(_:)), "w", mine: false)])
+        let looks = item("Apply saved look", #selector(applyLook)), list = NSMenu()
+        list.delegate = self
+        looks.submenu = list
         menu("Edit", [item("Undo", #selector(undoMark), "z"), item("Redo", #selector(redoMark), "Z"),
                       .separator(), item("Copy look", #selector(copyLook), "C"), item("Paste look", #selector(pasteLook), "V"),
-                      item("Reset all", #selector(resetLooks), "R"),
+                      item("Reset all", #selector(resetLooks), "R"), item("Save look…", #selector(saveLook)), looks,
                       .separator(), item("Cut", #selector(NSText.cut(_:)), "x", mine: false),
                       item("Copy", #selector(NSText.copy(_:)), "c", mine: false),
                       item("Paste", #selector(NSText.paste(_:)), "v", mine: false),
@@ -162,9 +165,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                  label.image = Photo.Label(rawValue: label.tag)?.picture
                  return label
              }
-             + [.separator(), item("Add a tag", #selector(typeTag), "t"),
+             + [.separator(), item("New version", #selector(newVersion), "d"), item("Name this version…", #selector(nameVersion)),
+                .separator(), item("Add a tag", #selector(typeTag), "t"),
                 item("Make favorite", #selector(makeFavorite), "f", []), .separator(),
-                item("Remove from library", #selector(removePhotos), "\u{8}", [])])
+                item("Remove from library", #selector(removePhotos), "\u{8}", []), item("Remove with all versions", #selector(removeVersions))])
         menu("View", Library.Mode.allCases.enumerated().map { k, mode in item(mode.rawValue, #selector(setMode), "\(k + 1)", tag: k) }
              + [.separator(), item("100%", #selector(toggleZoom), "z", []), item("Focus peaking", #selector(togglePeaking), "p", []),
                 item("Show clipping", #selector(toggleClipping), "j", []),
@@ -180,7 +184,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func renamePhotos() { library.startRenaming() }
     @objc private func undoRename() { library.undoRename() }
     /// While somebody types, these are about the text.
-    private var typing: NSTextView? { (window?.attachedSheet ?? window)?.firstResponder as? NSTextView }
+    private var typing: NSTextView? {
+        // a name is typed into a window of its own next to the button
+        let open = window?.childWindows?.first { $0.isKeyWindow }
+        return (window?.attachedSheet ?? open ?? window)?.firstResponder as? NSTextView
+    }
     private var hasDialog: Bool { NSApp.modalWindow != nil || window?.attachedSheet != nil }
 
     @objc private func undoMark() { if let typing { typing.undoManager?.undo() } else { library.undo() } }
@@ -188,6 +196,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func copyLook() { library.copyLook() }
     @objc private func pasteLook() { library.pasteLook() }
     @objc private func resetLooks() { library.resetLooks() }
+    @objc private func saveLook() { library.startSavingLook() }
+    @objc private func applyLook(_ item: NSMenuItem) { (item.representedObject as? String).map(library.applyLook) }
+    @objc private func newVersion() { library.newVersion() }
+    @objc private func nameVersion() { library.isNamingVersion = true }
+    @objc private func removeVersions() { library.removeSelected(allVersions: true) }
+
+    /// The saved looks, as they are when the menu opens.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.items = library.savedLooks.names.map { name in
+            let item = NSMenuItem(title: name, action: #selector(applyLook), keyEquivalent: "")
+            item.target = self
+            item.representedObject = name
+            return item
+        }
+        if menu.items.isEmpty { menu.addItem(NSMenuItem(title: "No saved looks yet", action: nil, keyEquivalent: "")) }
+    }
     @objc private func selectAllPhotos() { if let typing { typing.selectAll(nil) } else { library.selectAll() } }
     @objc private func find() { library.find() }
     @objc private func typeTag() { library.typeTag() }
@@ -242,6 +266,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(copyLook): return (culling || adjusting) && library.current != nil
         case #selector(pasteLook): return (culling || adjusting) && library.canPaste
         case #selector(resetLooks): return (culling || adjusting) && library.canReset
+        case #selector(saveLook): return (culling || adjusting && library.tab == .adjust) && library.current != nil
+        case #selector(applyLook): return (culling || adjusting) && (item.submenu != nil || library.canApply)
+        case #selector(newVersion):
+            let count = library.counts.selected
+            item.title = count > 1 ? "New version of \(count.formatted()) photos" : "New version"
+            return (culling || adjusting) && library.canMakeVersion
+        case #selector(nameVersion): return (culling || adjusting) && library.current != nil
+        case #selector(removeVersions): return culling && library.leavesVersions
         case #selector(setStars):
             item.state = marks?.stars == item.tag ? .on : .off
             return culling && !library.selection.isEmpty

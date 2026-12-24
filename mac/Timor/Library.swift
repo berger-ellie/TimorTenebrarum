@@ -51,8 +51,13 @@ final class Library: ObservableObject {
     /// All tags with how many photos have them, and the ones used last.
     @Published private(set) var tags: [String: Int] = [:]
     @Published private(set) var recentTags: [String] = []
-    /// How many photos were just removed, until something else is done.
-    @Published private(set) var removed = 0
+    /// What was just removed, until something else is done: whole photos, and versions of photos that are still there.
+    @Published private(set) var removed = (photos: 0, versions: 0)
+
+    /// While new versions of photos are being stored.
+    @Published private(set) var isMaking = false
+    /// The version of the current photo is about to get a name, in the tab where one asked for it.
+    @Published var isNamingVersion = false
 
     /// The window for new names, while it is open.
     @Published var renaming: RenameModel?
@@ -94,7 +99,11 @@ final class Library: ObservableObject {
     private var matches: (Photo) -> Bool = { _ in true }
     /// What Cmd+Z takes back, the last one at the end. Marks have their own list
     /// in the engine, in the same order.
-    private enum Step { case marks, rename(Int), edit(photo: Int32, before: Edits, after: Edits), looks(Int32) }
+    private enum Step {
+        case marks, rename(Int), edit(photo: Int32, before: Edits, after: Edits), looks(Int32)
+        /// Also marks, but they stay in Adjust and Edit. With the photos new versions were made of.
+        case versions(of: [Int32])
+    }
     private var steps: (undo: [Step], redo: [Step]) = ([], [])
     private var data: URL?
     /// Survey shows no more than this: more would be too small to judge.
@@ -137,6 +146,7 @@ final class Library: ObservableObject {
         engine.onAdjusted = { [weak self] in self?.adjusted($0, $1, $2) }
         engine.onPasting = { [weak self] in self?.pasted($0) }
         albums = SmartAlbums(data.appendingPathComponent("smart-albums.json"))
+        savedLooks = SavedLooks(data.appendingPathComponent("looks.json"))
         self.data = data
         patterns = NamePatterns(data.appendingPathComponent("name-patterns.json"))
         matches = filter.matcher()
@@ -152,7 +162,7 @@ final class Library: ObservableObject {
         engine.onFull = { [weak self] in self?.pictures.rendered($0, $1) }
         engine.onUnsaved = { [weak self] id in
             guard let self, let place = places[id] else { return }
-            problem = "The marks of \(photos[place].name) could not be stored. Is the disk full?"
+            problem = "The marks of \(photos[place].fullName) could not be stored. Is the disk full?"
         }
         zoom.onChange = { [weak self] in self?.pictures.isZoomed = $0 }
         pictures.renderFull = { [weak self] in self?.engine.renderFull($0) }
@@ -221,9 +231,13 @@ final class Library: ObservableObject {
 
     // MARK: the list
 
+    /// The versions of a photo are always next to each other.
     private func isBefore(_ a: Photo, _ b: Photo) -> Bool {
-        if a.folder != b.folder { return a.folder.localizedStandardCompare(b.folder) == .orderedAscending }
-        return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        if a.path == b.path { return a.version < b.version }
+        let folders = a.folder.localizedStandardCompare(b.folder)
+        if folders != .orderedSame { return folders == .orderedAscending }
+        let names = a.name.localizedStandardCompare(b.name)
+        return names == .orderedSame ? a.path < b.path : names == .orderedAscending
     }
 
     private func add(_ all: [Photo]) {
@@ -246,6 +260,7 @@ final class Library: ObservableObject {
         }
         places = Dictionary(uniqueKeysWithValues: photos.indices.map { (photos[$0].id, $0) })
         if all.contains(where: { !$0.marks.tags.isEmpty }) { countTags() }
+        findVersions()
         arrange()
     }
 
@@ -281,7 +296,8 @@ final class Library: ObservableObject {
         }
         let left = selection.filter { shownPlaces[$0] != nil }
         if let old = current, shownPlaces[old.id] == nil {
-            let next = mode == .compare ? (challenger ?? favorite)?.id : near(old.id) ?? lane.first
+            // another version of it, if this one was removed
+            let next = mode == .compare ? (challenger ?? favorite)?.id : otherVersion(of: old.id) ?? near(old.id) ?? lane.first
             selection = next.map { [$0] } ?? []
             anchor = next
             setCurrent(next)
@@ -407,7 +423,7 @@ final class Library: ObservableObject {
             pictures.want([favorite, challenger].compactMap { $0 }, ahead: neighbors(challenger?.id, [direction, 2 * direction, -direction]))
         case .survey:
             let new = Array(lane.prefix(Self.mostInSurvey)).map(photo)
-            if new.map(\.id) != survey.map(\.id) || new.map(\.marks) != survey.map(\.marks) { survey = new }
+            if new.map(\.id) != survey.map(\.id) || new.map(\.marks) != survey.map(\.marks) || new.map(\.hasVersions) != survey.map(\.hasVersions) { survey = new }
             pictures.want(survey, ahead: [])
         }
         if mode != .survey, !survey.isEmpty { survey = [] }
@@ -573,13 +589,13 @@ final class Library: ObservableObject {
     }
     func wantThumbnails(_ ids: [Int32]) { thumbnails.want(ids.compactMap { places[$0] }.map { photos[$0] }) }
     func isRejected(_ id: Int32) -> Bool { places[id].map { photos[$0].marks.rejected } ?? false }
-    func name(of id: Int32) -> String { places[id].map { photos[$0].name } ?? "" }
+    func name(of id: Int32) -> String { places[id].map { photos[$0].fullName } ?? "" }
 
     /// The engine has stored a photo's adjustments.
     private func adjusted(_ id: Int32, _ isEdited: Bool, _ error: String?) {
         if isPasting, error == nil { return gather(id, isEdited) }
         guard let place = places[id] else { return }
-        if let error { problem = "The changes to \(photos[place].name) could not be stored: \(error). Is the disk full?" }
+        if let error { problem = "The changes to \(photos[place].fullName) could not be stored: \(error). Is the disk full?" }
         if photos[place].edited != isEdited {
             photos[place].edited = isEdited
             for path in [\Library.current, \.favorite, \.challenger] where self[keyPath: path]?.id == id { self[keyPath: path] = photos[place] }
@@ -612,6 +628,8 @@ final class Library: ObservableObject {
     struct Applying {
         enum Kind { case paste, reset, undo, redo }
         let kind: Kind, step: Int32
+        /// Of a saved look.
+        var name: String?
         var done = 0, total: Int, changed = 0
         var problems: [(name: String, reason: String)] = []
         var finished = false
@@ -631,18 +649,20 @@ final class Library: ObservableObject {
     func copyLook() {
         guard let current else { return }
         editor.end()
-        look = CopiedLook(name: current.name, text: engine.copyLook(of: current.id))
+        look = CopiedLook(name: current.fullName, text: engine.copyLook(of: current.id))
     }
 
-    var canPaste: Bool { look.map { $0.panels != 0 } ?? false && !selection.isEmpty && !isPasting && !isRenaming }
-    var canReset: Bool { !isPasting && !isRenaming && photos(selection).contains(where: \.edited) }
+    var canPaste: Bool { look.map { $0.panels != 0 } ?? false && canApply }
+    /// Whether the selected photos can get another look now.
+    var canApply: Bool { !selection.isEmpty && !isPasting && !isRenaming && !isMaking }
+    var canReset: Bool { canApply && photos(selection).contains(where: \.edited) }
     private func photos(_ ids: Set<Int32>) -> [Photo] { ids.compactMap { places[$0].map { photos[$0] } } }
 
     /// To all selected photos, as one step.
     func pasteLook() { if canPaste, let look { apply(look.text, look.panels, .paste) } }
-    func resetLooks() { if !isPasting, !isRenaming { apply("", Editor.Panel.allCases.reduce(0) { $0 | $1.bit }, .reset) } }
+    func resetLooks() { if canApply { apply("", Editor.Panel.allCases.reduce(0) { $0 | $1.bit }, .reset) } }
 
-    private func apply(_ text: String, _ panels: UInt32, _ kind: Applying.Kind) {
+    private func apply(_ text: String, _ panels: UInt32, _ kind: Applying.Kind, name: String? = nil) {
         editor.end()
         // what one sees first
         let ids = selection.sorted { a, b in
@@ -653,7 +673,7 @@ final class Library: ObservableObject {
         closeNotice()
         let step = engine.pasteLook(text, panels, to: ids)
         push(.looks(step))
-        applying = Applying(kind: kind, step: step, total: ids.count)
+        applying = Applying(kind: kind, step: step, name: name, total: ids.count)
         waitForLook = Set(ids)
     }
 
@@ -664,7 +684,73 @@ final class Library: ObservableObject {
         engine.restoreLooks(step, after: kind == .redo)
     }
 
-    func stopPasting() { engine.stopPasting() }
+    func stopPasting() { nextLook = nil; engine.stopPasting() }
+
+    // MARK: saved looks
+
+    enum LooksPopover { case save, list }
+
+    @Published private(set) var savedLooks = SavedLooks()
+    /// What is open at the buttons for looks.
+    @Published var openLooks: LooksPopover? { didSet { if openLooks == nil, oldValue != nil { deletedLook = nil; takeKeys() } } }
+    /// The one that gets a name, and the name it begins with.
+    @Published var newLook: CopiedLook?
+    private(set) var newLookName = ""
+    /// Until the list is closed it can come back.
+    @Published private(set) var deletedLook: (name: String, look: SavedLooks.Look)?
+    /// Somebody chose another one before the last one was applied.
+    private var nextLook: String?
+
+    /// Without spaces at the ends, and never two in a row.
+    static func cleaned(_ name: String) -> String { name.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+
+    func startSavingLook(_ name: String = "") {
+        guard let current else { return }
+        editor.end()
+        newLook = CopiedLook(name: current.fullName, text: engine.copyLook(of: current.id))
+        newLookName = name
+        openLooks = .save
+    }
+
+    /// Returns whether it is on the disk.
+    func saveLook(_ name: String) -> Bool {
+        guard let newLook else { return false }
+        var all = savedLooks.looks
+        all[Self.cleaned(name)] = SavedLooks.Look(newLook)
+        guard savedLooks.set(all) else { return false }
+        openLooks = nil
+        return true
+    }
+
+    /// To all selected photos, as one step.
+    func applyLook(_ name: String) {
+        if isPasting { nextLook = name; return }
+        if canApply, let look = savedLooks[name] { apply(look.text, look.bits, .paste, name: name) }
+    }
+
+    /// Returns what is wrong with the name, if anything.
+    func renameLook(_ old: String, _ new: String) -> String? {
+        let new = Self.cleaned(new)
+        guard new != old, let look = savedLooks[old] else { return nil }
+        if savedLooks[new] != nil { return "There is a look with this name already." }
+        var all = savedLooks.looks
+        all[old] = nil
+        all[new] = look
+        return savedLooks.set(all) ? nil : "The name could not be stored. Is the disk full?"
+    }
+
+    func deleteLook(_ name: String) {
+        var all = savedLooks.looks
+        guard let look = all.removeValue(forKey: name), savedLooks.set(all) else { return }
+        deletedLook = (name, look)
+    }
+
+    func bringLookBack() {
+        guard let (name, look) = deletedLook else { return }
+        var all = savedLooks.looks
+        if all[name] == nil { all[name] = look }
+        if savedLooks.set(all) { deletedLook = nil }
+    }
 
     private func pasted(_ news: Pasting) {
         guard var now = applying, now.step == news.step, !now.finished else { return }
@@ -683,6 +769,7 @@ final class Library: ObservableObject {
         // where one sees the change there is nothing more to say
         applying = now.problems.isEmpty && (!isStep || now.total == 1 && now.changed == 1) ? nil : now
         onPasted(now)
+        if let next = nextLook { nextLook = nil; applyLook(next) }
     }
     var onPasted: (Applying) -> Void = { _ in } // for the measurements
 
@@ -747,12 +834,11 @@ final class Library: ObservableObject {
         if tab == .culling { if matches(photos[place]) != (shownPlaces[id] != nil) { arrange() } } else { staying.insert(id) }
     }
 
-    /// Undos that were asked for while the last one waited for its photo.
+    /// Undos that were asked for while the last one waited for its photo, or while a new version was made.
     private var waiting: [() -> Void] = []
 
     private func goOn() {
-        guard !waiting.isEmpty, !editor.isWaiting else { return }
-        waiting.removeFirst()()
+        while !waiting.isEmpty, !editor.isWaiting, !isMaking { waiting.removeFirst()() }
     }
 
     /// Back or forward to other adjustments, in the tab where one can see it.
@@ -839,14 +925,151 @@ final class Library: ObservableObject {
         if new != tags { tags = new }
     }
 
-    /// Out of the library. Nothing happens to the files.
-    func removeSelected() {
-        guard !selection.isEmpty else { return }
-        let changes = engine.remove(Array(selection))
-        step(changes)
+    /// Out of the library: only the selected versions, or the whole photos. Nothing happens to the files.
+    func removeSelected(allVersions: Bool = false) {
+        remove(allVersions ? allVersionsOfSelected : selection)
+    }
+    private var allVersionsOfSelected: Set<Int32> { Set(selected.flatMap(versions(of:)).map(\.id)) }
+    /// Whether some of the selected photos have versions that are not selected.
+    var leavesVersions: Bool { !allVersionsOfSelected.isSubset(of: selection) }
+
+    func remove(_ ids: Set<Int32>) {
+        guard !ids.isEmpty else { return }
+        let changes = engine.remove(Array(ids))
+        guard !changes.isEmpty else { return }
+        push(isEditing ? .versions(of: []) : .marks)
+        closeNotice()
+        onMarked()
         take(changes)
-        removed = changes.count
+        let gone = photos(Set(changes.map(\.id))), whole = gone.filter { versions(of: $0).isEmpty }
+        removed = (Set(whole.map(\.path)).count, gone.count - whole.count)
         takeKeys()
+    }
+
+    // MARK: versions
+
+    /// Which photos have others with the same file. arrange() shows it.
+    private func findVersions() {
+        let paths = Set(photos.lazy.filter { $0.version > 0 && !$0.marks.removed }.map(\.path))
+        var counts: [String: Int] = [:]
+        if !paths.isEmpty { for photo in photos where !photo.marks.removed && paths.contains(photo.path) { counts[photo.path, default: 0] += 1 } }
+        var changed: [Int32] = []
+        for place in photos.indices where photos[place].hasVersions || !counts.isEmpty {
+            let has = counts[photos[place].path] ?? 0 > 1
+            if photos[place].hasVersions != has { photos[place].hasVersions = has; changed.append(photos[place].id) }
+        }
+        for path in [\Library.current, \.favorite, \.challenger] { if let id = self[keyPath: path]?.id, changed.contains(id) { self[keyPath: path] = photo(id) } }
+    }
+
+    /// All versions that are in the library, the first one first, this one included.
+    func versions(of photo: Photo) -> [Photo] {
+        guard let place = places[photo.id] else { return [] }
+        var first = place, last = place
+        while first > 0, photos[first - 1].path == photo.path { first -= 1 }
+        while last + 1 < photos.count, photos[last + 1].path == photo.path { last += 1 }
+        return photos[first...last].filter { !$0.marks.removed }
+    }
+
+    /// If this one was removed: the one before it, or after it if it was the first.
+    private func otherVersion(of id: Int32) -> Int32? {
+        guard let photo = self.photo(with: id), photo.marks.removed else { return nil }
+        let there = versions(of: photo).filter { shownPlaces[$0.id] != nil }
+        return (there.last { $0.version < photo.version } ?? there.first)?.id
+    }
+
+    var canMakeVersion: Bool { isReady && canApply && renaming == nil && tab != .export }
+
+    /// One more version of every selected photo, which begins as the photo is now, and on with the new ones.
+    func newVersion() {
+        guard canMakeVersion else { return }
+        editor.end()
+        closeNotice()
+        isMaking = true
+        let old = selected.filter { !$0.marks.removed }
+        engine.newVersions(of: old.map(\.id)) { [weak self] in self?.made($0, of: old) }
+    }
+
+    private func made(_ new: [Photo], of old: [Photo]) {
+        isMaking = false
+        defer { onMade(new); goOn() }
+        if new.count < old.count {
+            let left = old.count - new.count
+            problem = "\(left == 1 ? "1 new version" : "\(left.formatted()) new versions") could not be stored. Is the disk full?"
+        } else {
+            for (old, new) in zip(old, new) { thumbnails.copy(old.id, to: new.id) }
+        }
+        guard !new.isEmpty else { return }
+        push(.versions(of: old.map(\.id)))
+        // the filters may be about what a new version does not have yet, such as an exported file
+        for photo in new where !matches(photo) { staying.insert(photo.id) }
+        add(new)
+        addToScope(new)
+        choose(new.map(\.id), first: new.first { $0.path == current?.path }?.id)
+    }
+    var onMade: ([Photo]) -> Void = { _ in } // for the measurements
+
+    /// The views that show only some photos show these too, next to the other versions.
+    private func addToScope(_ new: [Photo]) {
+        guard var all = scope else { return }
+        for photo in new where !all.contains(photo.id) {
+            if let at = all.lastIndex(where: { self.photo(with: $0)?.path == photo.path }) { all.insert(photo.id, at: at + 1) }
+        }
+        if all != scope { scope = all }
+    }
+
+    /// Selects these, in every tab and view.
+    private func choose(_ ids: [Int32], first: Int32? = nil) {
+        guard let first = first ?? ids.min(by: { places[$0] ?? 0 < places[$1] ?? 0 }) else { return }
+        if let scope, mode != .grid, !scope.contains(first), mode != .survey { leaveScope() }
+        select(first)
+        if ids.count > 1, isEditing || mode == .grid || mode == .survey {
+            selection = Set(ids.filter { isEditing || mode == .grid || scope?.contains($0) ?? false }).union([first])
+            grid?.selectionChanged(reveal: first)
+            count()
+        }
+        if isEditing { reloadStrip() }
+    }
+
+    /// Another version of the photo, also one that the filters hide.
+    func showVersion(_ id: Int32) {
+        guard let photo = self.photo(with: id), !photo.marks.removed, id != current?.id else { return }
+        if shownPlaces[id] == nil {
+            staying.insert(id)
+            arrange()
+        }
+        addToScope([photo])
+        if isEditing, stripPhotos.contains(id) { goTo(id) } else { choose([id]) }
+        takeKeys()
+    }
+
+    /// Returns what is wrong with the name, if anything. Without one it is called by its number again.
+    func nameVersion(_ name: String, of id: Int32) -> String? {
+        guard let photo = self.photo(with: id) else { return nil }
+        let name = Self.cleaned(name)
+        if name.utf8.count > 60 { return "This name is too long." }
+        // exported files have the names of the versions in theirs
+        var new = photo
+        new.marks.version = name
+        func key(_ photo: Photo) -> String { RenameSource.key(Recipe.ending(for: photo)) }
+        if let other = versions(of: photo).first(where: { $0.id != id && (key($0) == key(new) || RenameSource.key($0.versionWords ?? "") == RenameSource.key(new.versionWords ?? "")) }) {
+            return "There is already a version called “\(other.versionWords ?? name)”."
+        }
+        let changes = engine.nameVersion(name, of: id)
+        guard !changes.isEmpty else { return nil }
+        push(.versions(of: []))
+        closeNotice()
+        take(changes)
+        onMarked()
+        return nil
+    }
+
+    /// Versions went or came back, or have another name.
+    private func returnTo(_ changes: Engine.Changes, orTo others: [Int32]) {
+        closeNotice()
+        take(changes)
+        let there = changes.map(\.id).filter { shownPlaces[$0] != nil }
+        let ids = there.isEmpty ? others.filter { shownPlaces[$0] != nil } : there
+        if ids.count != 1 || ids[0] != current?.id { choose(ids) }
     }
 
     var canUndo: Bool { !steps.undo.isEmpty && !isRenaming && !isPasting }
@@ -859,31 +1082,33 @@ final class Library: ObservableObject {
     }
 
     func undo() {
-        if editor.isWaiting { return waiting.append { [weak self] in self?.undo() } }
+        if editor.isWaiting || isMaking { return waiting.append { [weak self] in self?.undo() } }
         editor.end()
         guard canUndo, isFree(for: steps.undo.last), let step = steps.undo.popLast() else { return }
         steps.redo.append(step)
         // where one sees what changes
         if case .edit(let id, let before, let after) = step { return restore(before, from: after, of: id) }
         if case .looks(let number) = step { return restoreLooks(number, .undo) }
+        if case .versions(let old) = step { return returnTo(engine.undo(), orTo: old) }
         if tab != .culling { tab = .culling }
         switch step {
-        case .edit, .looks: break
+        case .edit, .looks, .versions: break
         case .marks: returnTo(engine.undo())
         case .rename(let id): turn(id, to: .old, isStep: true)
         }
     }
 
     func redo() {
-        if editor.isWaiting { return waiting.append { [weak self] in self?.redo() } }
+        if editor.isWaiting || isMaking { return waiting.append { [weak self] in self?.redo() } }
         editor.end()
         guard canRedo, isFree(for: steps.redo.last), let step = steps.redo.popLast() else { return }
         steps.undo.append(step)
         if case .edit(let id, let before, let after) = step { return restore(after, from: before, of: id) }
         if case .looks(let number) = step { return restoreLooks(number, .redo) }
+        if case .versions = step { return returnTo(engine.redo(), orTo: []) }
         if tab != .culling { tab = .culling }
         switch step {
-        case .edit, .looks: break
+        case .edit, .looks, .versions: break
         case .marks: returnTo(engine.redo())
         case .rename(let id): turn(id, to: .new, isStep: true)
         }
@@ -897,7 +1122,7 @@ final class Library: ObservableObject {
     }
 
     func closeNotice() {
-        if removed > 0 { removed = 0 }
+        if removed != (0, 0) { removed = (0, 0) }
         if applying?.finished ?? false { applying = nil }
         if renamed != nil { renamed = nil }
     }
@@ -906,7 +1131,7 @@ final class Library: ObservableObject {
 
     /// The selected photos, or all that are shown if only one is selected.
     var toRename: [Photo] { selection.count > 1 ? selected.filter { !$0.marks.removed } : lane.map(photo) }
-    var canRename: Bool { isReady && !isRenaming && renaming == nil && counts.shown > 0 && importing?.finished ?? true }
+    var canRename: Bool { isReady && !isRenaming && !isMaking && renaming == nil && counts.shown > 0 && importing?.finished ?? true }
     /// The last rename that is still in effect, also from before a restart.
     @Published private(set) var lastRename: (id: Int, date: Date, photos: Int)?
     private func findLastRename() {
@@ -1001,8 +1226,10 @@ final class Library: ObservableObject {
     private func took(_ outcome: Renamer.Outcome) {
         findLastRename()
         renamed = (outcome.words, outcome.failure == nil && outcome.goal == .new)
-        for (id, name) in outcome.names {
-            guard let place = places[id], photos[place].name != name else { continue }
+        // one file, but all versions of the photo
+        let names = Dictionary(outcome.names.compactMap { id, name in places[id].map { (photos[$0].path, name) } }, uniquingKeysWith: { a, _ in a })
+        for place in photos.indices {
+            guard let name = names[photos[place].path], photos[place].name != name else { continue }
             if photos[place].original.isEmpty { photos[place].original = photos[place].name }
             photos[place].name = name
             photos[place].path = photos[place].folder + "/" + name
@@ -1041,10 +1268,11 @@ final class Library: ObservableObject {
 
     private func take(_ changes: Engine.Changes) {
         guard !changes.isEmpty else { return }
-        var moved = false, tagged = false
+        var moved = false, tagged = false, removed = false
         for (id, marks) in changes {
             guard let place = places[id] else { continue }
-            tagged = tagged || photos[place].marks.tags != marks.tags || photos[place].marks.removed != marks.removed
+            removed = removed || photos[place].marks.removed != marks.removed
+            tagged = tagged || removed || photos[place].marks.tags != marks.tags
             photos[place].marks = marks
             moved = moved || matches(photos[place]) != (shownPlaces[id] != nil)
             if current?.id == id { current = photos[place] }
@@ -1052,7 +1280,8 @@ final class Library: ObservableObject {
             if challenger?.id == id { challenger = photos[place] }
         }
         if tagged { countTags() }
-        if moved {
+        if removed { findVersions() }
+        if moved || removed {
             arrange()
         } else {
             grid?.refresh(changes.map(\.id))

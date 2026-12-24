@@ -62,7 +62,7 @@ extension SelfTest {
         await pause(0.1)
     }
 
-    func pictureIfAsked(_ name: String) async { if options["--pictures"] != nil { await picture(name) } }
+    func pictureIfAsked(_ name: String, of window: NSWindow? = nil) async { if options["--pictures"] != nil { await picture(name, of: window) } }
     private func ids(_ range: Range<Int>) -> [Int32] { range.map { library.photo(at: $0).id } }
 
     func prepare() async {
@@ -349,12 +349,12 @@ extension SelfTest {
         let three = ids(2..<5), next = library.photo(at: 5).id, count = library.counts.all
         library.select(three[0]); library.extend(to: three[2]); await settle()
         press("\u{7f}"); await settle(); steps += 1
-        check("Delete takes three photos out of the library", library.counts.all == count - 3 && library.removed == 3
+        check("Delete takes three photos out of the library", library.counts.all == count - 3 && library.removed == (3, 0)
               && three.allSatisfy { library.place(of: $0) == nil } && library.current?.id == next)
         check("and leaves their files alone", three.allSatisfy { id in FileManager.default.fileExists(atPath: library.photos.first { $0.id == id }!.path) })
         await pictureIfAsked("removed")
         press("z", .command); await settle(); steps -= 1
-        check("Cmd+Z brings them back and selects them", library.counts.all == count && library.selection == Set(three) && library.removed == 0)
+        check("Cmd+Z brings them back and selects them", library.counts.all == count && library.selection == Set(three) && library.removed == (0, 0))
         for _ in 0..<steps { press("z", .command); await settle() }
         library.deleteAlbum("Test album")
         check("Cmd+Z \(steps) times: every photo is as it was before",

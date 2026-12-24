@@ -72,7 +72,7 @@ private struct CullingView: View {
                     .padding(.horizontal, 14).padding(.vertical, 8).background(Color.raised)
             }
             if let news = library.importing { ImportStrip(library: library, news: news) }
-            if library.removed > 0 { RemovedStrip(library: library) }
+            if library.removed != (0, 0) { RemovedStrip(library: library) }
             if let news = library.applying { LookStrip(library: library, news: news) }
             if let renamed = library.renamed { RenamedStrip(library: library, words: renamed.words, canUndo: renamed.canUndo) }
             HStack(spacing: 0) {
@@ -250,13 +250,21 @@ private struct ImportStrip: View {
 }
 
 /// After photos were removed from the library.
-private struct RemovedStrip: View {
+struct RemovedStrip: View {
     @ObservedObject var library: Library
+
+    private var words: String {
+        let photos = library.removed.photos, versions = library.removed.versions
+        let version = versions == 1 ? "1 version" : "\(versions.formatted()) versions"
+        if photos == 0 { return versions == 1 ? "Removed 1 version. The photo is still in the library." : "Removed \(version). The photos are still in the library." }
+        let photo = photos == 1 ? "1 photo" : "\(photos.formatted()) photos"
+        return "Removed \(photo)\(versions > 0 ? " and \(version) of others" : "") from the library. "
+            + (photos == 1 ? "The file is still in its folder." : "The files are still in their folders.")
+    }
 
     var body: some View {
         HStack(spacing: 12) {
-            Text(library.removed == 1 ? "Removed 1 photo from the library. The file is still in its folder."
-                 : "Removed \(library.removed.formatted()) photos from the library. The files are still in their folders.")
+            Text(words)
             Spacer()
             Button("Undo") { library.undo() }.buttonStyle(SmallButton())
             Button("Close") { library.closeNotice() }.buttonStyle(SmallButton())
