@@ -11,6 +11,7 @@
 /* curves_test ENGINE_DIR DATA_DIR WORK_DIR [-v] suite...
  *
  *   tone       the tone curves on a gray scale, also far above white
+ *   places     where each place of a photo is on the curves
  *   color      chroma and the color curves on fields of many colors
  *   points     point color: what it reaches, and that several add up
  *   gray       black and white after the color curves
@@ -99,6 +100,7 @@ static void field(const int k, const int columns, const int rows, float rgb[3])
 }
 
 /* how far the picture is from what the curves say, in steps of a 0 to 1 sRGB scale */
+static void color_field_of(const int x, const int y, float rgb[3]);
 static float without[FIELDS][3]; // the fields as they are without curves
 static double tone_error(const tt_adjust *a, int *where)
 {
@@ -193,6 +195,115 @@ static void tone(void)
   }
 }
 
+/* where the engine says the fields are on the curves */
+static void places(void)
+{
+  if(!open_fields("gray", COLUMNS, ROWS, gray_field)) return;
+  tt_adjust a = photo.start;
+  a.values[TT_HDR] = 1;
+  for(int curved = 0; curved < 2; curved++)
+    for(int c = 0; c <= TT_CURVE_BLUE; c++)
+    {
+      // the curves before this one move the place, and a scale for HDR must not
+      a.curves[TT_CURVE_RGB] = curved ? SHAPE(0, 0, 0.5, 0.6, 1, 1.4) : SHAPE(0, 0);
+      if(!curved) a.curves[TT_CURVE_RGB].count = 0;
+      set(&a);
+      about.answers = 0;
+      tt_watch_curves(e, 1 << c);
+      const double t = now_ms();
+      tt_wait(e);
+      const double took = now_ms() - t;
+      CHECK(about.answers == 1 && about.curve == c && about.from == 0 && about.to > 3, "%s: one answer in %.0f ms, %d x %d", NAMES[c], took, about.width, about.height);
+      double most = 0;
+      for(int k = 0; k < FIELDS; k++)
+      {
+        const float in = tt_curve_from_light(field_light(k));
+        const float wanted = curved && c ? curve_at(TT_CURVE_RGB, &a.curves[TT_CURVE_RGB], in) : in;
+        const float is = about.places[(int)((k / COLUMNS + 0.5f) / ROWS * about.height) * about.width + (int)((k % COLUMNS + 0.5f) / COLUMNS * about.width)];
+        if(wanted < 3.2f) most = fmax(most, fabs(is - wanted));
+      }
+      CHECK(most < 0.02, "%s: each field is where it should be, %.4f off", NAMES[c], most);
+      tt_watch_curves(e, 0);
+    }
+  if(!open_fields("colors", 24, 8, color_field_of)) return;
+  a = photo.start;
+  set(&a);
+  tt_watch_curves(e, 1 << TT_HUE_LUM);
+  tt_wait(e);
+  double sum = 0, most = 0;
+  for(int k = 0; k < TT_CURVE_STEPS; k++) sum += about.histogram[k];
+  for(int k = 24 * 3; k < 24 * 8; k++)
+  {
+    const float is = about.places[(int)((k / 24 + 0.5f) / 8 * about.height) * about.width + (int)((k % 24 + 0.5f) / 24 * about.width)];
+    const double d = fabs(is - k % 24 / 24.0);
+    most = fmax(most, fmin(d, 1 - d));
+  }
+  CHECK(about.places[about.width / 2] == -1, "gray has no hue");
+  CHECK(most < 0.004, "each color is at its hue, %.2f degrees off", most * 360);
+  CHECK(sum > 0.5 * about.width * about.height, "the histogram has them all");
+  // a curve that begins at each of these places reaches the colors that are beyond it,
+  // also when another curve comes before it
+  for(int c = TT_SAT_SAT; c <= TT_SAT_LUM; c++)
+  {
+    if(c == TT_SAT_LUM) a.curves[TT_HUE_LUM] = SHAPE(0.2, 0, 0.3, -0.3, 0.4, 0);
+    a.curves[c].count = 0;
+    set(&a);
+    tt_watch_curves(e, 1 << c);
+    tt_wait(e);
+    float at[FIELDS] = { 0 };
+    for(int k = 0; k < 24 * 8; k++)
+      at[k] = about.places[(int)((k / 24 + 0.5f) / 8 * about.height) * about.width + (int)((k % 24 + 0.5f) / 24 * about.width)];
+    static float old[24 * 8][3], new[24 * 8][3];
+    for(int k = 0; k < 24 * 8; k++) field(k, 24, 8, old[k]);
+    int wrong = 0, beyond = 0;
+    for(float x = 0.2f; x < 0.9f; x += 0.2f)
+    {
+      a.curves[c] = SHAPE(x, 0, x + 0.02f, -0.8);
+      set(&a);
+      tt_wait(e);
+      for(int k = 0; k < 24 * 8; k++)
+      {
+        double change = 0;
+        field(k, 24, 8, new[k]);
+        for(int i = 0; i < 3; i++) change = fmax(change, fabs(new[k][i] - old[k][i]));
+        if(at[k] > x + 0.03f) beyond++;
+        if(at[k] < x - 0.01f ? change > 2e-3 : at[k] > x + 0.03f && change < 2e-3) { if(!wrong++) printf("  field %d is at %.3f, x %.2f, change %.5f\n", k, at[k], x, change); }
+      }
+    }
+    CHECK(!wrong && beyond > 50, "%s: %d of %d colors beyond a place are where they should not be", NAMES[c], wrong, beyond);
+    a.curves[c].count = 0;
+  }
+  tt_watch_curves(e, 0);
+}
+
+/* a click in the photo is answered at any time, also while something else is rendered */
+static void clicks(const char *path)
+{
+  if(!open_photo(path)) { failures++; return; }
+  tt_adjust a = photo.start;
+  int colors = 0, whites = 0, curves = 0;
+  for(int k = 0; k < 40; k++)
+  {
+    a.values[TT_EXPOSURE] = 0.02f * k;
+    tt_set_adjust(e, photo.id, &a);
+    tt_wait(e);
+    // the pointer passes another control, for which something is prepared, and then clicks
+    tt_focus_control(e, k % 4 < 2 ? TT_PART_POINT(0) : TT_EXPOSURE);
+    usleep(1500 * k);
+    color.answers = white.answers = about.answers = 0;
+    color.found = white.found = false;
+    if(k % 2) tt_find_color(e, 0.4f, 0.5f);
+    else tt_find_white(e, 0.4f, 0.5f);
+    if(k % 4 > 1) tt_watch_curves(e, 1 << TT_HUE_SAT);
+    tt_wait(e);
+    colors += k % 2 && !(color.answers == 1 && color.found);
+    whites += !(k % 2) && !(white.answers == 1 && white.found);
+    curves += k % 4 > 1 && about.answers != 1;
+    tt_watch_curves(e, 0);
+  }
+  CHECK(!colors && !whites && !curves, "clicks while it renders, unanswered: %d of 20 colors, %d of 20 white, %d of 20 curves", colors, whites, curves);
+}
+
 /* ----------------------------------------------------------------- colors */
 
 /* 24 hues, from hardly any color to a strong one, and in three brightnesses */
@@ -231,6 +342,8 @@ static void color_field(const int x, const int y, float rgb[3])
 {
   lab_to_rgb(55, field_chroma(y / 60), (x / 60) / (double)HUES, rgb);
 }
+
+static void color_field_of(const int x, const int y, float rgb[3]) { color_field(x, y, rgb); }
 
 static double apart(const double a, const double b) // of two hues, in degrees
 {
@@ -612,6 +725,29 @@ static void drag(const char *what, const tt_adjust *from, const int part)
          what, name, first, took[MOVES / 2], took[(int)(MOVES * 0.95) - 1], took[MOVES - 1], slow, smaller, sharp);
 }
 
+/* how much of a photo is in each tenth of every curve */
+static void histograms(const char *path)
+{
+  if(!open_photo(path)) { failures++; return; }
+  tt_adjust a = photo.start;
+  for(int c = 0; c < TT_CURVES; c++)
+  {
+    if(getenv("HUES") && c >= TT_HUE_HUE && c <= TT_HUE_LUM) // each curve sees what the ones before it have made
+    {
+      a.curves[c] = SHAPE(0.654, 0, 0.737, 0.7, 0.82, 0);
+      set(&a);
+    }
+    tt_watch_curves(e, 1 << c);
+    tt_wait(e);
+    double sum = 0, part[10] = { 0 };
+    for(int k = 0; k < TT_CURVE_STEPS; k++) { sum += about.histogram[k]; part[k * 10 / TT_CURVE_STEPS] += about.histogram[k]; }
+    printf("  %-12s", NAMES[c]);
+    for(int k = 0; k < 10; k++) printf(" %5.1f", 100 * part[k] / sum);
+    printf(" %%\n");
+  }
+  tt_watch_curves(e, 0);
+}
+
 static void speed(const char *path)
 {
   const char *kinds = getenv("SCOPES"); // as many as the window shows: 1 + 2 + 4
@@ -762,9 +898,12 @@ int main(int argc, char **argv)
   {
     if(!strcmp(argv[k], "-v")) verbose = true;
     else if(!strcmp(argv[k], "tone")) tone();
+    else if(!strcmp(argv[k], "places")) places();
     else if(!strcmp(argv[k], "color")) colors();
     else if(!strcmp(argv[k], "points")) points();
     else if(!strcmp(argv[k], "speed") && k + 1 < argc) speed(argv[++k]);
+    else if(!strcmp(argv[k], "histograms") && k + 1 < argc) histograms(argv[++k]);
+    else if(!strcmp(argv[k], "clicks") && k + 1 < argc) clicks(argv[++k]);
     else if(!strcmp(argv[k], "gray")) last_gray();
     else if(!strcmp(argv[k], "look") && k + 3 < argc) { look_at(argv[k + 1], argv[k + 2], argv[k + 3]); k += 3; }
     else { printf("unknown suite %s\n", argv[k]); failures++; }

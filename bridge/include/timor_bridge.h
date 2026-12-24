@@ -193,13 +193,13 @@ typedef struct tt_curve_photo {
   int32_t photo;
   tt_curve curve;
   float from, to;          // the histogram's first and last x
-  const float *histogram;  // TT_CURVE_STEPS heights, the highest is 1
+  const float *histogram;  // how much of the photo is at each of TT_CURVE_STEPS places
   // the whole photo, small, as it is where the curve works: each pixel's x on the
   // curve, or -1 where it has none, as gray has no hue
   const float *places;
   int32_t width, height;
 } tt_curve_photo;
-#define TT_CURVE_STEPS 256
+#define TT_CURVE_STEPS 1024
 
 typedef struct tt_photo {
   int32_t id;              // in the library
@@ -273,7 +273,7 @@ typedef struct tt_callbacks {
   void (*adjusted)(void *context, int32_t id, bool edited, const char *error);
   // the answer to tt_find_white(); found is false if there is nothing to go by
   void (*white)(void *context, int32_t id, bool found, float temperature, float tint);
-  // see tt_watch_curve(); only valid during the call
+  // see tt_watch_curves(); only valid during the call
   void (*curve)(void *context, const tt_curve_photo *curve);
   // the answer to tt_find_color()
   void (*color)(void *context, int32_t id, bool found, float hue, float chroma, float lightness);
@@ -332,9 +332,9 @@ void tt_show_original(tt_engine *engine, bool original);
  * gray in the photo. The answer comes to white(). */
 void tt_find_white(tt_engine *engine, float x, float y);
 
-/* Tell curve() about this curve now and whenever what comes before it in the photo
- * has changed, but not during a drag. TT_CURVES for none. */
-void tt_watch_curve(tt_engine *engine, tt_curve curve);
+/* Tell curve() about these curves now and whenever the photo has changed, but not
+ * during a drag. One bit for each: 1 << TT_HUE_LUM. */
+void tt_watch_curves(tt_engine *engine, uint32_t curves);
 /* The color at a place, for tt_point. The answer comes to color(). */
 void tt_find_color(tt_engine *engine, float x, float y);
 /* Show everything gray that this point color does not reach; -1 for none. */

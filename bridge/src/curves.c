@@ -396,6 +396,7 @@ void curves_find_places(dt_develop_t *dev, const tt_curve which, const gboolean 
     dt_ioppr_add_profile_info_to_list(dev, DT_COLORSPACE_LIN_REC2020, "", DT_INTENT_RELATIVE_COLORIMETRIC);
   const gboolean colorful = which == TT_CURVE_CHROMA || which == TT_SAT_SAT || which == TT_SAT_LUM;
   const float *gamut = colorful ? _gamut(work) : NULL;
+  float *weights = _is_hue(which) ? g_malloc(count * sizeof(float)) : NULL;
   memset(histogram, 0, TT_CURVE_STEPS * sizeof(float));
   DT_OMP_FOR()
   for(size_t k = 0; k < count; k++)
@@ -415,24 +416,16 @@ void curves_find_places(dt_develop_t *dev, const tt_curve which, const gboolean 
     {
       dot_product(p, work->matrix_in, XYZ);
       dt_XYZ_to_Lab(XYZ, Lab);
-      const float hue = atan2f(Lab[2], Lab[1]) / DT_2PI_F;
-      x = which == TT_LUM_SAT ? CLAMP(Lab[0] / 100.0f, 0.0f, 1.0f)
-        : curves_hue_counts(dt_fast_hypotf(Lab[1], Lab[2])) <= 0.0f ? -1.0f : hue < 0.0f ? hue + 1.0f : hue;
+      const float hue = atan2f(Lab[2], Lab[1]) / DT_2PI_F, weight = curves_hue_counts(dt_fast_hypotf(Lab[1], Lab[2]));
+      if(weights) weights[k] = weight;
+      x = which == TT_LUM_SAT ? CLAMP(Lab[0] / 100.0f, 0.0f, 1.0f) : weight <= 0.0f ? -1.0f : hue < 0.0f ? hue + 1.0f : hue;
     }
     places[k] = x;
   }
-  float highest = 0.0f, second = 0.0f;
   for(size_t k = 0; k < count; k++)
     if(places[k] >= 0.0f)
-      histogram[MIN((int)(places[k] / top * (TT_CURVE_STEPS - 1) + 0.5f), TT_CURVE_STEPS - 1)] += 1.0f;
-  // a single step, as clipped white, does not make the others flat
-  for(int k = 0; k < TT_CURVE_STEPS; k++)
-  {
-    if(histogram[k] > highest) { second = highest; highest = histogram[k]; }
-    else second = fmaxf(second, histogram[k]);
-  }
-  const float full = fmaxf(fminf(highest, 1.5f * second), 1.0f);
-  for(int k = 0; k < TT_CURVE_STEPS; k++) histogram[k] = fminf(histogram[k] / full, 1.0f);
+      histogram[MIN((int)(places[k] / top * (TT_CURVE_STEPS - 1) + 0.5f), TT_CURVE_STEPS - 1)] += _is_hue(which) ? weights[k] : 1.0f;
+  if(weights) g_free(weights);
 }
 
 /* ------------------------------------------------------- colors to show */
