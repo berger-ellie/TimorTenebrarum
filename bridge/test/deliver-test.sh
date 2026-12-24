@@ -16,8 +16,8 @@ exiv() { $DEPS_PREFIX/bin/exiv2 "$@" 2>> $work/log; }
 same() { # WHAT GOT EXPECTED
   if [[ $2 == $~3 ]]; then echo "ok     $1: $2"; else echo "FAILED $1: “$2”, expected “$3”"; failed=1; fi }
 size() { sips -g pixelWidth -g pixelHeight $1 2>/dev/null | awk '/pixel/ { print $2 }' | paste -sd x -; }
-both() { # A B: how many pixels are different
-  $DEPS_PREFIX/bin/magick compare -metric AE $1 $2 null: 2>&1 | awk '{ print $1 }'; }
+both() { # A B: how many pixels are different; magick also has warnings to tell, about TIFF tags
+  $DEPS_PREFIX/bin/magick compare -metric AE $1 $2 null: 2>&1 | grep -v '^compare' | awk '{ print $1 }'; }
 
 echo "- kinds of files: $(run types | tr -d '\n') (jpeg, tiff, png, avif, heif, jpegxl)"
 kinds=($(run types | tail -1 | grep -o .)); all=(jpeg tiff png avif heif jpegxl); types=()
@@ -58,7 +58,7 @@ mkdir -p $work/cli/{config,cache}
 $ENGINE_PREFIX/bin/darktable-cli $second $edits $work/files/cli.tif --width 1500 --height 1500 --hq true --icc-type SRGB \
   --core --configdir $work/cli/config --cachedir $work/cli/cache --library :memory: --conf plugins/imageio/format/tiff/bpp=16 >> $work/log 2>&1
 # on a Mac the two differ in the last bits at any size; an error in the size moves edges, which is hundreds of times more
-d=$($DEPS_PREFIX/bin/magick compare -metric PAE $work/files/scaled.tif $work/files/cli.tif null: 2>&1 | sed 's/.*(\(.*\)).*/\1/')
+d=$($DEPS_PREFIX/bin/magick compare -metric PAE $work/files/scaled.tif $work/files/cli.tif null: 2>&1 | grep -v '^compare' | sed 's/.*(\(.*\)).*/\1/')
 same "1500 on the long edge as darktable-cli makes it, no pixel more than a thousandth away ($d)" $(( d < 0.001 )) 1
 
 echo "- colors"
@@ -69,7 +69,7 @@ done
 # the same colors once a program has read the profile
 for c in p3 adobe prophoto; do
   d=$($DEPS_PREFIX/bin/magick compare -metric MAE \( $work/files/srgb.tif -profile "/System/Library/ColorSync/Profiles/sRGB Profile.icc" \) \
-    \( $work/files/$c.tif -profile "/System/Library/ColorSync/Profiles/sRGB Profile.icc" \) null: 2>&1 | sed 's/.*(\(.*\)).*/\1/')
+    \( $work/files/$c.tif -profile "/System/Library/ColorSync/Profiles/sRGB Profile.icc" \) null: 2>&1 | grep -v '^compare' | sed 's/.*(\(.*\)).*/\1/')
   same "$c looks like sRGB, on average less than 2 of 256 steps away ($d)" $(( d < 0.008 )) 1
 done
 

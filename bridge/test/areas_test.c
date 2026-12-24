@@ -901,7 +901,9 @@ static void queued(const char *path, const int32_t id, grid means[3])
   snprintf(file, sizeof(file), "%s/queued.tif", work);
   snprintf(command, sizeof(command), "cp '%s' '%s'", path, other);
   unlink(file);
-  const tt_recipe recipe = { .type = TT_TIFF, .bits = 16, .color = TT_SRGB };
+  // without metadata, as the engine's own export here: darktable makes files with and without
+  // a camera's facts smaller in two ways, and then the same pixels look a little different
+  const tt_recipe recipe = { .type = TT_TIFF, .bits = 16, .color = TT_SRGB, .metadata = TT_METADATA_NONE };
   frozen = delivered = 0;
   CHECK(!system(command) && tt_freeze(e, &id, 1, work, on_frozen, NULL), "the edits are written down");
   tt_wait(e);
