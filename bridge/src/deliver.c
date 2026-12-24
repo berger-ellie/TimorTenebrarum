@@ -47,7 +47,44 @@ static const char *const FORMATS[TT_FILE_TYPES] =
 
 static const dt_colorspaces_color_profile_type_t COLORS[TT_FILE_COLORS] =
   { [TT_SRGB] = DT_COLORSPACE_SRGB, [TT_DISPLAY_P3] = DT_COLORSPACE_DISPLAY_P3, [TT_ADOBE_RGB] = DT_COLORSPACE_ADOBERGB,
-    [TT_PROPHOTO_RGB] = DT_COLORSPACE_PROPHOTO_RGB, [TT_HDR_COLOR] = DT_COLORSPACE_PQ_REC2020 };
+    [TT_PROPHOTO_RGB] = DT_COLORSPACE_FILE, [TT_HDR_COLOR] = DT_COLORSPACE_PQ_REC2020 };
+
+/* darktable's own ProPhoto RGB is linear, which other programs do not expect: with 8 bits
+ * the shadows would be in steps. This one is as Kodak made it, with a gamma of 1.8. */
+#define PROPHOTO "ProPhoto RGB.icc"
+
+void deliver_profiles(const char *config_dir)
+{
+  gchar *folder = g_build_filename(config_dir, "color", "out", NULL), *path = g_build_filename(folder, PROPHOTO, NULL);
+  if(!g_file_test(path, G_FILE_TEST_EXISTS) && !g_mkdir_with_parents(folder, 0755))
+  {
+    const cmsCIExyYTRIPLE primaries = { { 0.7347, 0.2653, 1.0 }, { 0.1596, 0.8404, 1.0 }, { 0.0366, 0.0001, 1.0 } };
+    cmsToneCurve *gamma = cmsBuildGamma(NULL, 1.8), *curves[3] = { gamma, gamma, gamma };
+    cmsHPROFILE profile = cmsCreateRGBProfile(cmsD50_xyY(), &primaries, curves);
+    cmsSetProfileVersion(profile, 2.4);
+    cmsSetHeaderFlags(profile, cmsEmbeddedProfileTrue);
+    const struct { cmsTagSignature tag; const char *text; } words[] =
+      { { cmsSigProfileDescriptionTag, "ProPhoto RGB" }, { cmsSigDeviceModelDescTag, "ProPhoto RGB" },
+        { cmsSigCopyrightTag, "Public Domain" } };
+    for(size_t k = 0; k < G_N_ELEMENTS(words); k++)
+    {
+      cmsMLU *text = cmsMLUalloc(NULL, 1);
+      cmsMLUsetASCII(text, "en", "US", words[k].text);
+      cmsWriteTag(profile, words[k].tag, text);
+      cmsMLUfree(text);
+    }
+    if(!cmsSaveProfileToFile(profile, path)) g_unlink(path);
+    cmsCloseProfile(profile);
+    cmsFreeToneCurve(gamma);
+  }
+  g_free(path);
+  g_free(folder);
+}
+
+static const char *_profile_file(const tt_file_color color)
+{
+  return color == TT_PROPHOTO_RGB ? PROPHOTO : "";
+}
 
 static dt_imageio_module_format_t *_format(const tt_file_type type)
 {
@@ -180,7 +217,8 @@ static gboolean _begin_colors(const tt_file_color color, _colors_t *c)
   if(color == TT_SRGB) return TRUE;
   // PQ's profile does not know where white is
   const dt_colorspaces_color_profile_t *from = dt_colorspaces_get_profile(DT_COLORSPACE_SRGB, "", DT_PROFILE_DIRECTION_OUT),
-    *to = dt_colorspaces_get_profile(c->hdr ? DT_COLORSPACE_LIN_REC2020 : COLORS[color], "", DT_PROFILE_DIRECTION_OUT);
+    *to = dt_colorspaces_get_profile(c->hdr ? DT_COLORSPACE_LIN_REC2020 : COLORS[color],
+                                     _profile_file(color), DT_PROFILE_DIRECTION_OUT);
   if(from && to)
     c->change = cmsCreateTransform(from->profile, TYPE_RGBA_FLT, to->profile, TYPE_RGBA_FLT, INTENT_RELATIVE_COLORIMETRIC, 0);
   return c->change != NULL;
@@ -457,9 +495,10 @@ static const char *_deliver_photo(const _job_t *job, const dt_imgid_t id)
     { .flags = at_once ? ~0 & ~DT_META_CALCULATED
              : DT_META_EXIF | DT_META_METADATA | DT_META_TAG | DT_META_HIERARCHICAL_TAG | (r->location ? DT_META_GEOTAG : 0),
       .list = NULL };
+  const tt_file_color color = CLAMP((int)r->color, 0, TT_FILE_COLORS - 1);
   const gboolean failed =
     dt_imageio_export(id, job->path, &writer.own, data, TRUE, scale > 1.0, scale != 1.0, scale, all, FALSE,
-                      COLORS[CLAMP((int)r->color, 0, TT_FILE_COLORS - 1)], NULL, DT_INTENT_LAST, NULL, NULL, 1, 1, &metadata);
+                      COLORS[color], _profile_file(color), DT_INTENT_LAST, NULL, NULL, 1, 1, &metadata);
   format->free_params(format, data);
   if(failed || !writer.width) return writer.width ? "the file could not be written" : "there is not enough memory for this photo";
   return metadata_finish(job->path, r);

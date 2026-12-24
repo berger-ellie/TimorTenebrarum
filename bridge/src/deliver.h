@@ -25,6 +25,9 @@ bool engine_between(tt_engine *engine, void (*work)(void *context), void *contex
 /* The open photo's settings into the library. Only on the engine's thread. */
 void engine_write_history(tt_engine *engine);
 
+/* The color profiles that darktable does not have, where it looks for more when it starts. */
+void deliver_profiles(const char *config_dir);
+
 /* The part of a file's EXIF block that the recipe wants, for a picture of this size, to be
  * freed with free(), or NULL if nothing is left. */
 uint8_t *metadata_filter(const uint8_t *exif, int length, const tt_recipe *recipe, int width, int height, int *left);
