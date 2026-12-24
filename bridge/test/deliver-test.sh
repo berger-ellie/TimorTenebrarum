@@ -100,11 +100,14 @@ near "and nothing next to it" "$(pixel $work/files/marked.tif 142,70)" "$(pixel 
 if [[ -n ${(M)types:#avif} ]]; then
   echo "- HDR"
   # the same edits with a tone curve, which would end at white
-  cp $edits $work/curve.xmp; sed '2s/$/ rgb-curve=0:0,0.25:0.2,0.75:0.85,1:1/' $work/edits/$id.edit > $work/curve.edit
+  cp $edits $work/curve.xmp; sed '2s/$/ rgb-curve=0:0,0.25:0.1,0.75:0.6,1:1/' $work/edits/$id.edit > $work/curve.edit
   run deliver $second $edits $work/files/hdr.avif "type=avif bits=10 color=hdr long=1000 even=5 border=ffffff" \
+      deliver $second $edits $work/files/straight.avif "type=avif bits=10 color=hdr long=1000" \
       deliver $second $work/curve.xmp $work/files/curve.avif "type=avif bits=10 color=hdr long=1000" | grep problem
   # white is 203 nits, which is 0.58 on the PQ curve
   near "white is where it belongs" "$(pixel $work/files/hdr.avif 2,2)" "148 148 148"
+  a=$($DEPS_PREFIX/bin/magick $work/files/straight.avif -format '%[fx:mean]' info: 2>> $work/log) b=$($DEPS_PREFIX/bin/magick $work/files/curve.avif -format '%[fx:mean]' info: 2>> $work/log)
+  same "the tone curve is in it ($a, $b)" $(( abs(a - b) > 0.003 )) 1
   for f in hdr curve; do
     m=$($DEPS_PREFIX/bin/magick $work/files/$f.avif -format '%[fx:maxima]' info: 2>> $work/log)
     same "$f: something is brighter than white ($m)" $(( ${m:-0} > 0.6 )) 1
