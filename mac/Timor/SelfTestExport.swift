@@ -206,6 +206,7 @@ extension SelfTest {
             unlink(queue.watermarkFolder + "/" + kept)
             queue.add([photo], [pictured]); _ = await finished()
             check("without its picture the photo fails and says why" + troubles(queue.jobs), queue.jobs.last?.count(.failed) == 1)
+            if let failed = queue.jobs.last { queue.remove(failed.id) }
         } else { check("a logo can be kept", false) }
 
         // the tab with everything open
