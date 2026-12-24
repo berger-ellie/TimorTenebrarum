@@ -17,6 +17,7 @@
 
 #include "deliver.h"
 #include "adjust.h"
+#include "areas.h"
 #include "border.h"
 #include "library.h"
 
@@ -39,6 +40,7 @@
 #include <unistd.h>
 
 #define CONF "plugins/imageio/format/"
+#define AREAS ".areas" // after the name of the file with the settings, if the photo has any
 #define FULL_DISK (32 << 20) // a file that fails with less than this left has no room
 
 /* darktable's names */
@@ -126,6 +128,15 @@ static gboolean _write_controls(const dt_imgid_t id, const char *path)
   return good;
 }
 
+/* and its areas, whose masks darktable does not have */
+static gboolean _write_areas(const dt_imgid_t id, const char *path)
+{
+  char *text = areas_text(id);
+  const gboolean good = !text || g_file_set_contents(path, text, -1, NULL);
+  g_free(text);
+  return good;
+}
+
 /* on the library's thread, after the marks are stored */
 static void _freeze(void *context)
 {
@@ -135,16 +146,20 @@ static void _freeze(void *context)
   {
     gchar *name = g_strdup_printf("%d", f->ids[k]), *base = g_build_filename(f->folder, name, NULL);
     gchar *settings = g_strconcat(base, ".xmp", NULL), *controls = g_strconcat(base, ".edit", NULL);
+    gchar *areas = g_strconcat(settings, AREAS, NULL);
     library_lock_database(); // the photo's edits may be on their way in
-    const gboolean good = !dt_exif_xmp_write(f->ids[k], settings, TRUE) && _write_controls(f->ids[k], controls);
+    const gboolean good = !dt_exif_xmp_write(f->ids[k], settings, TRUE)
+                          && _write_controls(f->ids[k], controls) && _write_areas(f->ids[k], areas);
     library_unlock_database();
     struct stat info;
     if(!good || stat(settings, &info) || !info.st_size)
     {
       g_unlink(settings);
       g_unlink(controls);
+      g_unlink(areas);
       failed++;
     }
+    g_free(areas);
     g_free(settings);
     g_free(controls);
     g_free(base);
@@ -416,8 +431,8 @@ static const char *_edits_for_hdr(const dt_imgid_t id, const char *controls)
   dt_dev_load_image(dev, id);
   adjust_t *a = adjust_begin(dev);
   adjust_view(a, TRUE, -1, FALSE);
-  adjust_apply(a, adjust_stored(a));
-  if(adjust_scale(a) != 1.0f) dt_dev_write_history_ext(dev, id);
+  adjust_apply(a, adjust_stored(a), areas_stored(adjust_areas(a)));
+  if(adjust_scale(a) != 1.0f) adjust_write_as_shown(a);
   darktable.develop = before;
   adjust_end(a);
   dt_dev_cleanup(dev);
@@ -439,7 +454,7 @@ static const char *_deliver_photo(const _job_t *job, const dt_imgid_t id)
     GList *own[G_N_ELEMENTS(facts)];
     for(size_t k = 0; k < G_N_ELEMENTS(facts); k++) own[k] = dt_metadata_get(id, facts[k], NULL);
     dt_image_t *image = dt_image_cache_get(id, 'w');
-    const gboolean failed = !image || dt_exif_xmp_read(image, job->settings, FALSE);
+    gboolean failed = !image || dt_exif_xmp_read(image, job->settings, FALSE);
     if(image)
     {
       image->final_width = image->final_height = 0; // it may be cropped now
@@ -452,6 +467,11 @@ static const char *_deliver_photo(const _job_t *job, const dt_imgid_t id)
       g_list_free_full(there, g_free);
       g_list_free_full(own[k], g_free);
     }
+    gchar *path = g_strconcat(job->settings, AREAS, NULL), *areas = NULL;
+    if(!failed && g_file_test(path, G_FILE_TEST_EXISTS))
+      failed = !g_file_get_contents(path, &areas, NULL, NULL) || !areas_set_text(id, areas);
+    g_free(areas);
+    g_free(path);
     if(failed) return "the photo’s edits could not be read";
   }
   if(job->copyright && job->copyright[0]) dt_metadata_set(id, "Xmp.dc.rights", job->copyright, FALSE);

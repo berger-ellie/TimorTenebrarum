@@ -36,6 +36,21 @@ struct FinishPanel: View {
             Button(editor.isFit ? "Show 100%" : "Show all") { editor.toggleZoom() }.buttonStyle(SmallButton()).fixedSize()
         }
         .disabled(!isReady).opacity(isReady ? 1 : 0.45)
+        if editor.target == nil {
+            noise
+            sharpening
+            looks
+        } else {
+            if editor.areas.area?.hasRange ?? false {
+                note("Noise reduction works before the colors of the photo are known. So it is not there for areas with a color or brightness range.")
+            } else {
+                noise
+            }
+            sharpening
+        }
+    }
+
+    @ViewBuilder private var noise: some View {
         ControlSlider(editor: editor, name: "Noise reduction", control: TT_NOISE,
                       help: "Takes away the grain and color specks of photos made in little light. It knows how much noise this camera makes.")
         Deeper(editor: editor, detail: .noise, title: "Brightness and color noise") {
@@ -44,6 +59,9 @@ struct FinishPanel: View {
             ControlSlider(editor: editor, name: "Color", control: TT_NOISE_COLOR, help: "How much of the color specks goes away.",
                           spoken: "Noise reduction: color")
         }
+    }
+
+    @ViewBuilder private var sharpening: some View {
         ControlSlider(editor: editor, name: "Sharpening", control: TT_SHARPNESS, help: "Makes edges crisper.")
         Deeper(editor: editor, detail: .sharpness, title: "Which edges are sharpened") {
             ControlSlider(editor: editor, name: "Width of the edges", control: TT_SHARP_RADIUS,
@@ -51,6 +69,9 @@ struct FinishPanel: View {
             ControlSlider(editor: editor, name: "Leave out weak edges", control: TT_SHARP_THRESHOLD,
                           help: "Further to the right only strong edges are sharpened, and smooth areas and noise stay as they are.")
         }
+    }
+
+    @ViewBuilder private var looks: some View {
         if !editor.films.isEmpty || !editor.adjust.film.isEmpty {
             line
             FilmPart(editor: editor)

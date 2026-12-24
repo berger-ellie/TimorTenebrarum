@@ -12,24 +12,39 @@ import AppKit
 import SwiftUI
 import TimorBridge
 
-/// The photo that is open in the Adjust tab: its picture, what the user has set,
-/// and the steps to undo.
+/// Everything that the user has set for a photo.
+struct Edits: Equatable {
+    var adjust: Adjust
+    /// Those for parts of it, in the order they work in, which is that of their ids.
+    var areas: [Area] = []
+    var retouch = Retouch()
+}
+
+/// The photo that is open in the Adjust and Edit tabs: its picture, what the user has
+/// set, and the steps to undo. The panels are for the photo, or for one of its areas.
 @MainActor
 final class Editor: ObservableObject {
     enum Panel: String, CaseIterable, Codable {
         case frame = "Frame", whiteBalance = "White balance", light = "Light", presence = "Presence", toneCurves = "Tone curves"
         case color = "Color", colorCurves = "Color curves", pointColor = "Point color", finish = "Detail and finish"
+
+        /// The ones an area has.
+        static let ofAreas: [Panel] = [.whiteBalance, .light, .presence, .toneCurves, .color, .colorCurves, .finish]
     }
 
     private let engine: Engine
     let view: PhotoView?
     let scopes: Scopes
     let headroom = Headroom()
+    private(set) lazy var areas = Areas(editor: self, engine: engine)
+    private(set) lazy var retouching = Retouching(editor: self)
 
     /// The photo to show, and once the engine has it open, its details.
     @Published private(set) var photo: Photo?
     @Published private(set) var opened: OpenPhoto?
-    @Published private(set) var adjust = Editor.nothing { didSet { if adjust.lut != oldValue.lut { checkLUT() } } }
+    @Published private(set) var edits = Edits(adjust: Editor.nothing) { didSet { if edits.adjust.lut != oldValue.adjust.lut { checkLUT() } } }
+    /// The area that the panels are for, or nil for the photo.
+    @Published private(set) var target: Int32?
     @Published private(set) var problem: String?
     /// A look is on its way to this photo.
     @Published var isLocked = false { didSet { if isLocked, !oldValue { finish() } } }
@@ -38,7 +53,7 @@ final class Editor: ObservableObject {
     @Published private(set) var showsOriginal = false
     /// What the next click into the photo is for.
     @Published private(set) var picking: Picking?
-    enum Picking: Equatable { case white, curve(Curve), color, level }
+    enum Picking: Equatable { case white, curve(Curve), color, areaColor, level }
     /// The whole photo shows, and the crop on it can be dragged.
     @Published private(set) var isCropping = false
     /// The shape has been chosen as a custom one, even if it has a name.
@@ -58,7 +73,7 @@ final class Editor: ObservableObject {
     @Published private var chosenColor = 0
     /// The settings one step deeper that are open.
     @Published var openDetails: Set<Detail> = []
-    enum Detail { case ranges, noise, sharpness, film, perspective, lens }
+    enum Detail { case ranges, noise, sharpness, film, mask, perspective, lens }
     /// Why the last file was no LUT, until another one is chosen.
     @Published private(set) var lutProblem: String?
     /// Those that fit the camera of the open photo, once somebody has asked.
@@ -72,7 +87,7 @@ final class Editor: ObservableObject {
 
     var onSettings: () -> Void = {}
     /// One step to undo.
-    var onStep: (_ photo: Int32, _ before: Adjust, _ after: Adjust) -> Void = { _, _, _ in }
+    var onStep: (_ photo: Int32, _ before: Edits, _ after: Edits) -> Void = { _, _, _ in }
     /// The keys belong to the photo again.
     var onTouched: () -> Void = {}
     var onChange: ((UInt64) -> Void)? // for the measurements
@@ -81,9 +96,11 @@ final class Editor: ObservableObject {
     /// Over the photo.
     private(set) var crop: CropView?
     private(set) var lastChange: UInt64 = 0          // pictures say which one they show
-    private var before: Adjust?                      // while a slider is dragged
-    private var pending: (photo: Int32, adjust: Adjust)? // for a photo that is not open yet
+    private var before: Edits?                       // while a slider is dragged
+    private var pending: (photo: Int32, edits: Edits)? // for a photo that is not open yet
     private var isVisible = false
+    /// The Edit tab shows, not Adjust.
+    @Published private(set) var isLocal = false
     private var closing: DispatchWorkItem?
     private var asksForWhite = false, asksForColor = false
     /// Where the open photo is on the curves that show.
@@ -131,14 +148,66 @@ final class Editor: ObservableObject {
         if new != brightest { brightest = new }
     }
 
+    // MARK: the photo or an area
+
+    /// What the panels show and change.
+    var adjust: Adjust {
+        guard let target, var adjust = edits.areas.first(where: { $0.id == target })?.adjust else { return edits.adjust }
+        // until it has a white balance of its own, it has the photo's
+        if adjust[TT_WHITE_CHOSEN] == 0 { (adjust[TT_TEMPERATURE], adjust[TT_TINT]) = photoLight }
+        return adjust
+    }
+
+    /// The color of the light that the photo is balanced for.
+    var photoLight: (temperature: Float, tint: Float) {
+        let photo = edits.adjust, isOwn = photo[TT_WHITE_BALANCE] != 0 && photo[TT_WHITE_CHOSEN] != 0
+        let light = isOwn ? photo : opened?.start ?? photo
+        return (light[TT_TEMPERATURE], light[TT_TINT])
+    }
+
+    /// What Reset goes back to. An area begins with nothing but what the photo has.
+    private var start: Adjust? {
+        guard var start = opened?.start else { return nil }
+        if target != nil { (start[TT_TEMPERATURE], start[TT_TINT]) = photoLight }
+        return start
+    }
+
+    private func with(_ adjust: Adjust) -> Edits {
+        var new = edits
+        if let target {
+            if let k = new.areas.firstIndex(where: { $0.id == target }) { new.areas[k].adjust = adjust }
+        } else {
+            new.adjust = adjust
+        }
+        return new
+    }
+
+    /// From now on the panels are for this area.
+    func aim(at area: Int32?) {
+        guard area != target else { return }
+        if isDragging { // an area that is just being made
+            stopPicking()
+            selection = nil
+        } else {
+            stop()
+        }
+        target = area
+        watchCurves()
+    }
+
     // MARK: which photo
 
-    /// Whether the Adjust tab shows. The photo stays open for a little while after
-    /// that, because people go back and forth.
-    func setVisible(_ visible: Bool, _ photo: Photo?) {
+    /// Whether the Adjust or the Edit tab shows. The photo stays open for a little while
+    /// after that, because people go back and forth.
+    func setVisible(_ visible: Bool, _ photo: Photo?, areas showsAreas: Bool = false) {
         closing?.cancel()
         closing = nil
         isVisible = visible
+        if isLocal != showsAreas {
+            finish()
+            isLocal = showsAreas
+            areas.setVisible(showsAreas)
+        }
         if visible {
             engine.setScopes(scopes.kinds)
             show(photo)
@@ -158,6 +227,7 @@ final class Editor: ObservableObject {
         photo = new
         opened = nil
         problem = nil
+        areas.maskChanged()
         if !isFit { view?.look(at: nil) }
         guard let new else { return close() }
         view?.setAccessibilityLabel(new.name)
@@ -191,7 +261,8 @@ final class Editor: ObservableObject {
         closing = nil
         photo = nil
         opened = nil
-        adjust = Self.nothing
+        edits = Edits(adjust: Self.nothing)
+        areas.photoChanged()
         problem = nil
         pending = nil
         view?.clear()
@@ -209,11 +280,12 @@ final class Editor: ObservableObject {
                 (films, papers) = (all.filter { !$0.isPaper }, all.filter(\.isPaper))
             }
             opened = new
-            adjust = new.adjust
+            edits = Edits(adjust: new.adjust, areas: new.areas, retouch: new.retouch)
             isCustomShape = false
             outlines = []
             keepOutline()
-            if let pending, pending.photo == new.id { apply(pending.adjust) }
+            areas.photoChanged()
+            if let pending, pending.photo == new.id { apply(pending.edits) }
             pending = nil
             updateHDR()
             watchCurves()
@@ -221,7 +293,8 @@ final class Editor: ObservableObject {
             onOpened()
         } else if let error, opened == nil, photo != nil {
             problem = "This photo can’t be opened: \(error)."
-            adjust = Self.nothing // not the last photo's numbers
+            edits = Edits(adjust: Self.nothing) // not the last photo's numbers
+            areas.photoChanged()
             pending = nil
             scopes.clear()
         }
@@ -234,7 +307,7 @@ final class Editor: ObservableObject {
         let isFirst = view.picture == nil, before = (view.shown?.full_width, view.shown?.full_height)
         view.show(frame)
         crop?.refresh()
-        if frame.info.headroom > 1 || adjust[TT_HDR] != 0 { headroom.pictureShown() }
+        if frame.info.headroom > 1 || isHDR { headroom.pictureShown() }
         // a photo smaller than the view is not made larger
         if isFirst || before != (frame.info.full_width, frame.info.full_height) { look() }
     }
@@ -259,11 +332,13 @@ final class Editor: ObservableObject {
         guard opened != nil, shows != showsOriginal else { return }
         showsOriginal = shows
         engine.showOriginal(shows)
+        areas.maskChanged()
         crop?.refresh()
     }
 
     /// SDR or HDR, for this photo. It only changes the view.
-    var isHDR: Bool { adjust[TT_HDR] != 0 }
+    var isHDR: Bool { edits.adjust[TT_HDR] != 0 }
+    func setHDR(_ on: Bool) { changeEdits { $0.adjust[TT_HDR] = on ? 1 : 0 } }
 
     private func updateHDR() { if view?.usesHDR != isHDR { view?.usesHDR = isHDR } }
 
@@ -273,7 +348,7 @@ final class Editor: ObservableObject {
     func begin() {
         guard opened != nil, !isLocked, before == nil else { return }
         prepare()
-        before = adjust
+        before = edits
         view?.isHurrying = true
         engine.dragBegan()
     }
@@ -293,6 +368,20 @@ final class Editor: ObservableObject {
         send(new)
     }
 
+    /// The areas themselves, while something of them is dragged.
+    func set(areas work: (inout [Area]) -> Void) { drag { work(&$0.areas) } }
+
+    /// The same for what is retouched.
+    func set(retouch work: (inout Retouch) -> Void) { drag { work(&$0.retouch) } }
+
+    private func drag(_ work: (inout Edits) -> Void) {
+        guard opened != nil, !isLocked else { return }
+        if before == nil { begin() }
+        var new = edits
+        work(&new)
+        send(new)
+    }
+
     func end() {
         guard let old = before else { return }
         before = nil
@@ -301,21 +390,29 @@ final class Editor: ObservableObject {
         engine.dragEnded()
         remember(old)
         updateRange()
+        areas.dragEnded()
         crop?.refresh()
     }
 
     var isDragging: Bool { before != nil }
 
     /// Something that happens in one go.
-    func change(_ work: (inout Adjust) -> Void) {
+    func changeEdits(_ work: (inout Edits) -> Void) {
         guard opened != nil, !isLocked else { return }
         end()
         prepare()
-        let old = adjust
-        var new = adjust
+        let old = edits
+        var new = edits
         work(&new)
         send(new)
         remember(old)
+    }
+
+    /// The same for what the panels show.
+    func change(_ work: (inout Adjust) -> Void) {
+        var new = adjust
+        work(&new)
+        changeEdits { $0 = with(new) }
     }
 
     func set(_ control: tt_control, to value: Float) {
@@ -336,57 +433,83 @@ final class Editor: ObservableObject {
     /// In black and white the color curves and point color need the colors that are
     /// still there before the gray mix. Photos from before there were any keep their
     /// mix until one of them is changed; without changes both look the same.
-    private func mixLast(_ new: inout Adjust) { if new[TT_BLACK_AND_WHITE] != 0 { new[TT_GRAY_LAST] = 1 } }
+    private func mixLast(_ new: inout Adjust) { if target == nil, new[TT_BLACK_AND_WHITE] != 0 { new[TT_GRAY_LAST] = 1 } }
 
     private func prepare() {
         notice = nil
         if showsOriginal { setOriginal(false) } // else one would not see what changes
     }
 
-    private func send(_ new: Adjust) {
-        guard new != adjust, let opened else { return }
-        let wasGray = isGray
-        adjust = new
+    private func send(_ new: Adjust) { if new != adjust { send(with(new)) } }
+
+    private func send(_ new: Edits) {
+        guard new != edits, opened != nil else { return }
+        let wasGray = isGray, old = edits
+        edits = new
         updateHDR()
         if isGray != wasGray { watchCurves() }
-        lastChange = engine.set(new, of: opened.id)
+        tellEngine(from: old)
         keepOutline()
         onChange?(lastChange)
     }
 
-    private func remember(_ old: Adjust) {
-        guard let opened, old != adjust else { return }
-        onStep(opened.id, old, adjust)
+    /// Only what is another one now.
+    private func tellEngine(from old: Edits) {
+        guard let opened else { return }
+        if edits.adjust != old.adjust { lastChange = engine.set(edits.adjust, of: opened.id) }
+        if edits.areas != old.areas {
+            lastChange = engine.set(edits.areas, of: opened.id)
+            areas.changed(from: old.areas)
+        }
+        if edits.retouch != old.retouch {
+            lastChange = engine.set(edits.retouch, of: opened.id)
+            retouching.changed(from: old.retouch)
+        }
+    }
+
+    private func remember(_ old: Edits) {
+        guard let opened, old != edits else { return }
+        onStep(opened.id, old, edits)
+    }
+
+    /// The panels are for something else now.
+    private func stop() {
+        end()
+        setCropping(false)
+        stopPicking()
+        asksForUpright = false
+        isChoosingLens = false
+        selection = nil
+        chosenColor = 0
     }
 
     /// End everything that is half done.
     private func finish() {
-        end()
-        setCropping(false)
-        stopPicking()
-        selection = nil
-        chosenColor = 0
+        stop()
+        areas.stop()
         hoverRange(nil)
         notice = nil
         lutProblem = nil
-        isChoosingLens = false
-        asksForUpright = false
         setOriginal(false)
         showsOriginal = false
     }
 
-    private func apply(_ new: Adjust) {
-        adjust = new
+    private func apply(_ new: Edits) {
+        let old = edits
+        edits = new
         updateHDR()
+        tellEngine(from: old)
+        if new.areas != old.areas { areas.show(whatChangedFrom: old.areas) }
+        if new.retouch != old.retouch { retouching.open() }
         watchCurves()
-        if let opened { lastChange = engine.set(new, of: opened.id) }
         isCustomShape = false
         keepOutline()
     }
 
     /// Undo and redo: for the open photo at once, for another one when it is open.
-    func restore(_ new: Adjust, of id: Int32) {
+    func restore(_ new: Edits, of id: Int32) {
         end()
+        areas.stopHalfDone()
         prepare()
         if opened?.id == id { apply(new) } else { pending = (id, new) }
     }
@@ -395,7 +518,7 @@ final class Editor: ObservableObject {
     func take(_ new: Adjust) {
         guard opened != nil else { return }
         lastChange += 1 // as it has counted
-        adjust = new
+        edits.adjust = new
         updateHDR()
         watchCurves()
         isCustomShape = false
@@ -412,20 +535,20 @@ final class Editor: ObservableObject {
 
     /// If the panel has anything to reset.
     func isChanged(_ panel: Panel) -> Bool {
-        guard let start = opened?.start else { return false }
+        guard let start else { return false }
         var new = adjust
         reset(panel, &new, start)
         return new != adjust
     }
 
     func reset(_ panel: Panel) {
-        guard let start = opened?.start else { return }
+        guard let start else { return }
         change { reset(panel, &$0, start) }
     }
 
     private func reset(_ panel: Panel, _ new: inout Adjust, _ start: Adjust) {
         // only what shows: color keeps its settings while the photo is black and white
-        for control in panel.controls where panel != .color || Self.gray.contains(control) == isGray { new[control] = start[control] }
+        for control in panel.controls where panel != .color || target != nil || Self.gray.contains(control) == isGray { new[control] = start[control] }
         for curve in panel.curves where !isGray || Curve.grays.contains(curve) { new[curve.raw] = start[curve.raw] }
         if panel == .finish { (new.lut, new.film, new.paper) = (start.lut, start.film, start.paper) }
         if panel == .frame { new.lens = start.lens }
@@ -438,7 +561,7 @@ final class Editor: ObservableObject {
     }
 
     func reset(_ controls: [tt_control]) {
-        guard let start = opened?.start else { return }
+        guard let start else { return }
         change {
             for control in controls { $0[control] = start[control == TT_GRAY_CONTRAST ? TT_CONTRAST : control] }
             if controls.contains(TT_TEMPERATURE) || controls.contains(TT_TINT),
@@ -449,9 +572,9 @@ final class Editor: ObservableObject {
     // MARK: black and white
 
     private static let gray = [TT_GRAY_RED, TT_GRAY_GREEN, TT_GRAY_BLUE]
-    var isGray: Bool { adjust[TT_BLACK_AND_WHITE] != 0 }
-    var toneControl: tt_control { isGray ? TT_GRAY_TONE : TT_TONE }
-    var contrastControl: tt_control { isGray ? TT_GRAY_CONTRAST : TT_CONTRAST }
+    var isGray: Bool { edits.adjust[TT_BLACK_AND_WHITE] != 0 }
+    var toneControl: tt_control { isGray && target == nil ? TT_GRAY_TONE : TT_TONE }
+    var contrastControl: tt_control { isGray && target == nil ? TT_GRAY_CONTRAST : TT_CONTRAST }
 
     func setGray(_ gray: Bool) {
         change {
@@ -478,9 +601,12 @@ final class Editor: ObservableObject {
 
     /// What the menu says.
     var light: String {
-        guard adjust[TT_WHITE_CHOSEN] != 0 else { return "As shot" }
+        guard adjust[TT_WHITE_CHOSEN] != 0 else { return usualLight }
         return Self.lights.first { $0.temperature == adjust[TT_TEMPERATURE] && $0.tint == adjust[TT_TINT] }?.name ?? "Custom"
     }
+
+    /// What it is without a white balance of its own.
+    var usualLight: String { target == nil ? "As shot" : "As the photo" }
 
     private func setWhite(_ temperature: Float, _ tint: Float) {
         change {
@@ -494,7 +620,7 @@ final class Editor: ObservableObject {
     func use(_ light: Light) { setWhite(light.temperature, light.tint) }
 
     func useAsShot() {
-        guard let start = opened?.start else { return }
+        guard let start else { return }
         change {
             $0[TT_WHITE_BALANCE] = 1
             $0[TT_WHITE_CHOSEN] = start[TT_WHITE_CHOSEN]
@@ -538,6 +664,7 @@ final class Editor: ObservableObject {
         case .white: "Click something in the photo that should be neutral gray or white."
         case .curve: "Click a place in the photo to get a point for it on the curve."
         case .color: "Click the color in the photo that you want to change."
+        case .areaColor: "Click the color in the photo that the area should have."
         case .level: "Draw a line along something that should be level or upright, like the horizon or a wall."
         }
         if what != .level {
@@ -549,10 +676,12 @@ final class Editor: ObservableObject {
 
     func stopPicking() {
         if picking != nil { notice = nil }
+        let wasForArea = picking == .areaColor
         picking = nil
         view?.onPick = nil
         asksForWhite = false
         asksForColor = false
+        if wasForArea { areas.stop() }
         crop?.refresh()
     }
 
@@ -572,7 +701,7 @@ final class Editor: ObservableObject {
             begin()
             addPoint(Curve.Point(x, y), to: curve, withNeighbors: true)
             end()
-        case .color:
+        case .color, .areaColor:
             asksForColor = true
             engine.findColor(at: place)
         case .level, nil: break
@@ -586,7 +715,7 @@ final class Editor: ObservableObject {
     private var outlines: [(change: UInt64, now: Adjust)] = []
 
     private func keepOutline() {
-        outlines = outlines.suffix(63) + [(lastChange, adjust)]
+        outlines = outlines.suffix(63) + [(lastChange, edits.adjust)]
         crop?.refresh()
     }
 
@@ -595,11 +724,11 @@ final class Editor: ObservableObject {
     /// Where the crop is in the picture with this change.
     func outline(at change: UInt64) -> Outline? {
         guard let opened, let then = (outlines.last { $0.change <= change } ?? outlines.first)?.now else { return nil }
-        return Outline(opened.sheet, Self.ways.allSatisfy { then[$0] == adjust[$0] } ? adjust : then)
+        return Outline(opened.sheet, Self.ways.allSatisfy { then[$0] == edits.adjust[$0] } ? edits.adjust : then)
     }
 
     /// As it is now.
-    var outline: Outline? { opened.map { Outline($0.sheet, adjust) } }
+    var outline: Outline? { opened.map { Outline($0.sheet, edits.adjust) } }
 
     /// Lines to compare with show while one of these moves.
     private(set) var isStraightening = false
@@ -627,7 +756,7 @@ final class Editor: ObservableObject {
     }
 
     func setCropping(_ crops: Bool) {
-        guard crops != isCropping, opened != nil && !isLocked || !crops else { return }
+        guard crops != isCropping, opened != nil && !isLocked && !isLocal || !crops else { return }
         end()
         if crops {
             stopPicking()
@@ -763,7 +892,7 @@ final class Editor: ObservableObject {
     var colorCurve: Curve { !isGray || Curve.grays.contains(colorTab) ? colorTab : .hueLum }
 
     private var curvesOnScreen: [Curve] {
-        guard isVisible, opened != nil else { return [] }
+        guard isVisible, opened != nil, !isLocal || target != nil else { return [] }
         return (openPanels.contains(.toneCurves) ? [toneCurve] : []) + (openPanels.contains(.colorCurves) ? [colorCurve] : [])
     }
 
@@ -771,13 +900,14 @@ final class Editor: ObservableObject {
         let shown = curvesOnScreen
         if let selection, !shown.contains(selection.curve) { self.selection = nil }
         if case .curve(let curve) = picking, !shown.contains(curve) { stopPicking() }
+        engine.watchCurves(of: target)
         engine.watch(shown.map(\.raw))
     }
 
     private func tabChanged() { watchCurves() }
 
     private func told(_ news: CurvePhoto) {
-        guard news.photo == photo?.id, let curve = Curve(news.curve) else { return }
+        guard news.photo == photo?.id, news.area == target, let curve = Curve(news.curve) else { return }
         curvePhotos[curve] = news
         for graph in graphs.allObjects where graph.curve == curve { graph.photoChanged() }
     }
@@ -858,11 +988,16 @@ final class Editor: ObservableObject {
     }
 
     /// The Delete key.
-    func removeSelectedPoint() { if let selection, selectedPoint(of: selection.curve) != nil { removePoint(selection.point, of: selection.curve) } }
+    @discardableResult
+    func removeSelectedPoint() -> Bool {
+        guard let selection, selectedPoint(of: selection.curve) != nil else { return false }
+        removePoint(selection.point, of: selection.curve)
+        return true
+    }
 
-    func isChanged(_ curve: Curve) -> Bool { opened.map { adjust[curve.raw] != $0.start[curve.raw] } ?? false }
+    func isChanged(_ curve: Curve) -> Bool { start.map { adjust[curve.raw] != $0[curve.raw] } ?? false }
     func reset(_ curve: Curve) {
-        guard let start = opened?.start else { return }
+        guard let start else { return }
         selection = nil
         change { $0[curve.raw] = start[curve.raw] }
     }
@@ -881,7 +1016,10 @@ final class Editor: ObservableObject {
             notice = "The color of this place can’t be told. Click another one."
             return
         }
+        let isForArea = picking == .areaColor
+        if isForArea { areas.found(hue: color.hue, chroma: color.chroma, lightness: color.lightness) }
         stopPicking()
+        if isForArea { return }
         let k = colors.count
         guard k < Adjust.mostColors else { return }
         change {
@@ -958,7 +1096,7 @@ final class Editor: ObservableObject {
     }
 
     private func checkLUT() {
-        let missing = !adjust.lut.isEmpty && !engine.hasLUT(adjust.lut)
+        let missing = !edits.adjust.lut.isEmpty && !engine.hasLUT(edits.adjust.lut)
         if missing != isLUTMissing { isLUTMissing = missing }
     }
 
@@ -1010,7 +1148,10 @@ final class Editor: ObservableObject {
 
     /// The control the mouse is over will probably move next.
     func focus(_ control: tt_control) { focus(.control(control)) }
-    func focus(_ part: Engine.Part) { if opened != nil { engine.focus(part) } }
+    func focus(_ part: Engine.Part) {
+        guard opened != nil else { return }
+        if let target { engine.focus(target, part) } else { engine.focus(part) }
+    }
 }
 
 extension Editor.Panel {

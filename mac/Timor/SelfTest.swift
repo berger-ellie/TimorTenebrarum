@@ -20,7 +20,7 @@ import QuartzCore
 ///                             [--adjust] [--adjust-speed] [--adjust-looks PHOTOS [--edges X/Y,X/Y]]
 ///                             [--adjust-many N] [--adjusted FILE] [--adjust-files]
 ///                             [--finish] [--finish-speed] [--frame] [--frame-speed] [--lens] [--looks] [--looks-many N]
-///                             [--camera-speed] [--shoot]
+///                             [--camera-speed] [--shoot] [--edit]
 ///                             [--export] [--export-leave N] [--exported N]
 ///
 /// Keys are events that only this app gets, so it needs no permission from
@@ -260,6 +260,7 @@ final class SelfTest: NSObject {
         if options["--looks"] != nil { await pastingLooks() }
         if let n = options["--looks-many"].flatMap({ Int($0) }) { await pastingToMany(n) }
         if options["--finish-speed"] != nil { await finishSpeed() }
+        if options["--edit"] != nil { await editing() }
         if options["--frame-speed"] != nil { await frameSpeed() }
         if options["--camera-speed"] != nil { await cameraSpeed() }
         if options["--shoot"] != nil { await wholeShoot() }
@@ -489,12 +490,15 @@ final class SelfTest: NSObject {
             context.concatenate(context.ctm.inverted())
             let place = photo.convert(photo.bounds, to: nil), base = view.convert(view.bounds, to: nil)
             if let drawn = await drawnPhoto() {
-                context.draw(drawn, in: CGRect(x: (place.minX - base.minX) * scale, y: (place.minY - base.minY) * scale,
-                                               width: place.width * scale, height: place.height * scale))
-                if let over = library.editor.crop, let layer = over.layer { // it lies above that
-                    context.translateBy(x: (place.minX - base.minX) * scale, y: (place.maxY - base.minY) * scale)
+                let area = CGRect(x: (place.minX - base.minX) * scale, y: (place.minY - base.minY) * scale,
+                                  width: place.width * scale, height: place.height * scale)
+                context.draw(drawn, in: area)
+                for layer in [photo.tool?.layer, library.editor.crop?.layer].compactMap({ $0 }) { // they lie above that
+                    context.saveGState()
+                    context.translateBy(x: area.minX, y: area.maxY)
                     context.scaleBy(x: scale, y: -scale)
                     layer.render(in: context)
+                    context.restoreGState()
                 }
             }
         }

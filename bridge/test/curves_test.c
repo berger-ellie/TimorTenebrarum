@@ -254,7 +254,7 @@ static void places(void)
     set(&a);
     tt_watch_curves(e, 1 << c);
     tt_wait(e);
-    float at[FIELDS] = { 0 };
+    float at[24 * 8] = { 0 };
     for(int k = 0; k < 24 * 8; k++)
       at[k] = about.places[(int)((k / 24 + 0.5f) / 8 * about.height) * about.width + (int)((k % 24 + 0.5f) / 24 * about.width)];
     static float old[24 * 8][3], new[24 * 8][3];

@@ -187,7 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func typeTag() { library.typeTag() }
     @objc private func makeFavorite() { library.makeFavorite() }
     @objc private func removePhotos() { library.removeSelected() }
-    /// With what the licenses ask for: who made the film data and the lens data, and the terms.
+    /// With what the licenses ask for: who made the film data, the lens data and the model for objects, and the terms.
     @objc private func showAbout() {
         let text = NSMutableAttributedString(), style = NSMutableParagraphStyle()
         style.alignment = .center
@@ -195,7 +195,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                               ("spektrafilm by Andrea Volpato", "https://github.com/andreavolpato/spektrafilm"), ("\n", nil),
                               ("Licensed CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/"), ("\n\nLens data: ", nil),
                               ("Lensfun", "https://lensfun.github.io"), ("\n", nil),
-                              ("Licensed CC BY-SA 3.0", "https://creativecommons.org/licenses/by-sa/3.0/")] as [(String, String?)] {
+                              ("Licensed CC BY-SA 3.0", "https://creativecommons.org/licenses/by-sa/3.0/"), ("\n\nObjects: ", nil),
+                              ("Segment Anything 2.1 by Meta", "https://github.com/facebookresearch/sam2"), ("\n", nil),
+                              ("Licensed Apache 2.0", "https://www.apache.org/licenses/LICENSE-2.0")] as [(String, String?)] {
             var look: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor, .paragraphStyle: style]
             look[.link] = link.flatMap(URL.init(string:))
             text.append(NSAttributedString(string: words, attributes: look))
@@ -204,7 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc private func setMode(_ item: NSMenuItem) { library.show(Library.Mode.allCases[item.tag]) }
-    @objc private func toggleZoom() { if library.tab == .adjust { library.editor.toggleZoom() } else { library.zoom.toggle() } }
+    @objc private func toggleZoom() { if library.isEditing { library.editor.toggleZoom() } else { library.zoom.toggle() } }
     @objc private func toggleOriginal() { library.editor.setOriginal(!library.editor.showsOriginal) }
     @objc private func toggleCrop() { library.editor.setCropping(!library.editor.isCropping) }
     @objc private func toggleStrip() { library.editor.showsStrip.toggle() }
@@ -218,7 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let marks = library.current?.marks
         // in another tab nobody would see what changes
-        let culling = library.tab == .culling && !hasDialog, adjusting = library.tab == .adjust && !hasDialog
+        let culling = library.tab == .culling && !hasDialog, adjusting = library.isEditing && !hasDialog
         let editor = library.editor
         switch item.action {
         case #selector(importFolder): return library.isReady && !hasDialog && !library.isRenaming
@@ -255,7 +257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return adjusting && editor.opened != nil
         case #selector(toggleCrop):
             item.state = editor.isCropping && adjusting ? .on : .off
-            return adjusting && editor.opened != nil
+            return adjusting && library.tab == .adjust && editor.opened != nil
         case #selector(toggleStrip):
             item.state = editor.showsStrip ? .on : .off
             return adjusting

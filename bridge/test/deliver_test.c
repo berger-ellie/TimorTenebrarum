@@ -11,7 +11,8 @@
 /* deliver_test ENGINE_DIR DATA_DIR command...
  *
  *   freeze "exposure=0.5 contrast=30" PHOTO FOLDER OUT.tif   the edits as an export gets them, and
- *                 the picture as the engine exports it by itself, with 16 bits and sRGB
+ *                 the picture as the engine exports it by itself, with 16 bits and sRGB. area=-2
+ *                 is an area with that exposure, round and in the middle of the photo
  *   deliver PHOTO SETTINGS|- OUT "RECIPE"   one file; tells its size, or what went wrong
  *
  * A recipe is made of type=jpeg|tiff|png|avif|heif|jpegxl bits=16 quality=90 long=2048 short=1000
@@ -35,17 +36,22 @@ static void freeze_edits(const char *text, const char *path, const char *folder,
 {
   if(!open_photo(path)) { failures++; return; }
   tt_adjust a = strcmp(text, "stored") ? photo.start : photo.adjust;
+  tt_area area = { .id = 1, .on = true, .name = "Middle", .opacity = 100, .mask_count = 1, .adjust = photo.start,
+                   .masks = { { .kind = TT_RADIAL, .values = { 0.5, 0.333, 0.2, 0.2 } } } };
+  bool has_area = false;
   char *copy = strdup(text), *rest = copy, *word;
   while((word = strsep(&rest, " ")))
   {
     char *is = strchr(word, '=');
     if(!is) continue;
     *is++ = 0;
+    if(!strcmp(word, "area")) { has_area = true; area.adjust.values[TT_EXPOSURE] = atof(is); }
     for(int c = 0; c < TT_CONTROLS; c++) if(!strcmp(word, tt_control_name(c, NULL, NULL))) a.values[c] = atof(is);
   }
   free(copy);
   // without waiting for them to be stored
   tt_set_adjust(e, photo.id, &a);
+  tt_set_areas(e, photo.id, &area, has_area);
   if(!tt_freeze(e, &photo.id, 1, folder, on_frozen, NULL)) { failures++; printf("not frozen\n"); }
   tt_wait(e);
   if(failed_edits) { failures++; printf("%d edits could not be written\n", failed_edits); }

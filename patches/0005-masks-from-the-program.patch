@@ -1,0 +1,134 @@
+Masks whose pixels come from the program instead of a file.
+
+Why: darktable can use a mask made of pixels, but only reads those from a .dtdata file next
+to the photo. Nothing is written into photo folders here, and a gradient or brush stroke that
+is moved needs new pixels many times a second. darktable's own drawn shapes were not used
+because each has other rules for its edge, and a brush with many strokes gets slow.
+
+- A program can set dt_masks_pixel_own to be asked for a mask's pixels by the photo and the
+  name of the entry. If it knows them they are used, and else the file, as before.
+- They cover the photo as the camera recorded it, in any size. The place of every 16th pixel is
+  calculated and what is between is even, so a turned or corrected photo has its mask in the right place.
+
+darktable itself never sets it and works as before.
+
+diff --git a/src/develop/masks.h b/src/develop/masks.h
+index d85fafc..b2c6f8b 100644
+--- a/src/develop/masks.h
++++ b/src/develop/masks.h
+@@ -791,6 +791,16 @@ int dt_masks_pixel_get_points_border(const dt_masks_pixel_type_t *type,
+                                      int *border_count,
+                                      const int source,
+                                      const dt_iop_module_t *const module);
++// a program without darktable's window can keep the pixels of its masks itself,
++// instead of in a .dtdata file next to the photo. get returns the entry's mask,
++// rows of numbers from 0 to 65535 over the whole input frame, or NULL if it does
++// not know the entry; release gives it back. any pipe's thread calls them
++typedef struct dt_masks_pixel_own_t
++{
++  const uint16_t *(*get)(const dt_imgid_t imgid, const char *entry, int *width, int *height);
++  void (*release)(const uint16_t *mask);
++} dt_masks_pixel_own_t;
++extern dt_masks_pixel_own_t dt_masks_pixel_own;
+ int dt_masks_pixel_get_mask_roi(const dt_iop_module_t *const module,
+                                 const dt_dev_pixelpipe_iop_t *const piece,
+                                 dt_masks_form_t *const form,
+diff --git a/src/develop/masks/pixel_mask.c b/src/develop/masks/pixel_mask.c
+index c8c3d44..5d0b83b 100644
+--- a/src/develop/masks/pixel_mask.c
++++ b/src/develop/masks/pixel_mask.c
+@@ -575,6 +575,76 @@ static inline float _sample(const uint8_t *const restrict m,
+   return dt_masks_pixel_bilinear(q, 2, 2, x - x0, y - y0);
+ }
+ 
++dt_masks_pixel_own_t dt_masks_pixel_own = { NULL, NULL };
++
++// what lens, crop and rotation do to a place changes slowly over the picture, so
++// it is worked out for every so many pixels and is on a straight line in between
++#define OWN_STEP 16
++
++// as dt_masks_pixel_get_mask_roi, for a mask that a program keeps itself
++static int _own_mask_roi(const dt_iop_module_t *const module,
++                         const dt_dev_pixelpipe_iop_t *const piece,
++                         const uint16_t *const restrict mask,
++                         const int mw,
++                         const int mh,
++                         const dt_iop_roi_t *roi,
++                         float *const restrict buffer)
++{
++  const int w = roi->width, h = roi->height;
++  const int gw = (w + OWN_STEP - 1) / OWN_STEP + 1, gh = (h + OWN_STEP - 1) / OWN_STEP + 1;
++  const float iscale = 1.0f / roi->scale;
++  float *const restrict points = dt_alloc_align_float((size_t)2 * gw * gh);
++  if(!points) return 0;
++  // a pixel is its middle, as in the mask
++  for(int j = 0; j < gh; j++)
++    for(int i = 0; i < gw; i++)
++    {
++      points[2 * ((size_t)j * gw + i)] = (OWN_STEP * i + roi->x + 0.5f) * iscale;
++      points[2 * ((size_t)j * gw + i) + 1] = (OWN_STEP * j + roi->y + 0.5f) * iscale;
++    }
++  if(!dt_dev_distort_backtransform_plus(module->dev, piece->pipe, module->iop_order,
++                                        DT_DEV_TRANSFORM_DIR_BACK_INCL, points, (size_t)gw * gh))
++  {
++    dt_free_align(points);
++    return 0;
++  }
++  const float to_x = (float)mw / piece->pipe->iwidth, to_y = (float)mh / piece->pipe->iheight;
++  // outside the frame there is nothing, but its last pixels may end up a little outside
++  const float over_x = 2.0f * iscale * to_x, over_y = 2.0f * iscale * to_y;
++
++  DT_OMP_FOR()
++  for(int j = 0; j < h; j++)
++  {
++    const float *const restrict above = points + (size_t)2 * (j / OWN_STEP) * gw;
++    const float *const restrict below = above + 2 * gw;
++    const float fy = (float)(j % OWN_STEP) / OWN_STEP;
++    float *const restrict row = buffer + (size_t)j * w;
++    for(int i = 0; i < w; i++)
++    {
++      const int k = 2 * (i / OWN_STEP);
++      const float fx = (float)(i % OWN_STEP) / OWN_STEP;
++      float at[2];
++      for(int c = 0; c < 2; c++)
++        at[c] = (above[k + c] * (1.0f - fx) + above[k + 2 + c] * fx) * (1.0f - fy)
++              + (below[k + c] * (1.0f - fx) + below[k + 2 + c] * fx) * fy;
++      const float u = at[0] * to_x, v = at[1] * to_y;
++      if(!(u >= -over_x && u <= mw + over_x && v >= -over_y && v <= mh + over_y))
++      {
++        row[i] = 0.0f;
++        continue;
++      }
++      const float x = CLAMPF(u - 0.5f, 0.0f, mw - 1.0f), y = CLAMPF(v - 0.5f, 0.0f, mh - 1.0f);
++      const int x0 = (int)x, y0 = (int)y, x1 = MIN(x0 + 1, mw - 1), y1 = MIN(y0 + 1, mh - 1);
++      const uint16_t *const restrict m0 = mask + (size_t)y0 * mw, *const restrict m1 = mask + (size_t)y1 * mw;
++      const float gx = x - x0, gy = y - y0;
++      row[i] = ((m0[x0] * (1.0f - gx) + m0[x1] * gx) * (1.0f - gy)
++                + (m1[x0] * (1.0f - gx) + m1[x1] * gx) * gy) / 65535.0f;
++    }
++  }
++  dt_free_align(points);
++  return 1;
++}
++
+ int dt_masks_pixel_get_mask_roi(const dt_iop_module_t *const module,
+                                 const dt_dev_pixelpipe_iop_t *const piece,
+                                 dt_masks_form_t *const form,
+@@ -585,6 +655,17 @@ int dt_masks_pixel_get_mask_roi(const dt_iop_module_t *const module,
+   const dt_dtdata_ref_t *ref = dt_masks_pixel_ref(form);
+   if(!ref) return 0;
+ 
++  int own_width = 0, own_height = 0;
++  const uint16_t *const own = dt_masks_pixel_own.get
++    ? dt_masks_pixel_own.get(piece->pipe->image.id, ref->entry, &own_width, &own_height) : NULL;
++  if(own)
++  {
++    const int done = _own_mask_roi(module, piece, own, own_width, own_height, roi, buffer);
++    dt_masks_pixel_own.release(own);
++    if(extent) *extent = (dt_masks_extent_t){ 0, 0, roi->width, roi->height };
++    return done;
++  }
++
+   // a missing or damaged entry leaves the object out of its group, which
+   // is not the same as an empty mask: an empty mask still takes part, so
+   // an inverted object would then apply the module everywhere

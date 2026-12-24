@@ -20,11 +20,11 @@ struct LookButtons: View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
                 Button("Copy look") { library.copyLook() }.buttonStyle(SmallButton()).disabled(library.current == nil)
-                    .help("Everything that was changed in this photo, for other photos (⇧⌘C)")
+                    .help("Everything that was changed in Adjust, for other photos (⇧⌘C)")
                 Button("Paste look" + many) { library.pasteLook() }.buttonStyle(SmallButton()).disabled(!library.canPaste)
                     .help((count > 1 ? "To all \(count.formatted()) selected photos" : "To this photo") + " (⇧⌘V)")
                 Button("Reset all" + many) { library.resetLooks() }.buttonStyle(SmallButton()).disabled(!library.canReset)
-                    .help((count > 1 ? "The \(count.formatted()) selected photos" : "This photo") + " as before any changes. It can be undone. (⇧⌘R)")
+                    .help((count > 1 ? "The \(count.formatted()) selected photos" : "This photo") + " as before any changes in Adjust. Areas and retouching stay. It can be undone. (⇧⌘R)")
             }
             .lineLimit(1).minimumScaleFactor(0.8)
             if let look = library.look {

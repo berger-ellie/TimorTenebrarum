@@ -178,10 +178,10 @@ struct Adjust: Equatable {
 }
 
 /// C keeps a text as a row of bytes that ends with 0.
-private func text<Bytes>(_ bytes: Bytes) -> String {
+func text<Bytes>(_ bytes: Bytes) -> String {
     withUnsafeBytes(of: bytes) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
 }
-private func write<Bytes>(_ text: String, to bytes: inout Bytes) {
+func write<Bytes>(_ text: String, to bytes: inout Bytes) {
     withUnsafeMutableBytes(of: &bytes) { bytes in
         bytes.initializeMemory(as: UInt8.self, repeating: 0)
         bytes.copyBytes(from: text.utf8.prefix(bytes.count - 1))
@@ -209,6 +209,8 @@ extension tt_point: @retroactive Equatable {
 /// Where on a curve everything in the open photo is.
 struct CurvePhoto {
     let photo: Int32, curve: tt_curve
+    /// Whose curve it is, if it is an area's.
+    let area: Int32?
     /// The first and last place of the histogram.
     let from: Float, to: Float
     let histogram: [Float]
@@ -237,6 +239,8 @@ struct OpenPhoto {
     let focalLength: Float, aperture: Float
     /// As it was stored, and without any changes.
     let adjust: Adjust, start: Adjust
+    let areas: [Area]
+    let retouch: Retouch
 }
 
 /// One that can be chosen if the file does not say which it was.
@@ -356,7 +360,13 @@ final class Engine {
     /// What findColor() asked for.
     var onColor: (_ photo: Int32, (hue: Float, chroma: Float, lightness: Float)?) -> Void = { _, _ in }
 
-    private var handle: OpaquePointer?
+    /// Where the photo that is shown comes from.
+    var onPlaces: (PhotoPlaces) -> Void = { _ in }
+    var onMask: (MaskPicture) -> Void = { _ in }
+    /// What findObject() asked for. If it was asked more than once, only the last one counts.
+    var onObject: (FoundObject) -> Void = { _ in }
+
+    private(set) var handle: OpaquePointer?
     private let lock = NSLock()
     private var news: ImportNews? // on its way to the main thread
 
@@ -376,7 +386,9 @@ final class Engine {
                           camera: String(cString: p.pointee.camera), isRaw: p.pointee.raw, isMonochrome: p.pointee.monochrome,
                           sheet: p.pointee.sheet, lens: p.pointee.lens, lensName: String(cString: p.pointee.lens_name),
                           focalLength: p.pointee.focal_length, aperture: p.pointee.aperture,
-                          adjust: Adjust(raw: p.pointee.adjust), start: Adjust(raw: p.pointee.start))
+                          adjust: Adjust(raw: p.pointee.adjust), start: Adjust(raw: p.pointee.start),
+                          areas: UnsafeBufferPointer(start: p.pointee.areas, count: Int(p.pointee.area_count)).map(Area.init),
+                          retouch: Retouch(p.pointee.retouch))
             }
             let error = error.map { String(cString: $0) }
             Engine.main(context) { $0.onOpened(photo, error) }
@@ -393,7 +405,7 @@ final class Engine {
         }
         callbacks.curve = { context, curve in
             guard let c = curve?.pointee, let histogram = c.histogram, let places = c.places else { return }
-            let news = CurvePhoto(photo: c.photo, curve: c.curve, from: c.from, to: c.to,
+            let news = CurvePhoto(photo: c.photo, curve: c.curve, area: c.area == 0 ? nil : c.area, from: c.from, to: c.to,
                                   histogram: Array(UnsafeBufferPointer(start: histogram, count: Int(TT_CURVE_STEPS))),
                                   places: Array(UnsafeBufferPointer(start: places, count: Int(c.width) * Int(c.height))),
                                   width: Int(c.width), height: Int(c.height))
@@ -408,6 +420,7 @@ final class Engine {
         callbacks.color = { context, id, isFound, hue, chroma, lightness in
             Engine.main(context) { $0.onColor(id, isFound ? (hue, chroma, lightness) : nil) }
         }
+        Engine.listen(&callbacks)
         if onScopes != nil {
             callbacks.scopes = { context, scopes in
                 guard let context, let scopes else { return }
@@ -459,7 +472,7 @@ final class Engine {
         return handle != nil
     }
 
-    private static func main(_ context: UnsafeMutableRawPointer?, _ work: @escaping (Engine) -> Void) {
+    static func main(_ context: UnsafeMutableRawPointer?, _ work: @escaping (Engine) -> Void) {
         guard let context else { return }
         let engine = Unmanaged<Engine>.fromOpaque(context).takeUnretainedValue()
         DispatchQueue.main.async { work(engine) }
@@ -528,7 +541,7 @@ final class Engine {
         case range(Int) // and to which colors
         case lut, film, paper, lens
 
-        fileprivate var number: Int32 {
+        var number: Int32 {
             let curves = Int32(TT_CONTROLS.rawValue), points = curves + Int32(TT_CURVES.rawValue)
             return switch self {
             case .control(let control): Int32(control.rawValue)

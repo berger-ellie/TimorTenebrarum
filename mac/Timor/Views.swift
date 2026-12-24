@@ -22,8 +22,7 @@ struct AppView: View {
                     .allowsHitTesting(tab == .culling).accessibilityHidden(tab != .culling)
                 switch tab {
                 case .culling: EmptyView()
-                case .adjust: AdjustView(library: library)
-                case .edit: Later(tab: tab)
+                case .adjust, .edit: AdjustView(library: library)
                 case .export: ExportView(library: library)
                 }
             }
@@ -56,18 +55,6 @@ struct AppView: View {
         }
         .frame(maxWidth: .infinity)
         .background(Color.bar)
-    }
-}
-
-private struct Later: View {
-    let tab: Library.Tab
-
-    var body: some View {
-        VStack(spacing: 8) {
-            Text("\(tab.rawValue) comes later").font(.system(size: 20, weight: .semibold))
-            Text("For now, Culling, Adjust and Export are the parts you can use.").foregroundStyle(Color.secondaryText)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

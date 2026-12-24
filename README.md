@@ -4,10 +4,11 @@ A photo editor for the Mac with darktable's engine and an interface of its own.
 
 So far it can do Culling: import a folder; look at the photos in a grid, one by
 one, two side by side, or several at once; mark them with stars, color labels,
-tags and Reject; filter them; and rename them. And it can do Adjust: white balance,
-light, presence, curves, color, black and white, noise, sharpness, film looks, LUTs, grain,
-a vignette, and scopes. And it can export, with recipes and a queue that works in the background. Frame, copy
-and paste, and Edit come later. A separate test app shows one photo with one Exposure slider.
+tags and Reject; filter them; and rename them. And it can do Adjust: crop, straighten, perspective and lens
+correction, white balance, light, presence, curves, color, black and white, noise, sharpness, film looks, LUTs, grain,
+a vignette, scopes, and the look of one photo for many others. Edit does the same for a part of the photo, and removes what
+should not be there. And it can export, with recipes and a queue that works in the background. A
+separate test app shows one photo with one Exposure slider.
 
 Photos stay where they are. Nothing in their folders is changed, with one
 exception: Rename changes the names of files, and only when it is asked to. (Export can be told to put
@@ -23,6 +24,7 @@ written.
 | `mac/Test/` | the test app: one slider |
 | `mac/Shared/` | used by both: the engine for Swift, and the photo view, drawn with Metal |
 | `film-data.sh` | fetches the data for the film looks, once, before the app is built |
+| `object-data.sh` | fetches the model that finds objects, in the same way |
 
 ## Culling
 
@@ -108,6 +110,7 @@ an adapter, and asks for the focal length if the file doesn't tell it.
 **The look of one photo for others.** "Copy look" takes everything that was changed in a photo, and "Paste look" gives it to
 all selected ones, here and in Culling. "Choose panels" says which parts; Frame and a white balance that is "As shot" are
 off at first. A panel that is turned on but has no changes is set back in the other photos. "Reset all" takes the changes away.
+Areas and retouching belong to one photo: all of this leaves them alone.
 Each is one undo step, and can be stopped on the way.
 
 **Curves.** A click on the line adds a point, a drag moves it (with Shift in smaller
@@ -281,6 +284,62 @@ show darktable's own preview picture, as in darktable; during a drag they show t
 picture on screen. In HDR the scales use the PQ curve up to 16 times white,
 and white is marked.
 
+## Edit
+
+An area is a part of the photo with adjustments of its own, like a sky or a face. The list shows all of
+them, the last one on top, with a small picture of the mask and what has been changed. A photo can
+have 16. "Retouch" is always the last line: what is healed and cloned there happens before everything else.
+
+| An area from | How |
+| --- | --- |
+| Object | click on it, or drag a box around it. More clicks add to it, and with Option they take away |
+| Brush | paint; Option erases |
+| Linear gradient | drag from where everything is selected to where nothing is |
+| Radial gradient | drag from the middle outwards |
+| Shape | click its corners, or draw around it |
+| Color range, Brightness range | click a color, or set from where to where |
+
+Up to eight of these can be one area: each adds to those before it, takes something away, or keeps only what is
+in both. Every area has Feather, Opacity and Invert. Red shows where it is until something is adjusted, and
+then when asked for.
+
+| Key | What it does |
+| --- | --- |
+| M | shows the mask, or where the spots are, and hides it |
+| Delete | removes the chosen area, the last corner of a shape, or the chosen spot |
+| [ and ] | a smaller or larger brush |
+| Esc | stops what the mouse is for, and then closes the area |
+
+**Retouch.** Heal brings the texture of another place and keeps the light and color that are there; Clone brings
+all of it. Click on a spot, or paint a line. Where the picture comes from is found automatically: a place nearby
+that goes on well at the edge. Drag the dashed outline to choose another one, or press "Another place".
+
+### What an area does in darktable
+
+`bridge/src/areas.c` gives each area modules of its own for what it changes, all with the same mask. They are the same
+modules that Adjust uses, with two exceptions: Contrast is the one of `color balance rgb`, because a photo can only
+have one tone mapping, and areas have none of Adjust's black and white, film, grain and vignette. Each area sees the
+colors of the photo and not what another area made of them, so color ranges don't depend on the others.
+
+darktable gets masks as pictures that the app draws (`masks.c`, and the patch 0005 for darktable). So a mask costs the
+same however much was painted, and is the same in the export. All places are kept as parts of the picture that the camera
+recorded; areas stay on their things if the photo is cropped or straightened later. Areas and spots are lines of text in a table
+of the app's library (`timor_areas`), and in the export queue they are in a file next to the frozen edits.
+
+Objects are found by "Segment Anything 2.1", a model that runs on this Mac and that darktable uses, too (`objects.c`). It looks at the
+photo once, when Object is chosen. That takes about a second and 2 GB of memory on the CPU of an M4, where Apple's CoreML
+took 5 to 15 seconds and 8 GB. What it finds is kept as a picture with the area, so neither opening the photo again nor an
+export asks the model a second time. After a minute without a click its memory is free again.
+
+Heal and Clone are darktable's `retouch` (`spots.c`).
+
+| File | What it does |
+| --- | --- |
+| `Areas.swift` | which area is chosen, and what the mouse is for |
+| `MaskTools.swift` | the red, the handles and the brush on the photo |
+| `Retouching.swift` | the same for spots |
+| `EditView.swift`, `RetouchView.swift` | the panels |
+
 ## Export
 
 The tab has three columns: the photos, the recipes, and the queue. The photos are those that Culling
@@ -402,7 +461,16 @@ It downloads 8.5 MB from
 them next to the engine. It is the only step that fetches film data: the app never downloads anything.
 See Licence for what may be done with it.
 
-**5. The bridge and the app**
+**5. The model for objects** (optional; without it areas can't be made from objects)
+
+```sh
+DOWNLOADS=$WORK/object-data ./object-data.sh
+```
+
+It downloads 170 MB from [darktable-org/darktable-ai](https://github.com/darktable-org/darktable-ai), release 5.8.0, and
+checks it against the checksum that is in the script. The app never downloads it by itself.
+
+**6. The bridge and the app**
 
 ```sh
 bridge/build.sh
@@ -494,6 +562,18 @@ HEADROOM=4 $BUILD_DIR/finish_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folde
 In the app, `--finish` tries the LUT files and `--finish-speed` measures these sliders: alone, with all of
 them in use, and at 100 %.
 
+Edit, without a window, mostly on pictures that the test makes: every kind of mask, that an area does what the same slider does to the
+whole photo, that everything is the same when the photo is opened again and in the export, healing and cloning, and finding
+objects. The program's own text lists its suites. `stored` makes up areas from a number, so another number is another test:
+
+```sh
+$BUILD_DIR/areas_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder \
+  masks ranges same photo.nef stored 1 photo.nef places photo.nef framed photo.nef retouch spots photo.nef \
+  paste photo.nef other.nef objects speed photo.nef
+```
+
+In the app, `--edit` makes areas and spots with the mouse and the keys, in the first photo of an import. It needs a second photo
+to open in between.
 Frame, and the look of many photos, without a window. `numbers` needs no photo; `sizes` compares the engine's pictures with what
 `crop.c` says, `upright` tilts photos and lets Auto find it, `thin` makes long strips in small windows, and `paste` pastes,
 undoes, stops and resets. One suite at a time, then its photos; `lens` and `choose` are the others:
@@ -631,6 +711,8 @@ events that only the app gets, writes a report, and closes.
 - A crop can be at most 30 times as long as it is wide. In small pictures of longer strips, darktable never came to an end.
 - Lenses with an extender in their name can't be chosen, because the database can't find them by it.
 - The first Dehaze at 100 % is exact about a second after the drag, once for each photo.
+- With the whole photo in the window, strong Dehaze and Sharpness look a little different than in the export, because
+  they then work on a smaller picture. This goes for Adjust and for areas. 100 % looks like the export.
 - Lum vs Sat only knows SDR: everything brighter than white is treated like white.
 - A hue curve that darkens one color strongly leaves a lighter rim where that color fades
   into another, for example around treetops in front of the sky. Point color hardly does. A
@@ -642,6 +724,11 @@ events that only the app gets, writes a report, and closes.
   balance rgb` works.
 - A picture that is no raw file starts without a tone mapping ("As in the file"),
   and Contrast needs one.
+- Highlights, Shadows and Dehaze in an area over the whole photo differ by up to a third of what they do from the same
+  sliders in Adjust: they work after the photo's own light and white balance there, and not before.
+- An object's edge is as fine as a picture of 2048 pixels, which is a quarter of a 46 megapixel photo's. Hair and twigs
+  are selected only roughly.
+- A click selects one thing. For a sky behind branches it may take a few, or a box over all of it.
 - HDR files are AVIF, HEIF and JPEG XL. There is no JPEG with a gain map, which older programs could open too.
 - AVIF, HEIF and JPEG XL files don't get a city or country that is written in the photo, because darktable
   puts only what it knows itself into these. Where it was taken as a position is in all of them.
@@ -657,6 +744,9 @@ The film data is not part of this repository and has a license of its own:
 unmodified, its `LICENSE` file is kept beside it, and the app names it under About. The author also asks that the data
 is not repackaged as a paid product and not used to train commercial AI models.
 
+The model for objects is not part of this repository either: [Segment Anything 2.1](https://github.com/facebookresearch/sam2)
+(Hiera Small) by Meta, licensed Apache 2.0, as packed for darktable in
+[darktable-ai](https://github.com/darktable-org/darktable-ai). It is used unmodified.
 The lens database is not part of this repository either: it comes with [Lensfun](https://lensfun.github.io) 0.3.4 and is licensed
 [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). It is used unmodified, and the app names it under About.
 Auto uses LSD, a line segment detector by Rafael Grompone von Gioi and others, from darktable's source; its license, the
