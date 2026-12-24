@@ -735,11 +735,13 @@ static void _reach(dt_develop_blend_params_t *b, const tt_point *p)
   }
   // no ramp is shorter than darktable can make it
   const float least = 0.00105f, c = fmaxf(p->chroma, 0.0005f), j = p->lightness;
-  const float from = c * fmaxf(0.55f - 0.45f * r, 0.1f), to = fmaxf(c * (0.85f - 0.5f * r), from + least);
+  // where something of this color is out of focus against something dark, the edge is
+  // darker and paler: it must fade out slowly, or a rim of the old color stays
+  const float from = c * (0.4f - 0.36f * r), to = fmaxf(c * (0.75f - 0.5f * r), from + least);
   const float until = fmaxf(c * (1.25f + 2.5f * r), to + 0.0001f);
   _range(b, DEVELOP_BLENDIF_Cz_in, from, to, r > 0.9f ? 1.0f : until, r > 0.9f ? 1.0f : until + fmaxf(c * (0.4f + 2.0f * r), least));
-  const float dark = j * fmaxf(0.5f - 0.8f * r, 0.0f), bright = j * (1.35f + 3.0f * r);
-  _range(b, DEVELOP_BLENDIF_Jz_in, dark, dark > 0.0f ? fmaxf(j * (0.8f - 0.8f * r), dark + least) : 0.0f,
+  const float dark = j * fmaxf(0.3f - 0.9f * r, 0.0f), bright = j * (1.35f + 3.0f * r);
+  _range(b, DEVELOP_BLENDIF_Jz_in, dark, dark > 0.0f ? fmaxf(j * (0.6f - 0.8f * r), dark + least) : 0.0f,
          r > 0.75f ? 1.0f : bright, r > 0.75f ? 1.0f : bright + fmaxf(j * (0.5f + 2.0f * r), least));
 }
 

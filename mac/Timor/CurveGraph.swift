@@ -158,7 +158,7 @@ final class CurveGraph: NSView {
             let words = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 10, weight: .medium), .foregroundColor: Look.secondary])
             let width = words.size().width
             // beside the points in the corners
-            words.draw(at: NSPoint(x: middle.map { x($0) - width - 4 } ?? (isRight ? box.maxX - width - 3 : box.minX + 9), y: box.minY + 1))
+            words.draw(at: NSPoint(x: middle.map { x($0) - width - 4 } ?? (isRight ? box.maxX - width - 3 : box.minX + 14), y: box.minY + 1))
         }
     }
 
