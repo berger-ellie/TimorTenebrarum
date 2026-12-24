@@ -505,18 +505,6 @@ static dt_masks_form_t *_range_form(const dt_mask_id_t id, const dt_develop_blen
   return _form(DT_MASKS_PARAMETRIC, id, p);
 }
 
-/* Brightness from 0 to 1 is about what a photo looks like after Smooth, whose curve is
- * a bend like this one: middle gray stays where it is. Returns darktable's Jz. */
-static float _as_Jz(const float brightness)
-{
-  const float shown = tt_curve_to_light(CLAMP(brightness, 0.0f, 0.9995f)), gray = 0.1845f, bend = 1.5f;
-  const float at_gray = powf(gray, bend) * (1.0f - gray) / gray;
-  const float light = powf(shown * at_gray / (1.0f - shown), 1.0f / bend);
-  dt_aligned_pixel_t XYZ = { 0.95047f * light, light, 1.08883f * light, 0.0f }, JzAzBz;
-  dt_XYZ_2_JzAzBz(XYZ, JzAzBz);
-  return JzAzBz[0];
-}
-
 /* 50 is as soft as a point color's range; each 25 more or less is twice or half of that */
 static float _softness(const float feather)
 {
@@ -539,10 +527,10 @@ static dt_masks_form_t *_range(const tt_area *a, const tt_mask *m, const dt_mask
   b.blendif = 1u << DEVELOP_BLENDIF_Jz_in;
   float *p = b.blendif_parameters + 4 * DEVELOP_BLENDIF_Jz_in;
   // no ramp is shorter than darktable can make it, and at the ends there is none
-  p[1] = low > 0.0f ? _as_Jz(low) : 0.0f;
-  p[0] = low > 0.0f ? CLAMP(_as_Jz(low - soft), 0.0f, fmaxf(p[1] - 1e-5f, 0.0f)) : 0.0f;
-  p[2] = high < 1.0f ? fmaxf(_as_Jz(high), p[1] + 1e-5f) : 1.0f;
-  p[3] = high < 1.0f ? fmaxf(_as_Jz(high + soft), p[2] + 1e-5f) : 1.0f;
+  p[1] = low > 0.0f ? adjust_as_Jz(low) : 0.0f;
+  p[0] = low > 0.0f ? CLAMP(adjust_as_Jz(low - soft), 0.0f, fmaxf(p[1] - 1e-5f, 0.0f)) : 0.0f;
+  p[2] = high < 1.0f ? fmaxf(adjust_as_Jz(high), p[1] + 1e-5f) : 1.0f;
+  p[3] = high < 1.0f ? fmaxf(adjust_as_Jz(high + soft), p[2] + 1e-5f) : 1.0f;
   return _range_form(id, &b);
 }
 

@@ -56,6 +56,8 @@ static const struct { const char *name; float low, high, start; } CONTROLS[TT_CO
   [TT_SHADOWS] = { "shadows-2", -100, 100, 0 },
   [TT_WHITES] = { "whites-2", -100, 100, 0 },
   [TT_BLACKS] = { "blacks-2", -100, 100, 0 },
+#define STEP(k) [TT_STEP_##k] = { "step-" #k, -100, 100, 0 }
+  STEP(1), STEP(2), STEP(3), STEP(4), STEP(5), STEP(6), STEP(7), STEP(8), STEP(9),
   [TT_WHITE_BALANCE] = { "white-balance", 0, 1, 1 },
   [TT_WHITE_CHOSEN] = { "white-chosen", 0, 1, 0 },
   [TT_TEMPERATURE] = { "temperature", 2000, 20000, 5000 },
@@ -94,6 +96,12 @@ static const struct { const char *name; float low, high, start; } CONTROLS[TT_CO
   [TT_PRESENCE] = { "presence", 0, 1, 1 },
   [TT_TEXTURE] = { "texture", -100, 100, 0 },
   [TT_CLARITY] = { "clarity", -100, 100, 0 },
+  [TT_TEXTURE_HIGHS] = { "texture-highs", -100, 100, 0 },
+  [TT_TEXTURE_MIDS] = { "texture-mids", -100, 100, 0 },
+  [TT_TEXTURE_LOWS] = { "texture-lows", -100, 100, 0 },
+  [TT_CLARITY_HIGHS] = { "clarity-highs", -100, 100, 0 },
+  [TT_CLARITY_MIDS] = { "clarity-mids", -100, 100, 0 },
+  [TT_CLARITY_LOWS] = { "clarity-lows", -100, 100, 0 },
   [TT_DEHAZE] = { "dehaze", -100, 100, 0 },
   [TT_FINISH] = { "finish", 0, 1, 1 },
   [TT_NOISE] = { "noise", 0, 100, 0 },
@@ -112,6 +120,8 @@ static const struct { const char *name; float low, high, start; } CONTROLS[TT_CO
   [TT_FILM_PUSH] = { "film-push", -2, 2, 0 },
   [TT_FILM_GLOW] = { "film-glow", 0, 200, 100 },
   [TT_FILM_GRAIN] = { "film-grain", 0, 200, 100 },
+  [TT_FILM_SIZE] = { "film-size", 5, 250, 36 },
+  [TT_FILM_MIST] = { "film-mist", 0, 100, 0 },
   [TT_PRINT_BRIGHTNESS] = { "print-brightness", -100, 100, 0 },
   [TT_PRINT_CONTRAST] = { "print-contrast", -100, 100, 0 },
   [TT_PRINT_WARMTH] = { "print-warmth", -100, 100, 0 },
@@ -143,19 +153,20 @@ static const char *CURVES[TT_CURVES] = {
 #define LENS_NAME "lens-name"
 #define PAPER_NAME "paper"
 
-/* darktable's own modules, and then the copies in the order they work in. Those
- * from CHROMA on follow after color balance rgb, those from DARKER on after the tone
- * mappings. */
+/* darktable's own modules, and then the copies in the order they work in. The first ones
+ * follow after DETAILS, those from CHROMA on after color balance rgb, and those from DARKER
+ * on after the tone mappings. */
 typedef enum _which_t
 {
   EXPOSURE, TONES, WHITE, COLORS, FILMIC, SIGMOID, AGX, LUM_SAT,
   NOISE, HAZE, DETAILS, SHARPEN, GRAINS, LUT, VIGNETTE, FILM,
   LENS, PERSPECTIVE, TURN, CROP,
+  DETAILS_HIGHS, DETAILS_MIDS, DETAILS_LOWS,
   CHROMA, HUES, SATURATIONS, SELECT, POINTS = SELECT + TT_POINTS, SHOW = POINTS + TT_POINTS, LAST_GRAY,
   DARKER, ENDS, CURVE, CHANNELS, BRIGHTER,
   MODULES
 } _which_t;
-#define COPIES CHROMA // the first one
+#define COPIES DETAILS_HIGHS // the first one
 
 /* op is darktable's name, and name the copy's, as darktable would show it */
 static const struct { const char *op, *name; } NAMES[MODULES] = {
@@ -166,6 +177,9 @@ static const struct { const char *op, *name; } NAMES[MODULES] = {
   [SHARPEN] = { "sharpen" }, [GRAINS] = { "grain" }, [LUT] = { "lut3d" }, [VIGNETTE] = { "vignette" },
   [FILM] = { "spektrafilm" },
   [LENS] = { "lens" }, [PERSPECTIVE] = { "ashift" }, [TURN] = { "flip" }, [CROP] = { "crop" },
+  [DETAILS_HIGHS] = { "contrastntexture", "presence in highs" },
+  [DETAILS_MIDS] = { "contrastntexture", "presence in mids" },
+  [DETAILS_LOWS] = { "contrastntexture", "presence in lows" },
   [CHROMA] = { "satcurvergb", "chroma" },
   [HUES] = { "colorzones", "hue curves" },
   [SATURATIONS] = { "satcurvergb", "saturation curves" },
@@ -247,11 +261,11 @@ static dt_iop_module_t *_before(const adjust_t *a, const _which_t which)
   dt_iop_module_t *m = which == LAST_GRAY ? areas_last(a->areas, AREAS_EARLY)
                      : which == BRIGHTER ? areas_last(a->areas, AREAS_LATE) : NULL;
   if(m) return m;
-  const _which_t first = which >= DARKER ? DARKER : CHROMA;
+  const _which_t first = which >= DARKER ? DARKER : which >= CHROMA ? CHROMA : COPIES;
   for(int k = which - 1; k >= (int)first; k--)
     if(a->original[k].module) return a->original[k].module;
   // the last of the tone mappings, also when another one is used
-  return a->original[first == DARKER ? (a->original[FILM].module ? FILM : FILMIC) : COLORS].module;
+  return a->original[first == COPIES ? DETAILS : first == CHROMA ? COLORS : a->original[FILM].module ? FILM : FILMIC].module;
 }
 
 static void _remember(adjust_t *a, const _which_t which, dt_iop_module_t *m)
@@ -421,6 +435,26 @@ static const char *TONE_NODES[9] = { "noise", "ultra_deep_blacks", "deep_blacks"
                                      "midtones", "highlights", "whites", "speculars" };
 // puts the brightest a camera records at the last of the nine, see Exposure
 #define NODES_AT -1.57f
+
+/* The brightness that one of the nine works at, in stops from middle gray. The module takes the
+ * length of the RGB vector for the brightness. */
+float tt_step_stops(const int32_t step)
+{
+  return step - 8.0f - NODES_AT - log2f(sqrtf(3.0f) * GRAY);
+}
+
+/* What the nine steps add at one of the module's nine, in stops. Each step reaches the two
+ * beside it on both sides: the module draws a smooth curve through its nine numbers, and
+ * for one that stands out alone the curve swings to the other side next to it, by almost as
+ * much as the number itself. With these it swings by 0.1 stops at most, and one step alone
+ * at 100 never makes a darker thing brighter than a brighter one. */
+static float _steps(const float *v, const int k)
+{
+  static const float reach[] = { 1.0f, 0.65f, 0.15f };
+  float stops = 0.0f;
+  for(int step = MAX(k - 2, 0); step <= MIN(k + 2, 8); step++) stops += 0.015f * v[TT_STEP_1 + step] * reach[abs(k - step)];
+  return stops;
+}
 
 /* What Contrast multiplies the contrast setting of a tone mapping with at 100, and
  * divides it by at -100. Measured so that the slope at middle gray changes alike:
@@ -640,7 +674,7 @@ void adjust_valid(tt_adjust *v)
 
 /* the panels' switches, and what else is in them */
 static const struct { tt_panel panel; tt_control power, first, last; } PANELS[] = {
-  { TT_PANEL_LIGHT, TT_LIGHT, TT_TONE, TT_BLACKS },
+  { TT_PANEL_LIGHT, TT_LIGHT, TT_TONE, TT_STEP_9 },
   { TT_PANEL_LIGHT, TT_LIGHT, TT_GRAY_TONE, TT_GRAY_CONTRAST },
   { TT_PANEL_WHITE_BALANCE, TT_WHITE_BALANCE, TT_WHITE_CHOSEN, TT_TINT },
   { TT_PANEL_COLOR, TT_COLOR, TT_BLACK_AND_WHITE, TT_HIGHS_REACH },
@@ -865,9 +899,9 @@ static gboolean _is_own_crop(const adjust_t *a, const float *v)
  * each other: around 100 pixels and more, 20, and 3, in a photo of 7000. Clarity is the
  * first one, and Texture the others. The finest band is mostly noise, so it gets
  * less. All of them follow edges, which is why there are no halos. */
-static gboolean _put_details(dt_iop_module_t *m, void *params, const float *v)
+static gboolean _put_details(dt_iop_module_t *m, void *params, const float texture_at, const float clarity_at)
 {
-  const float texture = v[TT_TEXTURE] / 100.0f, clarity = v[TT_CLARITY] / 100.0f;
+  const float texture = texture_at / 100.0f, clarity = clarity_at / 100.0f;
   if(!texture && !clarity) return FALSE;
   _put(m, params, "gain_coarse", clarity * (clarity > 0.0f ? 1.2f : 0.75f));
   _put(m, params, "gain_medium", texture * (texture > 0.0f ? 1.0f : 0.7f) + clarity * (clarity > 0.0f ? 0.25f : 0.15f));
@@ -970,6 +1004,9 @@ static gboolean _put_film(dt_iop_module_t *m, void *params, const tt_adjust *all
   _put(m, params, "halation_amount", v[TT_FILM_GLOW] / 100.0f);
   _put(m, params, "grain_on", v[TT_FILM_GRAIN] != 0.0f);
   _put(m, params, "grain_amount", v[TT_FILM_GRAIN] / 100.0f);
+  _put(m, params, "film_format_mm", v[TT_FILM_SIZE]);
+  _put(m, params, "diffusion_on", v[TT_FILM_MIST] != 0.0f);
+  _put(m, params, "diffusion_strength", v[TT_FILM_MIST] / 100.0f);
   if(paper)
   {
     // more light on the paper makes it darker
@@ -1083,6 +1120,34 @@ void adjust_reach(dt_develop_blend_params_t *b, const tt_point *p, const float s
          r > 0.75f ? 1.0f : bright, r > 0.75f ? 1.0f : bright + fmaxf(j * (0.5f + 2.0f * r) * softness, least));
 }
 
+/* Brightness from 0 to 1 is about what a photo looks like after Smooth, whose curve is
+ * a bend like this one: middle gray stays where it is. Returns darktable's Jz. */
+float adjust_as_Jz(const float brightness)
+{
+  const float shown = tt_curve_to_light(CLAMP(brightness, 0.0f, 0.9995f)), gray = 0.1845f, bend = 1.5f;
+  const float at_gray = powf(gray, bend) * (1.0f - gray) / gray;
+  const float light = powf(shown * at_gray / (1.0f - shown), 1.0f / bend);
+  dt_aligned_pixel_t XYZ = { 0.95047f * light, light, 1.08883f * light, 0.0f }, JzAzBz;
+  dt_XYZ_2_JzAzBz(XYZ, JzAzBz);
+  return JzAzBz[0];
+}
+
+/* The part of the photo that is bright, dark, or in between. Where one of them fades out the
+ * next one fades in, so all three together are the whole photo. */
+static void _tones(const adjust_t *a, dt_develop_blend_params_t *b, const _which_t which)
+{
+  const float dark = adjust_as_Jz(0.2f), from_dark = adjust_as_Jz(0.45f);
+  const float to_bright = adjust_as_Jz(0.55f), bright = adjust_as_Jz(0.8f);
+  b->mask_mode = DEVELOP_MASK_ENABLED | DEVELOP_MASK_CONDITIONAL;
+  b->blend_cst = DEVELOP_BLEND_CS_RGB_SCENE;
+  b->blendif = 0;
+  b->blendif_boost_factors[DEVELOP_BLENDIF_Jz_in] = 0.0f; // see adjust_reach()
+  if(which == DETAILS_LOWS) _range(b, DEVELOP_BLENDIF_Jz_in, 0.0f, 0.0f, dark, from_dark);
+  else if(which == DETAILS_MIDS) _range(b, DEVELOP_BLENDIF_Jz_in, dark, from_dark, to_bright, bright);
+  else _range(b, DEVELOP_BLENDIF_Jz_in, to_bright, bright, 1.0f, 1.0f);
+  b->blur_radius = a->coarse ? 0.0f : ADJUST_MASK_BLUR;
+}
+
 static void _reach(const adjust_t *a, dt_develop_blend_params_t *b, const tt_point *p)
 {
   adjust_reach(b, p, 1.0f);
@@ -1128,6 +1193,8 @@ static void _blending(const adjust_t *a, const _which_t which, const tt_adjust *
     b->blend_cst = DEVELOP_BLEND_CS_RGB_SCENE;
     b->opacity = v->values[TT_LUT_STRENGTH];
   }
+  else if(which >= DETAILS_HIGHS && which <= DETAILS_LOWS)
+    _tones(a, b, which);
   else if(which == HUES)
   {
     adjust_colorful(b);
@@ -1258,15 +1325,15 @@ static gboolean _settings(const adjust_t *a, const _which_t which, const tt_adju
       return TRUE;
 
     case TONES:
-      if(!v[TT_HIGHLIGHTS] && !v[TT_SHADOWS]) return on;
+    {
+      gboolean any = v[TT_HIGHLIGHTS] != 0.0f || v[TT_SHADOWS] != 0.0f;
+      for(int k = 0; k < 9; k++) any |= v[TT_STEP_1 + k] != 0.0f;
+      if(!any) return on;
       for(int k = 0; k < 9; k++)
-      {
-        // the module takes the length of the RGB vector for the brightness
-        const float brightness = k - 8.0f - NODES_AT - log2f(sqrtf(3.0f) * GRAY);
-        _put(m, params, TONE_NODES[k], CLAMP(_light_curve(v, brightness), -2.0f, 2.0f));
-      }
+        _put(m, params, TONE_NODES[k], CLAMP(_light_curve(v, tt_step_stops(k)) + _steps(v, k), -2.0f, 2.0f));
       _put(m, params, "exposure_boost", NODES_AT);
       return TRUE;
+    }
 
     case WHITE:
     {
@@ -1315,7 +1382,10 @@ static gboolean _settings(const adjust_t *a, const _which_t which, const tt_adju
 
     case NOISE: return _put_noise(m, params, v) || on;
     case HAZE: return _put_haze(m, params, v) || on;
-    case DETAILS: return _put_details(m, params, v) || on;
+    case DETAILS: return _put_details(m, params, v[TT_TEXTURE], v[TT_CLARITY]) || on;
+    case DETAILS_HIGHS: return _put_details(m, params, v[TT_TEXTURE_HIGHS], v[TT_CLARITY_HIGHS]);
+    case DETAILS_MIDS: return _put_details(m, params, v[TT_TEXTURE_MIDS], v[TT_CLARITY_MIDS]);
+    case DETAILS_LOWS: return _put_details(m, params, v[TT_TEXTURE_LOWS], v[TT_CLARITY_LOWS]);
     case SHARPEN: return _put_sharpness(m, params, v) || on;
     case GRAINS: return _put_grain(m, params, v) || on;
     case VIGNETTE: return !a->whole && (_put_vignette(m, params, v) || on);
@@ -1485,7 +1555,8 @@ gboolean adjust_apply(adjust_t *a, const tt_adjust *values, const areas_list_t *
 /* the ones with a mask of their own */
 static gboolean _finds(const adjust_t *a, const int k)
 {
-  const dt_iop_module_t *m = k == HUES || (k >= SELECT && k < POINTS + TT_POINTS) ? a->original[k].module : NULL;
+  const gboolean finds = k == HUES || (k >= DETAILS_HIGHS && k <= DETAILS_LOWS) || (k >= SELECT && k < POINTS + TT_POINTS);
+  const dt_iop_module_t *m = finds ? a->original[k].module : NULL;
   return m && m->enabled && m->blend_params->mask_mode & DEVELOP_MASK_CONDITIONAL;
 }
 
@@ -1550,6 +1621,7 @@ static _which_t _which(const adjust_t *a, const tt_adjust *values, const int par
       case TT_SAT_SAT: case TT_SAT_LUM: return SATURATIONS;
       default: return HUES;
     }
+  if(part >= TT_STEP_1 && part <= TT_STEP_9) return TONES;
   adjust_effective(a, values, &v);
   switch((tt_control)part)
   {
@@ -1572,12 +1644,15 @@ static _which_t _which(const adjust_t *a, const tt_adjust *values, const int par
     case TT_POINT_COLOR: return POINTS;
     case TT_PRESENCE: case TT_DEHAZE: return HAZE;
     case TT_TEXTURE: case TT_CLARITY: return DETAILS;
+    case TT_TEXTURE_HIGHS: case TT_CLARITY_HIGHS: return DETAILS_HIGHS;
+    case TT_TEXTURE_MIDS: case TT_CLARITY_MIDS: return DETAILS_MIDS;
+    case TT_TEXTURE_LOWS: case TT_CLARITY_LOWS: return DETAILS_LOWS;
     case TT_FINISH: case TT_NOISE: case TT_NOISE_BRIGHTNESS: case TT_NOISE_COLOR: return NOISE;
     case TT_SHARPNESS: case TT_SHARP_RADIUS: case TT_SHARP_THRESHOLD: return SHARPEN;
     case TT_LUT_STRENGTH: return LUT;
     case TT_GRAIN: case TT_GRAIN_SIZE: return GRAINS;
     case TT_VIGNETTE: case TT_VIGNETTE_SIZE: case TT_VIGNETTE_SOFTNESS: return VIGNETTE;
-    case TT_FILM_EXPOSURE: case TT_FILM_PUSH: case TT_FILM_GLOW: case TT_FILM_GRAIN:
+    case TT_FILM_EXPOSURE: case TT_FILM_PUSH: case TT_FILM_GLOW: case TT_FILM_GRAIN: case TT_FILM_SIZE: case TT_FILM_MIST:
     case TT_PRINT_BRIGHTNESS: case TT_PRINT_CONTRAST: case TT_PRINT_WARMTH: case TT_PRINT_TINT: return FILM;
     case TT_FRAME: case TT_LENS: case TT_LENS_FOCAL: return LENS;
     case TT_STRAIGHTEN: case TT_VERTICAL: case TT_HORIZONTAL: return PERSPECTIVE;
@@ -1596,7 +1671,7 @@ void adjust_module(const adjust_t *a, const tt_adjust *values, const int part, c
 
 float adjust_around(const adjust_t *a)
 {
-  static const _which_t looks_around[] = { TONES, NOISE, HAZE, DETAILS, SHARPEN };
+  static const _which_t looks_around[] = { TONES, NOISE, HAZE, DETAILS, DETAILS_HIGHS, DETAILS_MIDS, DETAILS_LOWS, SHARPEN };
   float most = 0.0f;
   gboolean far;
   if(areas_look_around(a->areas, &far)) most = far ? 0.04f * MAX(a->dev->image_storage.width, a->dev->image_storage.height) : 40.0f;
@@ -1606,7 +1681,7 @@ float adjust_around(const adjust_t *a)
     if(!m || !m->enabled) continue;
     most = fmaxf(most, 40.0f);
     // the largest details are found relative to the photo's size
-    if(looks_around[k] == DETAILS && _get(m, NULL, "gain_coarse") != 0.0)
+    if(!strcmp(m->op, NAMES[DETAILS].op) && _get(m, NULL, "gain_coarse") != 0.0)
       most = 0.04f * MAX(a->dev->image_storage.width, a->dev->image_storage.height);
   }
   return most;

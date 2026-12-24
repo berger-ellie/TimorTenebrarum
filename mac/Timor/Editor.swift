@@ -66,6 +66,8 @@ final class Editor: ObservableObject {
     /// The tabs of the two panels with curves.
     @Published var toneTab = Curve.rgb { didSet { tabChanged() } }
     @Published var colorTab = Curve.hueHue { didSet { tabChanged() } }
+    /// Which part of the photo Texture and Clarity are for.
+    @Published var presenceTab = Tones.all
     /// The panel whose curve is shown larger.
     @Published var largePanel: Panel?
     /// The point of a curve that can be typed or deleted.
@@ -74,7 +76,7 @@ final class Editor: ObservableObject {
     @Published private var chosenColor = 0
     /// The settings one step deeper that are open.
     @Published var openDetails: Set<Detail> = []
-    enum Detail { case ranges, noise, sharpness, film, mask, perspective, lens }
+    enum Detail { case steps, ranges, noise, sharpness, film, mask, perspective, lens }
     /// Why the last file was no LUT, until another one is chosen.
     @Published private(set) var lutProblem: String?
     /// Those that fit the camera of the open photo, once somebody has asked.
@@ -168,7 +170,7 @@ final class Editor: ObservableObject {
     }
 
     /// What Reset goes back to. An area begins with nothing but what the photo has.
-    private var start: Adjust? {
+    var start: Adjust? {
         guard var start = opened?.start else { return nil }
         if target != nil { (start[TT_TEMPERATURE], start[TT_TINT]) = photoLight }
         return start
@@ -247,7 +249,7 @@ final class Editor: ObservableObject {
         for (control, start) in [(TT_SHAPE_WIDTH, 1), (TT_SHAPE_HEIGHT, 1), (TT_CROP_ASPECT, 1), (TT_CROP_SIZE, 1), (TT_CROP_X, 0.5), (TT_CROP_Y, 0.5),
                                  (TT_NOISE_BRIGHTNESS, 100), (TT_NOISE_COLOR, 100), (TT_SHARP_RADIUS, 2), (TT_SHARP_THRESHOLD, 10),
                                  (TT_LUT_STRENGTH, 100), (TT_GRAIN_SIZE, 50), (TT_VIGNETTE_SIZE, 50), (TT_VIGNETTE_SOFTNESS, 50),
-                                 (TT_FILM_GLOW, 100), (TT_FILM_GRAIN, 100)] as [(tt_control, Float)] {
+                                 (TT_FILM_GLOW, 100), (TT_FILM_GRAIN, 100), (TT_FILM_SIZE, 36)] as [(tt_control, Float)] {
             new[control] = start
         }
         return new
@@ -998,6 +1000,7 @@ final class Editor: ObservableObject {
     }
 
     func isChanged(_ curve: Curve) -> Bool { start.map { adjust[curve.raw] != $0[curve.raw] } ?? false }
+    var changedCurves: Set<Curve> { Set((Curve.tones + Curve.colors).filter(isChanged)) }
     func reset(_ curve: Curve) {
         guard let start else { return }
         selection = nil
@@ -1194,8 +1197,8 @@ extension Editor.Panel {
         case .frame: [TT_LENS, TT_LENS_FOCAL, TT_TURN, TT_STRAIGHTEN, TT_VERTICAL, TT_HORIZONTAL, TT_CROP_SHAPE, TT_SHAPE_WIDTH, TT_SHAPE_HEIGHT,
                       TT_CROP_ASPECT, TT_CROP_SIZE, TT_CROP_X, TT_CROP_Y]
         case .whiteBalance: [TT_WHITE_CHOSEN, TT_TEMPERATURE, TT_TINT]
-        case .light: [TT_EXPOSURE, TT_HIGHLIGHTS, TT_SHADOWS, TT_WHITES, TT_BLACKS]
-        case .presence: [TT_TEXTURE, TT_CLARITY, TT_DEHAZE]
+        case .light: [TT_EXPOSURE, TT_HIGHLIGHTS, TT_SHADOWS, TT_WHITES, TT_BLACKS] + Self.steps
+        case .presence: Tones.allCases.flatMap { [$0.texture, $0.clarity] } + [TT_DEHAZE]
         case .toneCurves: [TT_PRESERVE_COLOR]
         case .colorCurves: [TT_SOFTNESS]
         case .pointColor: []
@@ -1206,10 +1209,44 @@ extension Editor.Panel {
         }
     }
 
+    /// From dark to bright.
+    static let steps = (0..<9).map { tt_control(TT_STEP_1.rawValue + $0) }
+
     /// What the chosen film does.
-    static let film = [TT_FILM_EXPOSURE, TT_FILM_PUSH, TT_FILM_GLOW, TT_FILM_GRAIN, TT_PRINT_BRIGHTNESS, TT_PRINT_CONTRAST, TT_PRINT_WARMTH, TT_PRINT_TINT]
+    static let film = [TT_FILM_EXPOSURE, TT_FILM_PUSH, TT_FILM_GLOW, TT_FILM_GRAIN, TT_FILM_SIZE, TT_FILM_MIST,
+                       TT_PRINT_BRIGHTNESS, TT_PRINT_CONTRAST, TT_PRINT_WARMTH, TT_PRINT_TINT]
 
     var curves: [Curve] { self == .toneCurves ? Curve.tones : self == .colorCurves ? Curve.colors : [] }
+}
+
+/// A part of the photo by how bright it is.
+enum Tones: String, CaseIterable {
+    case all = "All", highs = "Highs", mids = "Mids", lows = "Lows"
+
+    var texture: tt_control {
+        switch self {
+        case .all: TT_TEXTURE
+        case .highs: TT_TEXTURE_HIGHS
+        case .mids: TT_TEXTURE_MIDS
+        case .lows: TT_TEXTURE_LOWS
+        }
+    }
+    var clarity: tt_control {
+        switch self {
+        case .all: TT_CLARITY
+        case .highs: TT_CLARITY_HIGHS
+        case .mids: TT_CLARITY_MIDS
+        case .lows: TT_CLARITY_LOWS
+        }
+    }
+    var help: String {
+        switch self {
+        case .all: "For the whole photo."
+        case .highs: "Only what is bright, like clouds or white cloth. Comes on top of All."
+        case .mids: "Only what is neither bright nor dark, like most skin. Comes on top of All."
+        case .lows: "Only what is dark, like shade under trees. Comes on top of All."
+        }
+    }
 }
 
 enum Wheel: String, CaseIterable {

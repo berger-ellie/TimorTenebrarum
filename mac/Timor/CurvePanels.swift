@@ -19,7 +19,7 @@ struct ToneCurvesPanel: View {
     var body: some View {
         let curve = editor.toneCurve
         if !editor.isGray {
-            Choice(values: Curve.tones.map { ($0, $0.rawValue) }, selected: curve, isTight: true) { editor.toneTab = $0 }
+            Choice(values: Curve.tones.map { ($0, $0.rawValue) }, selected: curve, isTight: true, changed: editor.changedCurves) { editor.toneTab = $0 }
         }
         CurveEditor(editor: editor, panel: .toneCurves, curve: curve)
         if curve == .rgb, !editor.isGray {
@@ -42,11 +42,11 @@ struct ColorCurvesPanel: View {
     var body: some View {
         let curve = editor.colorCurve
         ForEach(editor.isGray ? [[.hueLum, .satLum]] : [Array(Curve.colors[0..<3]), Array(Curve.colors[3..<6])], id: \.self) { row in
-            Choice(values: row.map { ($0, $0.rawValue) }, selected: curve, isTight: true) { editor.colorTab = $0 }
+            Choice(values: row.map { ($0, $0.rawValue) }, selected: curve, isTight: true, changed: editor.changedCurves) { editor.colorTab = $0 }
         }
         CurveEditor(editor: editor, panel: .colorCurves, curve: curve)
         if curve == .lumSat, editor.isHDR {
-            note("Made for SDR. In HDR, everything brighter than normal white follows the right end of this curve.")
+            note("In HDR, everything brighter than normal white follows the right end of this curve.")
         }
         ControlSlider(editor: editor, name: "Softness", control: TT_SOFTNESS,
                       help: "Makes the changes of all color curves wider, with softer borders between the colors.")

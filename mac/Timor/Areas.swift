@@ -504,6 +504,7 @@ final class Areas: ObservableObject {
         if isOn(.light) {
             add([(TT_EXPOSURE, "Exposure"), (TT_CONTRAST, "Contrast"), (TT_HIGHLIGHTS, "Highlights"), (TT_SHADOWS, "Shadows"),
                  (TT_WHITES, "Whites"), (TT_BLACKS, "Blacks")])
+            if Editor.Panel.steps.contains(where: { new[$0] != start[$0] }) { words.append("Brightness steps") }
         }
         if isOn(.presence) { add([(TT_TEXTURE, "Texture"), (TT_CLARITY, "Clarity"), (TT_DEHAZE, "Dehaze")]) }
         if isOn(.toneCurves) { words += Curve.tones.filter { new[$0.raw] != start[$0.raw] }.map { "\($0.rawValue) curve" } }

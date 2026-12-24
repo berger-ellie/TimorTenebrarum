@@ -105,6 +105,9 @@ typedef enum tt_control {
   TT_CONTRAST,             // of that tone mapping
   TT_EXPOSURE,             // -4 to 4 stops
   TT_HIGHLIGHTS, TT_SHADOWS, TT_WHITES, TT_BLACKS,
+  // on top of these: nine steps from dark to bright, one stop apart. 100 is 1.5 stops more.
+  // The first is 4.8 stops darker than middle gray, see tt_step_stops()
+  TT_STEP_1, TT_STEP_2, TT_STEP_3, TT_STEP_4, TT_STEP_5, TT_STEP_6, TT_STEP_7, TT_STEP_8, TT_STEP_9,
 
   TT_WHITE_BALANCE,
   TT_WHITE_CHOSEN,         // 0: as the camera has set it; 1: the two below
@@ -138,6 +141,8 @@ typedef enum tt_control {
 
   TT_PRESENCE,
   TT_TEXTURE, TT_CLARITY,  // contrast of small things, and of large ones
+  TT_TEXTURE_HIGHS, TT_TEXTURE_MIDS, TT_TEXTURE_LOWS, // more or less of it in a part of the photo only:
+  TT_CLARITY_HIGHS, TT_CLARITY_MIDS, TT_CLARITY_LOWS, // what is bright, dark, or in between
   TT_DEHAZE,
 
   TT_FINISH,               // the switch of Detail and finish
@@ -155,6 +160,8 @@ typedef enum tt_control {
   TT_FILM_EXPOSURE,        // -3 to 3 stops more light on the film
   TT_FILM_PUSH,            // developed for longer or shorter, -2 to 2 stops
   TT_FILM_GLOW, TT_FILM_GRAIN, // 0 to 200, where 100 is as this film has it
+  TT_FILM_SIZE,            // the longer side of its pictures in mm: larger film has finer grain and less glow
+  TT_FILM_MIST,            // a filter in front of the lens that lets bright things glow, 0 to 100
   TT_PRINT_BRIGHTNESS, TT_PRINT_CONTRAST, // of the paper, for films that are printed
   TT_PRINT_WARMTH, TT_PRINT_TINT, // blue to yellow, green to magenta
 
@@ -674,6 +681,9 @@ const char *tt_color_name(const float rgb[3]);
 
 /* What the engine's wheels do in a direction, as sRGB from 0 to 1. Any thread. */
 void tt_wheel_color(float hue, float strength, float rgb[3]);
+/* How bright the middle of TT_STEP_1 and the others is, 0 being the first one: in stops from
+ * middle gray. Any thread. */
+float tt_step_stops(int32_t step);
 /* The light of a temperature and tint, as CIE 1931 x and y, and back. Any thread. */
 void tt_white_to_xy(float temperature, float tint, float *x, float *y);
 void tt_xy_to_white(float x, float y, float *temperature, float *tint);

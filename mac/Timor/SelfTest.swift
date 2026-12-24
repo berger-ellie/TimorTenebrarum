@@ -477,9 +477,9 @@ final class SelfTest: NSObject {
 
     /// The window's content without its frame. Needs no permission, unlike a
     /// picture of the screen.
-    func picture(_ name: String) async {
+    func picture(_ name: String, of other: NSWindow? = nil) async {
         await pause(0.2)
-        guard let view = (window.attachedSheet ?? window).contentView else { return }
+        guard let view = (other ?? window.attachedSheet ?? window).contentView else { return }
         view.wantsLayer = true
         guard let layer = view.layer else { return }
         let scale = window.backingScaleFactor, w = Int(view.bounds.width * scale), h = Int(view.bounds.height * scale)
@@ -492,7 +492,7 @@ final class SelfTest: NSObject {
             context.scaleBy(x: 1, y: -1)
         }
         layer.render(in: context)
-        if let photo = library.editor.view, photo.window == window { // Metal draws it, not the layers
+        if other == nil, let photo = library.editor.view, photo.window == window { // Metal draws it, not the layers
             context.concatenate(context.ctm.inverted())
             let place = photo.convert(photo.bounds, to: nil), base = view.convert(view.bounds, to: nil)
             if let drawn = await drawnPhoto() {
