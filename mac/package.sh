@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Makes a Timor.app that runs on its own: the engine, its libraries, the lens and film data
 # and the model for objects are inside, so the folders they were built in can change or go.
-# Build the bridge and the app first (bridge/build.sh, mac/build.sh).
+# Build the bridge and the app first (bridge/build.sh, RELEASE=1 mac/build.sh).
 #   package.sh           makes BUILD_DIR/package/Timor.app
 #   package.sh install   and puts it into /Applications, in place of an older one
 #   ENGINE_PREFIX  where the patched darktable is installed
@@ -13,7 +13,10 @@ here=${0:a:h}; cd $here
 : ${ENGINE_PREFIX:?set ENGINE_PREFIX, see README.md} ${DEPS_PREFIX:?set DEPS_PREFIX, see README.md}
 out=${BUILD_DIR:-../build}; out=${out:a}
 [[ -z $1 || $1 == install ]] || { echo "install or nothing?"; exit 2 }
-[[ -d $out/Timor.app ]] || { echo "$out/Timor.app is missing: run mac/build.sh first"; exit 2 }
+[[ -d $out/Timor.app ]] || { echo "$out/Timor.app is missing: run RELEASE=1 mac/build.sh first"; exit 2 }
+# without RELEASE=1 another app is built, and this one can be an old one
+newer=$(find $out/libtimorbridge.dylib Shared Timor -newer $out/Timor.app/Contents/MacOS/Timor -type f -print -quit)
+[[ -z $newer ]] || { echo "$out/Timor.app is older than $newer: run RELEASE=1 mac/build.sh again"; exit 2 }
 id=org.timor-tenebrarum.app # not that of the other builds, so that macOS can't mix them up
 app=$out/package/Timor.app; engine=$app/Contents/Resources/engine
 

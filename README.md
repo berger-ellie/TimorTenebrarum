@@ -475,7 +475,7 @@ checks it against the checksum that is in the script. The app never downloads it
 ```sh
 bridge/build.sh
 mac/build.sh        # or: mac/build.sh Test
-open "$BUILD_DIR/Timor.app"
+open "$BUILD_DIR/Timor dev.app"
 ```
 
 This app finds the engine and the libraries where they were built, so it needs
@@ -485,6 +485,7 @@ not touch an installed darktable.
 **7. An app that runs on its own** (optional)
 
 ```sh
+RELEASE=1 mac/build.sh   # "Timor.app" and not "Timor dev.app", see there
 mac/package.sh install
 ```
 
@@ -529,7 +530,7 @@ because the last rename stays until a start with `--undo-rename`. With `--compar
 there, also after a run that ended with `--kill`.
 
 ```sh
-TIMOR_DATA_DIR=$WORK/test-data "$BUILD_DIR/Timor.app/Contents/MacOS/Timor" \
+TIMOR_DATA_DIR=$WORK/test-data "$BUILD_DIR/Timor dev.app/Contents/MacOS/Timor" \
   --self-test report-folder --import photo-folder --scroll --keys 48 --check
 ```
 
