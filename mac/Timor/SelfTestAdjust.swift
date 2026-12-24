@@ -760,14 +760,16 @@ extension SelfTest {
                 return " \(p.state),\(p.hue),\(p.chroma),\(p.lightness),\(p.turn),\(p.saturation),\(p.light),\(p.range)"
             }.joined()
             + " lut:" + editor.adjust.lut.replacingOccurrences(of: " ", with: "_")
+            + " film:" + editor.adjust.film + "/" + editor.adjust.paper
     }
 
-    /// The parts of such a line. Earlier versions wrote less: fewer numbers, no LUT, and the first one no curves.
-    private func parts(_ line: String) -> (numbers: [String], curves: [String], lut: String) {
+    /// The parts of such a line. Earlier versions wrote less: fewer numbers, no LUT, no film, and the first one no curves.
+    private func parts(_ line: String) -> (numbers: [String], curves: [String], looks: [String]) {
         var all = line.split(separator: " ", omittingEmptySubsequences: false).dropFirst().map(String.init)
+        let film = all.last?.hasPrefix("film:") ?? false ? all.removeLast() : "film:/"
         let lut = all.last?.hasPrefix("lut:") ?? false ? all.removeLast() : "lut:"
         let curves = all.last?.contains(",") ?? false ? Array(all.suffix(Curve.allCases.count + Adjust.mostColors)) : []
-        return (Array(all.dropLast(curves.count)), curves, lut)
+        return (Array(all.dropLast(curves.count)), curves, [lut, film])
     }
 
     func afterRestart(_ file: String) async {
@@ -787,7 +789,7 @@ extension SelfTest {
             let preserve = Int(TT_PRESERVE_COLOR.rawValue)
             if old.numbers.count > preserve, old.numbers[preserve] == "1.0", new.numbers[preserve] == "2.0", editor.adjust[TT_CURVE_RGB].isEmpty { new.numbers[preserve] = "1.0" }
             let start = editor.opened?.start ?? Adjust()
-            let same = new.numbers.starts(with: old.numbers) && new.lut == old.lut
+            let same = new.numbers.starts(with: old.numbers) && new.looks == old.looks
                 && (old.numbers.count..<Int(TT_CONTROLS.rawValue)).allSatisfy { editor.adjust[tt_control(UInt32($0))] == start[tt_control(UInt32($0))] }
                 && (old.curves.isEmpty ? Curve.allCases.allSatisfy { editor.adjust[$0.raw].isEmpty } && editor.colors.isEmpty : new.curves == old.curves)
             if photo.edited, same { good += 1 } else { say("  other than before: \(line()) instead of \(wanted)") }

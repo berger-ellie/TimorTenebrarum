@@ -43,6 +43,8 @@ static bool values_from(const char *text, tt_adjust *a)
       if(problem) printf("%s: %s\n", is, problem);
       known = !problem;
     }
+    if(is && !strcmp(word, "film")) { snprintf(a->film, sizeof(a->film), "%s", is); known = true; }
+    if(is && !strcmp(word, "paper")) { snprintf(a->paper, sizeof(a->paper), "%s", is); known = true; }
     if(!known) { printf("what is %s?\n", word); good = false; }
   }
   free(copy);

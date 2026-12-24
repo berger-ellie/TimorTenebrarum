@@ -4,9 +4,10 @@ A photo editor for the Mac with darktable's engine and an interface of its own.
 
 So far it can do Culling: import a folder; look at the photos in a grid, one by
 one, two side by side, or several at once; mark them with stars, color labels,
-tags and Reject; filter them; and rename them. And it can do the first part of Adjust:
-white balance, light, color, black and white, and scopes. The rest of Adjust, Edit and
-Export come later. A separate test app shows one photo with one Exposure slider.
+tags and Reject; filter them; and rename them. And it can do Adjust: white balance,
+light, presence, curves, color, black and white, noise, sharpness, film looks, LUTs, grain,
+a vignette, and scopes. Frame, copy and paste, Edit and Export come later. A separate test app
+shows one photo with one Exposure slider.
 
 Photos stay where they are. Nothing in their folders is changed, with one
 exception: Rename changes the names of files, and only when it is asked to. Marks
@@ -20,6 +21,7 @@ written.
 | `mac/Timor/` | the app |
 | `mac/Test/` | the test app: one slider |
 | `mac/Shared/` | used by both: the engine for Swift, and the photo view, drawn with Metal |
+| `film-data.sh` | fetches the data for the film looks, once, before the app is built |
 
 ## Culling
 
@@ -98,6 +100,9 @@ curve more room. The gray shape behind it is the photo's own histogram on the sa
 
 **Point color.** "Pick a color", then a click in the photo, makes a swatch with the color's name.
 There can be eight. While the pointer is over Range, everything it leaves alone is gray.
+
+**LUTs.** "Choose a file…" takes a `.cube` file, or a `.png` that is a Hald CLUT. The app
+keeps a copy of its own in the data folder (`config/luts/`), so the look stays if the file is moved.
 
 ### What the controls do in darktable
 
@@ -195,6 +200,39 @@ as much and blue 32 times, at -100 as many times less, and the three always add
 up to the same, so gray things keep their brightness. Black and white
 has a tone mapping and a contrast of its own.
 
+**Presence**
+
+| Control | darktable's module |
+| --- | --- |
+| Texture | contrast & texture, the medium and the fine band: details of about 20 and 3 pixels in a photo 7000 pixels wide |
+| Clarity | contrast & texture, the coarse band, about 100 pixels and more, with a little of the medium one |
+| Dehaze | haze removal, from -100 (more haze) to +100 |
+
+The bands follow edges, so there are no halos. Below 0 they are weaker than above, which softens
+skin without making it look like wax.
+
+Haze removal needs the haziest color of the photo and how far one can see in it, and darktable
+measures both in the part of the photo that is rendered. The bridge has them measured in the
+whole photo once, at full size, and the fourth patch lets the module use them. So 100 % looks like the export.
+
+**Detail and finish**
+
+| Control | darktable's module |
+| --- | --- |
+| Noise reduction | denoise (profiled), wavelets, separately for brightness and color. How much noise there is comes from darktable's measurements of the camera at that ISO |
+| Sharpening | sharpen; 100 is an amount of 1.5. Radius is in pixels of the photo |
+| Film look | spektrafilm, in place of the tone mapping and its contrast |
+| LUT | LUT 3D, after the tone mapping, for sRGB |
+| Grain | grain. Size 0 to 100 is ISO 200 to 6400 on darktable's slider |
+| Vignette | vignetting, as wide and as high as the photo. Above 0 it is darker |
+
+Noise and sharpness can only be judged at 100 %, and the panel says so. A LUT and a film only know
+SDR, and the panel says that too.
+
+A film look starts with the light in front of the camera: the film is exposed and developed, and
+then printed on paper, or seen as it is if it is a slide. The tone mapping and Contrast are off
+meanwhile and keep their values. Without the film data (see Building) the app has no film menu.
+
 ### Scopes
 
 Histogram, waveform, parade and vectorscope are calculated by darktable's own source
@@ -250,7 +288,19 @@ LDFLAGS="-L$DEPS_PREFIX/lib -Wl,-rpath,$DEPS_PREFIX/lib" ./build.sh --install \
 cd -
 ```
 
-**4. The bridge and the app**
+**4. Film data** (optional; without it there are no film looks)
+
+```sh
+DOWNLOADS=$WORK/film-data ./film-data.sh
+```
+
+It downloads 8.5 MB from
+[darktable-org/darktable-spektrafilm](https://github.com/darktable-org/darktable-spektrafilm) at commit
+`b15cfe18fb35ec15084f78c986b0ebc730338e6e`, checks every file against the checksums there, and puts
+them next to the engine. It is the only step that fetches film data: the app never downloads anything.
+See Licence for what may be done with it.
+
+**5. The bridge and the app**
 
 ```sh
 bridge/build.sh
@@ -330,6 +380,18 @@ $BUILD_DIR/curves_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder \
 `ONLY=0` measures only the first curve, with everything in use, and `TIMOR_TIMES=1` tells
 what each picture took and why it was made.
 
+Presence, and Detail and finish, without a window. `screen` compares what is on screen at 100 % with
+the export and tells how much memory the export took; `lut` tries good and broken files; `hdr`
+looks at what each step leaves of the highlights:
+
+```sh
+$BUILD_DIR/finish_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder screen photo.nef
+HEADROOM=4 $BUILD_DIR/finish_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder hdr photo.nef
+```
+
+In the app, `--finish` tries the LUT files and `--finish-speed` measures these sliders: alone, with all of
+them in use, and at 100 %.
+
 Editing, without a window: speed, memory, errors, exports. The program's own text lists
 its commands.
 
@@ -399,9 +461,11 @@ events that only the app gets, writes a report, and closes.
 - Removing a photo can be undone until the app is closed.
 - Titles and descriptions come from the files and can't be changed yet.
 - Survey shows at most 24 photos.
-- Haze removal measures the haze in the part of the photo that is rendered. At
-  100 % zoom it can therefore look different from the whole photo and from the
-  export.
+- Next to the edge of the view at 100 %, Texture and Clarity can be up to one of 256 steps different from
+  the export, because the photo beyond the edge is only looked at as far as needed.
+- Noise reduction is as good as darktable's measurements of the camera. The same number does about half
+  as much for some cameras as for others.
+- Noise reduction at 100 makes very fine foliage a little patchy. About 50 is better for it.
 - Editing takes 1 to 2 GB of memory, opening a 46 megapixel photo up to 3 GB
   for a moment. An export with haze removal or noise reduction takes 5 to 7 GB
   for a few seconds, nearly all of it darktable's own need for those steps.
@@ -430,3 +494,10 @@ events that only the app gets, writes a report, and closes.
 ## Licence
 
 GPL 3 or later, like darktable. See `LICENSE`.
+
+The film data is not part of this repository and has a license of its own:
+[spektrafilm by Andrea Volpato](https://github.com/andreavolpato/spektrafilm), licensed
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), as packed for darktable in
+[darktable-spektrafilm](https://github.com/darktable-org/darktable-spektrafilm). It is used
+unmodified, its `LICENSE` file is kept beside it, and the app names it under About. The author also asks that the data
+is not repackaged as a paid product and not used to train commercial AI models.

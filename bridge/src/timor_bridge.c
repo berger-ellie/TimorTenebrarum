@@ -1372,6 +1372,7 @@ void tt_stop(tt_engine *e)
   g_array_free(e->changes, TRUE);
   g_ptr_array_free(e->arguments, TRUE);
   g_free(e->luts);
+  film_end();
   pthread_mutex_destroy(&e->lock);
   pthread_cond_destroy(&e->wake);
   pthread_cond_destroy(&e->idle);
