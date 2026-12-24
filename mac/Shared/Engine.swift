@@ -275,6 +275,8 @@ final class Engine {
     /// Where the photo that is shown comes from.
     var onPlaces: (PhotoPlaces) -> Void = { _ in }
     var onMask: (MaskPicture) -> Void = { _ in }
+    /// What findObject() asked for. If it was asked more than once, only the last one counts.
+    var onObject: (FoundObject) -> Void = { _ in }
 
     private(set) var handle: OpaquePointer?
     private let lock = NSLock()

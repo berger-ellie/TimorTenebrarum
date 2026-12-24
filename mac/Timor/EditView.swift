@@ -34,7 +34,8 @@ struct EditSidebar: View {
                 line
                 ScrollView {
                     VStack(spacing: 0) {
-                        AreaList(editor: editor, areas: areas)
+                        // then the room is for the settings
+                        AreaList(editor: editor, areas: areas, isShort: areas.selected != nil || retouching.isOpen)
                         line
                         if retouching.isOpen {
                             RetouchSettings(editor: editor, retouching: retouching)
@@ -62,11 +63,21 @@ struct EditSidebar: View {
 private struct AreaList: View {
     @ObservedObject var editor: Editor
     @ObservedObject var areas: Areas
+    /// The ways to make an area are in a menu, and not all there to see.
+    let isShort: Bool
 
     var body: some View {
         let list = areas.list, isReady = editor.opened != nil
         VStack(alignment: .leading, spacing: 10) {
-            Text("Areas").font(.system(size: 14, weight: .semibold))
+            HStack {
+                Text("Areas").font(.system(size: 14, weight: .semibold))
+                Spacer(minLength: 0)
+                if isShort {
+                    Pick(title: "New area", items: areas.kinds.map { kind in (kind.name, { areas.make(kind) }) })
+                        .frame(width: 106).disabled(!areas.hasRoom).help("Choose how to select it")
+                }
+            }
+            .frame(height: 26)
             if list.isEmpty {
                 note("An area is a part of the photo with adjustments of its own, like a sky or a face. Start with how to select it.")
             }
@@ -74,14 +85,16 @@ private struct AreaList: View {
                 ForEach(list.reversed()) { AreaRow(areas: areas, area: $0, isSelected: $0.id == areas.selected) }
                 RetouchRow(editor: editor, retouching: editor.retouching) // it is done before all of them
             }
-            Text("New area from").foregroundStyle(Color.secondaryText)
-            Flow(spacing: 6) {
-                ForEach(Areas.kinds, id: \.self) { kind in
-                    Button(kind.name) { areas.make(kind) }.buttonStyle(SmallButton(isOn: areas.task == .make(kind, .add, nil)))
-                        .help(kind.help)
+            if !isShort {
+                Text("New area from").foregroundStyle(Color.secondaryText)
+                Flow(spacing: 6) {
+                    ForEach(areas.kinds, id: \.self) { kind in
+                        Button(kind.name) { areas.make(kind) }.buttonStyle(SmallButton(isOn: areas.task == .make(kind, .add, nil)))
+                            .help(kind.help)
+                    }
                 }
+                .disabled(!areas.hasRoom)
             }
-            .disabled(!areas.hasRoom)
             if !areas.hasRoom { note("\(Area.most) areas are as many as a photo can have.") }
         }
         .disabled(!isReady).opacity(isReady ? 1 : 0.45)
@@ -150,26 +163,29 @@ private struct AreaSettings: View {
                 Button("Show mask") { areas.toggleMask() }.buttonStyle(SmallButton(isOn: areas.showsMask))
                     .help("Red shows where the area is (M)")
             }
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(area.masks.indices, id: \.self) { MaskRow(editor: editor, areas: areas, area: area, number: $0) }
-            }
-            combine
+            if area.masks.count == 1, let mask = area.masks.first { MaskSettings(editor: editor, areas: areas, mask: mask) }
             if area.masks.contains(where: { $0.kind != .linear }) {
                 slider("Feather", area.feather, "How soft the edge is.", standard: area.masks.first?.kind.feather ?? 0, shaping: true) { $0.feather = $1 }
-            } else {
-                note("The two lines on the photo set how softly the gradient goes over.")
             }
             slider("Opacity", area.opacity, "How strong everything is that you adjust here.", standard: 100) { $0.opacity = $1 }
-            HStack {
-                Text("Invert").help("Everything but this area")
-                Spacer()
-                Choice(values: [(true, "On"), (false, "Off")], selected: area.isInverted, width: 44) { isOn in areas.change(area.id) { $0.isInverted = isOn } }
-                    .help("Selects everything outside of the area instead")
-            }
-            HStack(spacing: 6) {
-                Button("Duplicate") { areas.duplicate(area.id) }.buttonStyle(SmallButton()).disabled(!areas.hasRoom)
-                    .help("A second area with the same mask and the same adjustments")
-                Button("Remove area") { areas.remove(area.id) }.buttonStyle(SmallButton()).help("Remove this area and what is adjusted in it (Delete)")
+            Deeper(editor: editor, detail: .mask, title: "Combine, invert, duplicate") {
+                if area.masks.count > 1 {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(area.masks.indices, id: \.self) { MaskRow(editor: editor, areas: areas, area: area, number: $0) }
+                    }
+                }
+                combine
+                HStack {
+                    Text("Invert").help("Everything but this area")
+                    Spacer()
+                    Choice(values: [(true, "On"), (false, "Off")], selected: area.isInverted, width: 44) { isOn in areas.change(area.id) { $0.isInverted = isOn } }
+                        .help("Selects everything outside of the area instead")
+                }
+                HStack(spacing: 6) {
+                    Button("Duplicate") { areas.duplicate(area.id) }.buttonStyle(SmallButton()).disabled(!areas.hasRoom)
+                        .help("A second area with the same mask and the same adjustments")
+                    Button("Remove area") { areas.remove(area.id) }.buttonStyle(SmallButton()).help("Remove this area and what is adjusted in it (Delete)")
+                }
             }
         }
         .focusable(false)
@@ -188,7 +204,7 @@ private struct AreaSettings: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 ForEach(Mask.Use.allCases, id: \.self) { use in
-                    Pick(title: use.name, items: Areas.kinds.map { kind in (kind.name, { areas.make(kind, use, in: area.id) }) })
+                    Pick(title: use.name, items: areas.kinds.map { kind in (kind.name, { areas.make(kind, use, in: area.id) }) })
                         .help(use.help)
                 }
             }
@@ -220,7 +236,7 @@ private struct AreaSlider: View {
     }
 }
 
-/// One of the masks, and its settings if it is the chosen one.
+/// One of several masks, and its settings if it is the chosen one.
 private struct MaskRow: View {
     @ObservedObject var editor: Editor
     @ObservedObject var areas: Areas
@@ -228,7 +244,7 @@ private struct MaskRow: View {
 
     var body: some View {
         if area.masks.indices.contains(number) {
-            let mask = area.masks[number], isSelected = number == areas.mask, isAlone = area.masks.count == 1
+            let mask = area.masks[number], isSelected = number == areas.mask
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     if number > 0 {
@@ -236,21 +252,19 @@ private struct MaskRow: View {
                             .frame(width: 96).help(mask.use.help)
                     }
                     Button { areas.select(mask: number) } label: {
-                        Text(mask.kind.name).fontWeight(isSelected && !isAlone ? .semibold : .regular).lineLimit(1)
+                        Text(mask.kind.name).fontWeight(isSelected ? .semibold : .regular).lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading).frame(height: 26).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
-                    if !isAlone {
-                        Button("Invert") { areas.change(area.id) { $0.masks[number].isInverted.toggle() } }.buttonStyle(SmallButton(isOn: mask.isInverted))
-                            .help("Only this part: everything outside of it instead")
-                        Button("Remove") { areas.removeMask(number) }.buttonStyle(SmallButton())
-                    }
+                    Button("Invert") { areas.change(area.id) { $0.masks[number].isInverted.toggle() } }.buttonStyle(SmallButton(isOn: mask.isInverted))
+                        .help("Only this part: everything outside of it instead")
+                    Button("Remove") { areas.removeMask(number) }.buttonStyle(SmallButton())
                 }
                 if isSelected { MaskSettings(editor: editor, areas: areas, mask: mask) }
             }
-            .padding(.horizontal, isAlone ? 0 : 8).padding(.vertical, isAlone ? 0 : 5)
-            .background(RoundedRectangle(cornerRadius: 6).fill(isSelected && !isAlone ? Color(nsColor: Look.color(0x333333)) : .clear))
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 6).fill(isSelected ? Color(nsColor: Look.color(0x333333)) : .clear))
         }
     }
 }
@@ -275,10 +289,13 @@ private struct MaskSettings: View {
                 slider("Softness", \.softness, 60, "How soft the brush’s edge is.")
                 slider("Strength", \.strength, 100, "Less than 100 selects only a part. Paint again for more.")
             }
-        case .linear: note("Drag the points on the photo. Shift keeps to steps of 15 degrees.")
+        case .linear: note("Drag the points on the photo. The space between the two lines is how softly it goes over.")
         case .radial: note("Drag the points on the photo. The open one turns it, and Shift keeps its proportions.")
         case .shape: note("Drag the corners on the photo, or the point in the middle to move all of it.")
-        case .object: EmptyView()
+        case .object:
+            let isClicking = areas.task == .click
+            Button(isClicking ? "Done" : "Add or take away parts") { areas.refine() }.buttonStyle(SmallButton(isOn: isClicking))
+                .disabled(!areas.canFindObjects).help("Click on what else belongs to it, and with Option on what does not")
         case .color:
             HStack(spacing: 8) {
                 let color = tt_point(state: 1, hue: mask.values[0], chroma: mask.values[1], lightness: mask.values[2], turn: 0, saturation: 0, light: 0, range: 50)

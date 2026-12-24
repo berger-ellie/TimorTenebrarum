@@ -22,6 +22,8 @@ final class Areas: ObservableObject {
         /// The next click or drag makes a mask: in this area, or in a new one.
         case make(Mask.Kind, Mask.Use, Int32?)
         case paint
+        /// Clicks add to the chosen object, or take away from it.
+        case click
     }
 
     struct Brush: Equatable {
@@ -37,6 +39,14 @@ final class Areas: ObservableObject {
     @Published var brush = Brush() { didSet { tools?.draw() } }
     /// Of the shape that is being made.
     @Published private(set) var corners: [SIMD2<Float>] = []
+    /// The clicks that the engine looks for an object with; none: it looks at the photo already.
+    @Published private(set) var asked: [Mask.Click]?
+    /// It takes a while.
+    @Published private var isLooking = false
+    /// Why the last click has selected nothing.
+    @Published private var missed: String?
+    /// There is a model for objects.
+    @Published private(set) var canFindObjects = false
     /// Small pictures of the masks.
     @Published private(set) var previews: [Int32: CGImage] = [:]
     /// What the user wants. Without that the mask shows until something is adjusted.
@@ -61,6 +71,7 @@ final class Areas: ObservableObject {
             self.editor.retouching.tools?.places = places
         }
         engine.onMask = { [weak self] in self?.told($0) }
+        engine.onObject = { [weak self] in self?.found($0) }
     }
 
     // MARK: which one
@@ -90,6 +101,7 @@ final class Areas: ObservableObject {
         choose(nil)
         previews = [:]
         shown = nil // the engine has forgotten it, too
+        canFindObjects = engine.canFindObjects
         tools?.picture = nil
         editor.retouching.photoChanged()
         if tools?.places?.photo != editor.photo?.id {
@@ -127,12 +139,13 @@ final class Areas: ObservableObject {
         if let selected, !list.contains(where: { $0.id == selected }) { choose(nil) }
         for area in old where !list.contains(where: { $0.id == area.id }) { previews[area.id] = nil }
         if let area, mask >= area.masks.count { mask = max(area.masks.count - 1, 0) }
-        if task == .paint, chosenMask?.kind != .brush { stop() }
+        if (task == .paint && chosenMask?.kind != .brush) || (task == .click && chosenMask?.kind != .object) { stop() }
         maskChanged()
     }
 
     /// After an undo: the one that it was about.
     func show(whatChangedFrom old: [Area]) {
+        if task == .click { asked = nil } // what was undone does not come back with the answer
         guard let new = list.first(where: { area in !old.contains(area) }) else { return }
         choose(new.id, mask: selected == new.id ? min(mask, max(new.masks.count - 1, 0)) : 0)
     }
@@ -142,6 +155,7 @@ final class Areas: ObservableObject {
     var showsMask: Bool {
         guard isVisible, editor.opened != nil, !editor.showsOriginal, let area, !area.masks.isEmpty else { return false }
         if case .make(_, _, let to) = task { return to != nil }
+        if task == .click { return wantsMask ?? true }
         return isShaping || (wantsMask ?? changes(of: area).isEmpty)
     }
 
@@ -234,7 +248,7 @@ final class Areas: ObservableObject {
 
     // MARK: making masks
 
-    static let kinds: [Mask.Kind] = [.brush, .linear, .radial, .shape, .color, .brightness]
+    var kinds: [Mask.Kind] { (canFindObjects ? [.object] : []) + [.brush, .linear, .radial, .shape, .color, .brightness] }
 
     private var freeID: Int32? {
         let used = Set(list.map(\.id)), next = (used.max() ?? 0) + 1
@@ -267,6 +281,9 @@ final class Areas: ObservableObject {
             add(mask)
             editor.end()
         case .color: editor.pick(.areaColor)
+        case .object:
+            ask([])
+            maskChanged()
         default: maskChanged()
         }
     }
@@ -288,6 +305,7 @@ final class Areas: ObservableObject {
             choose(id)
         }
         if new.kind == .brush { task = .paint }
+        if new.kind == .object { task = .click }
         maskChanged()
     }
 
@@ -316,9 +334,67 @@ final class Areas: ObservableObject {
         guard task != .handles else { return }
         task = .handles
         corners = []
+        (asked, missed, isLooking) = (nil, nil, false)
         tools?.cancel()
         if editor.picking == .areaColor { editor.stopPicking() }
         maskChanged()
+    }
+
+    // MARK: an object
+
+    /// Click on more of it, or not any more.
+    func refine() {
+        let isClicking = task == .click
+        stop()
+        guard !isClicking, chosenMask?.kind == .object else { return }
+        task = .click
+        ask([])
+        maskChanged()
+    }
+
+    /// What the clicks of an object are now, with those that have no answer yet.
+    var clicks: [Mask.Click] {
+        if let asked, !asked.isEmpty { return asked }
+        return task == .click ? chosenMask?.clicks ?? [] : []
+    }
+
+    /// More clicks, or the two corners of a box, which replaces an older one.
+    func click(_ new: [Mask.Click]) {
+        let old = clicks
+        ask((new.contains { $0.kind == .corner } ? old.filter { $0.kind != .corner } : old) + new)
+    }
+
+    private func ask(_ clicks: [Mask.Click]) {
+        (asked, missed) = (clicks, nil)
+        engine.findObject(clicks)
+        tools?.draw()
+        // only if it does not answer at once
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            if let self, asked == clicks { isLooking = true }
+        }
+    }
+
+    private func found(_ object: FoundObject) {
+        guard object.photo == editor.photo?.id, asked == object.clicks else { return }
+        (asked, isLooking) = (nil, false)
+        if object.problem != nil {
+            missed = "Objects can’t be selected in this photo."
+        } else if object.clicks.isEmpty { // it has looked at the photo
+        } else if let name = object.name {
+            var new = Mask(kind: .object)
+            (new.object, new.clicks) = (name, object.clicks)
+            if case .make(.object, _, _) = task {
+                editor.begin()
+                add(new)
+                editor.end()
+            } else if task == .click, let selected, chosenMask?.kind == .object {
+                let k = mask
+                change(selected) { ($0.masks[k].object, $0.masks[k].clicks) = (new.object, new.clicks) }
+            }
+        } else {
+            missed = "There is nothing to select there. Try another place."
+        }
+        tools?.draw()
     }
 
     // MARK: a shape
@@ -359,7 +435,11 @@ final class Areas: ObservableObject {
     /// What to do in the photo now, and what the button next to that says.
     var hint: (words: String, button: String)? {
         switch task {
-        case .handles, .make(.color, _, _), .make(.brightness, _, _), .make(.object, _, _): nil
+        case .handles, .make(.color, _, _), .make(.brightness, _, _): nil
+        case .make(.object, _, _):
+            (missed ?? (isLooking ? "Looking at the photo…" : "Click something to select it, or drag a box around it."), "Cancel")
+        case .click:
+            (missed ?? (isLooking ? "Looking at the photo…" : "Click what else belongs to it. Hold Option to click what does not."), "Done")
         case .make(.linear, _, _): ("Drag from where everything should be selected to where nothing should be.", "Cancel")
         case .make(.radial, _, _): ("Drag from the middle outwards.", "Cancel")
         case .make(.shape, _, _):

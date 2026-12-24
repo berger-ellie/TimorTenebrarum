@@ -28,13 +28,21 @@ struct Mask: Equatable {
         var points: [SIMD2<Float>]
     }
 
+    /// A click that an object was found with.
+    struct Click: Equatable {
+        /// What it says: not this, this, or that a box around it begins or ends here.
+        enum Kind: Int32 { case out, on, corner }
+        var at: SIMD2<Float>, kind = Kind.on
+    }
+
     var kind: Kind, use = Use.add, isInverted = false
     /// As tt_mask has them for this kind.
     var values = SIMD8<Float>.zero
     var strokes: [Stroke] = []
     /// Of a shape.
     var corners: [SIMD2<Float>] = []
-    var object = ""
+    /// The name of an object, and how it was found.
+    var object = "", clicks: [Click] = []
 
     /// Found in the photo by its colors or brightness.
     var isRange: Bool { kind == .color || kind == .brightness }
@@ -139,6 +147,23 @@ struct MaskPicture {
     }
 }
 
+/// What there is where somebody clicked.
+struct FoundObject {
+    let photo: Int32
+    /// What the engine was asked.
+    let clicks: [Mask.Click]
+    /// For a mask, or nil if there is nothing.
+    let name: String?
+    let problem: String?
+
+    fileprivate init(_ raw: tt_object) {
+        photo = raw.photo
+        clicks = Mask.Click.list(Array(UnsafeBufferPointer(start: raw.clicks, count: raw.clicks == nil ? 0 : Int(raw.count))))
+        name = raw.name.map { String(cString: $0) }
+        problem = raw.problem.map { String(cString: $0) }
+    }
+}
+
 private extension Data {
     init(unsafeUninitialized count: Int, _ fill: (UnsafeMutableRawBufferPointer) -> Void) {
         self.init(count: count)
@@ -147,6 +172,16 @@ private extension Data {
 }
 
 // MARK: from and to the engine
+
+extension Mask.Click {
+    fileprivate static func list(_ numbers: [Float]) -> [Mask.Click] {
+        stride(from: 0, to: numbers.count - 2, by: 3).map { k in
+            Mask.Click(at: SIMD2(numbers[k], numbers[k + 1]), kind: Kind(rawValue: Int32(numbers[k + 2])) ?? .on)
+        }
+    }
+
+    fileprivate func add(to numbers: inout [Float]) { numbers += [at.x, at.y, Float(kind.rawValue)] }
+}
 
 extension Mask {
     fileprivate init?(_ raw: tt_mask) {
@@ -159,6 +194,7 @@ extension Mask {
             (0..<count).map { SIMD2(numbers[first + 2 * $0], numbers[first + 2 * $0 + 1]) }
         }
         if kind == .shape { corners = points(0, numbers.count / 2) }
+        if kind == .object { clicks = Click.list(numbers) }
         let own = Int(TT_STROKE)
         var next = 0
         while kind == .brush, next + own <= numbers.count {
@@ -175,6 +211,7 @@ extension Mask {
             for point in stroke.points { numbers.append(point.x); numbers.append(point.y) }
         }
         for corner in corners { numbers.append(corner.x); numbers.append(corner.y) }
+        for click in clicks { click.add(to: &numbers) }
     }
 }
 
@@ -241,6 +278,15 @@ extension Engine {
     func showMask(of area: Int32?) { handle.map { tt_show_mask($0, area ?? -1) } }
     /// The same for small pictures of all of them.
     func watchMasks(_ watch: Bool) { handle.map { tt_watch_masks($0, watch) } }
+    /// Whether the model for that is there.
+    var canFindObjects: Bool { handle.map { tt_can_find_objects($0) } ?? false }
+    /// The answer comes to onObject. Without clicks it only looks at the photo already.
+    func findObject(_ clicks: [Mask.Click]) {
+        guard let handle else { return }
+        var numbers: [Float] = []
+        for click in clicks { click.add(to: &numbers) }
+        tt_find_object(handle, numbers, Int32(numbers.count))
+    }
     /// Whose curves watch() is about: an area's, or the photo's own.
     func watchCurves(of area: Int32?) { handle.map { tt_watch_area_curves($0, area ?? 0) } }
 
@@ -252,6 +298,10 @@ extension Engine {
         callbacks.mask = { context, mask in
             guard let mask = mask.flatMap({ MaskPicture($0.pointee) }) else { return }
             Engine.main(context) { $0.onMask(mask) }
+        }
+        callbacks.object = { context, object in
+            guard let object = object.map({ FoundObject($0.pointee) }) else { return }
+            Engine.main(context) { $0.onObject(object) }
         }
     }
 }

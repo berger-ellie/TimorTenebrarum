@@ -67,7 +67,7 @@ final class Editor: ObservableObject {
     @Published private var chosenColor = 0
     /// The settings one step deeper that are open.
     @Published var openDetails: Set<Detail> = []
-    enum Detail { case ranges, noise, sharpness, film }
+    enum Detail { case ranges, noise, sharpness, film, mask }
     /// Why the last file was no LUT, until another one is chosen.
     @Published private(set) var lutProblem: String?
     /// The copy of this photo's LUT is gone.

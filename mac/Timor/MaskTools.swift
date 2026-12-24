@@ -34,6 +34,8 @@ final class MaskTools: PhotoTool {
     /// The mask as it was when it was taken, and where: from there everything is counted.
     private var held: (mask: Mask, at: Place, by: Place)?
     private var pressedAt = CGPoint.zero, cornersBefore = 0
+    /// The other corner of a box around an object.
+    private var boxEnd: CGPoint?
     private var frame = CGRect.null
 
     init(_ areas: Areas, _ view: PhotoView) {
@@ -92,6 +94,13 @@ final class MaskTools: PhotoTool {
         }
     }
 
+    /// Which of the four edges is on the right in an upright gradient: the photo may be turned.
+    private var right: Int {
+        guard let places else { return 0 }
+        let way = places.source(of: Place(0.51, 0.5)) - places.source(of: Place(0.49, 0.5))
+        return (Int((atan2(way.y, way.x) / (.pi / 2)).rounded()) + 4) % 4
+    }
+
     /// Shapes that were drawn freely can have too many corners to show.
     private static let mostCorners = 60
 
@@ -108,7 +117,7 @@ final class MaskTools: PhotoTool {
             let edges: [Place] = [middle + along, middle + across, middle - along, middle - across]
             var all = known(edges.enumerated().map { (.radius($0), $1) } + [(.middle, middle)])
             if all.count == 5 {
-                let edge = all[0].point, from = all[4].point, length = max(hypot(edge.x - from.x, edge.y - from.y), 0.01)
+                let edge = all[right].point, from = all[4].point, length = max(hypot(edge.x - from.x, edge.y - from.y), 0.01)
                 all.append((.turn, CGPoint(x: edge.x + (edge.x - from.x) / length * 26, y: edge.y + (edge.y - from.y) / length * 26)))
             }
             return all
@@ -158,6 +167,7 @@ final class MaskTools: PhotoTool {
                 }
                 corners.first.flatMap(point).map { knob.addEllipse(in: Self.box($0, 5)) }
             case .make(.brush, _, _), .paint: drawBrush(line, dash)
+            case .make(.object, _, _), .click: drawClicks(dash, knob, ring)
             case .make: break
             }
         }
@@ -197,6 +207,25 @@ final class MaskTools: PhotoTool {
             // open ones: where nothing is selected any more, and the one that turns
             if grip == .to || grip == .turn { ring.addEllipse(in: Self.box(point, 5)) } else { knob.addEllipse(in: Self.box(point, 5)) }
         }
+    }
+
+    /// Filled ones are on the object, open ones are not.
+    private func drawClicks(_ dash: CGMutablePath, _ knob: CGMutablePath, _ ring: CGMutablePath) {
+        let clicks = areas.clicks, corners = clicks.filter { $0.kind == .corner }.map { Place($0.at) }
+        if let boxEnd {
+            dash.addRect(Self.rect(pressedAt, boxEnd))
+        } else if corners.count == 2 {
+            let (a, b) = (corners[0], corners[1])
+            dash.addPath(path([a, Place(b.x, a.y), b, Place(a.x, b.y)], closed: true))
+        }
+        for click in clicks where click.kind != .corner {
+            guard let point = point(of: Place(click.at)) else { continue }
+            if click.kind == .on { knob.addEllipse(in: Self.box(point, 5)) } else { ring.addEllipse(in: Self.box(point, 5)) }
+        }
+    }
+
+    private static func rect(_ a: CGPoint, _ b: CGPoint) -> CGRect {
+        CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
     }
 
     /// How large it is, and how much of that is soft.
@@ -245,6 +274,7 @@ final class MaskTools: PhotoTool {
                 areas.addCorner(SIMD2<Float>(source))
             }
         case .make(.brush, _, _), .paint: beginStroke(at: source, event)
+        case .make(.object, _, _), .click: return view.photoFrame?.contains(point) ?? false // it is over when the button is up
         case .make: break // it begins as soon as it is dragged
         }
         return true
@@ -276,6 +306,10 @@ final class MaskTools: PhotoTool {
             guard let last = areas.corners.last.flatMap({ self.point(of: Place($0)) }), hypot(last.x - point.x, last.y - point.y) > 4 else { return }
             areas.addCorner(SIMD2<Float>(source))
         case .paint: paint(to: source)
+        case .make(.object, _, _), .click:
+            guard isFar || boxEnd != nil else { return }
+            boxEnd = point
+            draw()
         default: break
         }
     }
@@ -289,6 +323,7 @@ final class MaskTools: PhotoTool {
         case .make(.shape, _, _):
             // drawn in one go
             if cornersBefore == 0, areas.corners.count > 8 { finishShape() }
+        case .make(.object, _, _), .click: select(at: point, event)
         default: break
         }
         grip = nil
@@ -297,8 +332,27 @@ final class MaskTools: PhotoTool {
         draw()
     }
 
+    private func select(at point: CGPoint, _ event: NSEvent) {
+        let isBox = boxEnd.map { Self.rect(pressedAt, $0) }.map { $0.width > 6 && $0.height > 6 } ?? false
+        boxEnd = nil
+        if isBox {
+            // a photo that is turned or straightened has its corners somewhere else
+            let box = Self.rect(pressedAt, point)
+            let places = [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY), CGPoint(x: box.minX, y: box.maxY),
+                          CGPoint(x: box.maxX, y: box.maxY)].compactMap(source).map { SIMD2<Float>($0) }
+            guard places.count == 4 else { return }
+            let least = places.dropFirst().reduce(places[0]) { pointwiseMin($0, $1) }, most = places.dropFirst().reduce(places[0]) { pointwiseMax($0, $1) }
+            areas.click([Mask.Click(at: least, kind: .corner), Mask.Click(at: most, kind: .corner)])
+        } else if let source = source(at: pressedAt) {
+            // the first click says what it is
+            let isOut = event.modifierFlags.contains(.option) && !areas.clicks.isEmpty
+            areas.click([Mask.Click(at: SIMD2<Float>(source), kind: isOut ? .out : .on)])
+        }
+    }
+
     /// The drag is not about this any more.
     func cancel() {
+        boxEnd = nil
         grip = nil
         held = nil
         draw()
@@ -349,7 +403,7 @@ final class MaskTools: PhotoTool {
                 let new = Float(max(abs((way * along).sum()), 0.002)), before = k % 2 == 0 ? old.radii.x : old.radii.y
                 mask.radii = straight ? old.radii * (new / max(before, 1e-4)) : k % 2 == 0 ? SIMD2(new, old.radii.y) : SIMD2(old.radii.x, new)
             case .turn:
-                let way = source - Place(old.from), angle = atan2(way.y, way.x) * 180 / .pi
+                let way = source - Place(old.from), angle = remainder(atan2(way.y, way.x) * 180 / .pi - 90 * Double(right), 360)
                 mask.turn = Float(straight ? (angle / 15).rounded() * 15 : angle)
             case .corner(let k): if mask.corners.indices.contains(k) { mask.corners[k] = SIMD2<Float>(source) }
             }
