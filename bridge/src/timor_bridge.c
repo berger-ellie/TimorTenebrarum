@@ -40,6 +40,7 @@
 #include "develop/imageop.h"
 #include "develop/pixelpipe_cache.h"
 #include "develop/pixelpipe_hb.h"
+#include "develop/tiling.h"
 #include "imageio/imageio_common.h"
 #include "imageio/imageio_module.h"
 
@@ -647,6 +648,39 @@ static void _steady_roi_in(dt_iop_module_t *self, dt_dev_pixelpipe_iop_t *piece,
   roi_in->height = (int)floor(fmin(height, h->bottom) * h->scale) - roi_in->y;
 }
 
+/* The film's view of what is around the part that is shown, see film_around(). Exports have the whole photo. */
+static int _film_around(dt_iop_module_t *self, const dt_dev_pixelpipe_iop_t *piece, const float scale)
+{
+  dt_introspection_type_t type;
+  const float *film = bridge_parameter(self, NULL, "film_format_mm", &type);
+  const gboolean *mist = bridge_parameter(self, NULL, "diffusion_on", &type);
+  if(!film || !mist || !the_engine || !the_engine->dev || piece->pipe != the_engine->dev->full.pipe) return -1;
+  return film_around(*film, *mist, scale * MAX(piece->buf_in.width, piece->buf_in.height));
+}
+
+static void _film_roi_in(dt_iop_module_t *self, dt_dev_pixelpipe_iop_t *piece, const dt_iop_roi_t *const roi_out,
+                         dt_iop_roi_t *roi_in)
+{
+  self->so->modify_roi_in(self, piece, roi_out, roi_in);
+  const int around = _film_around(self, piece, roi_out->scale);
+  if(around < 0) return;
+  const int left = MAX(roi_in->x, roi_out->x - around), top = MAX(roi_in->y, roi_out->y - around);
+  const int right = MIN(roi_in->x + roi_in->width, roi_out->x + roi_out->width + around);
+  const int bottom = MIN(roi_in->y + roi_in->height, roi_out->y + roi_out->height + around);
+  roi_in->x = left;
+  roi_in->y = top;
+  roi_in->width = right - left;
+  roi_in->height = bottom - top;
+}
+
+static void _film_tiles(dt_iop_module_t *self, dt_dev_pixelpipe_iop_t *piece, const dt_iop_roi_t *roi_in,
+                        const dt_iop_roi_t *roi_out, dt_develop_tiling_t *tiling)
+{
+  self->so->tiling_callback(self, piece, roi_in, roi_out, tiling);
+  const int around = _film_around(self, piece, roi_in->scale);
+  if(around >= 0) tiling->overlap = MIN(tiling->overlap, (unsigned)around);
+}
+
 #define NOT_READ "the picture data could not be read"
 static const char *_load_photo(tt_engine *e, const char *path, dt_imgid_t imgid)
 {
@@ -673,6 +707,12 @@ static const char *_load_photo(tt_engine *e, const char *path, dt_imgid_t imgid)
   dev->full.pipe->cache.mem_fraction = CACHE_SHARE;
   dt_iop_module_t *perspective = bridge_module(dev, "ashift");
   if(perspective) perspective->modify_roi_in = _steady_roi_in;
+  dt_iop_module_t *film = bridge_module(dev, "spektrafilm");
+  if(film)
+  {
+    film->modify_roi_in = _film_roi_in;
+    film->tiling_callback = _film_tiles;
+  }
   e->steady = e->was_steady = FALSE;
   memset(e->held, 0, sizeof(e->held));
   for(int k = 0; k <= TT_AREAS; k++) e->haze[k] = (haze_t){ .whole = { 0.0f, 0.0f, 0.0f, NAN } };

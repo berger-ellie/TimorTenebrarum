@@ -853,6 +853,9 @@ events that only the app gets, writes a report, and closes.
   the picture has to be the one that the photo has when it is opened again.
 - Masks are not blurred in a drag's picture if it is so small that this can't be seen. What is saved
   and exported always has it.
+- At 100 %, a film or the mist filter looks at less around the view than in darktable (`film_around()`), which leaves out
+  only light too faint to be seen. With the mist filter on 36 mm film this is a quarter of the pixels, for every step before the
+  film too, and saves as much memory.
 - During a drag, a picture goes to the screen without waiting for its next refresh.
 - Steps that are out of date leave darktable's cache at once. Otherwise they
   fill it and push out the picture that every step starts from.
@@ -872,6 +875,8 @@ events that only the app gets, writes a report, and closes.
 - Survey shows at most 24 photos.
 - Next to the edge of the view at 100 %, Texture and Clarity can be up to one of 256 steps different from
   the export, because the photo beyond the edge is only looked at as far as needed.
+- With the strongest mist filter on 8 mm film or smaller, the view at 100 % can be up to five of 256 steps brighter or darker than the
+  export if there are very bright lights outside it. On 16 mm film and larger it is less than one.
 - With Noise reduction, the view at 100 % is not exactly the export: 999 of 1000 pixels are less than 1.6 of 256
   steps away, or 2.4 together with the other steps, and half of them less than 0.2. Nobody can see that. At 100 in a photo
   with a lot of noise (ISO 12800) it was up to 3.7 steps. darktable

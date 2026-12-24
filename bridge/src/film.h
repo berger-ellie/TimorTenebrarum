@@ -37,4 +37,8 @@ void film_data(uint32_t *pack, uint32_t *table);
 /* The usual one of the times it can be developed for, or 0 if there is only one. */
 float film_minutes(const tt_stock *stock);
 
+/* How far around a part of a photo the module has to see to show it as in the whole photo, in
+ * pixels. The film is that many millimeters wide, and the whole photo that many pixels. */
+int film_around(float film, gboolean mist, float side);
+
 #endif
