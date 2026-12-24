@@ -1233,8 +1233,9 @@ static const tt_area *_area(const areas_list_t *list, const int id)
   return NULL;
 }
 
-/* An area's mask over the photo as shown, a byte for each pixel, for g_free(); or NULL. */
-static uint8_t *_mask_of(tt_engine *e, const tt_area *area, const int size, int *width, int *height)
+/* An area's mask over the photo as shown, a byte for each pixel, for g_free(); or NULL.
+ * rough as in _picture_with(), for ranges. */
+static uint8_t *_mask_of(tt_engine *e, const tt_area *area, const int size, const gboolean rough, int *width, int *height)
 {
   const areas_t *areas = adjust_areas(e->adjust);
   uint8_t *pixels = NULL;
@@ -1250,7 +1251,7 @@ static uint8_t *_mask_of(tt_engine *e, const tt_area *area, const int size, int 
   }
   dt_iop_module_t *finder = areas_mask_of(areas, area->id);
   if(!finder) return NULL;
-  picture_t found = _picture_before(e, finder->iop_order + 1, TRUE, size, finder);
+  picture_t found = _picture_with(e, finder->iop_order + 1, TRUE, size, finder, NULL, rough);
   *width = found.width;
   *height = found.height;
   if(found.pixels) pixels = g_malloc((size_t)*width * *height);
@@ -1280,7 +1281,7 @@ static void _tell_mask(tt_engine *e, const int id, const gboolean small)
 
   const double start = _now_ms();
   int width = 0, height = 0;
-  uint8_t *pixels = _mask_of(e, &copy->area[0], size, &width, &height);
+  uint8_t *pixels = _mask_of(e, &copy->area[0], size, FALSE, &width, &height);
   if(e->tells_times) fprintf(stderr, "%.0f mask: area %d, %d x %d, %.1f ms\n", _now_ms(), id, width, height, _now_ms() - start);
   if(pixels && e->callbacks.mask)
     e->callbacks.mask(e->context, &(tt_mask_picture){ .photo = e->imgid, .area = id, .change = change, .small = small,
@@ -1296,6 +1297,19 @@ static void _tell_mask(tt_engine *e, const int id, const gboolean small)
   }
 }
 
+/* The mask with as many pixels as the picture it belongs to. Both show the same, but their sizes
+ * are not rounded in the same way, and a rough picture can have less than was asked for. */
+static uint8_t *_mask_for(uint8_t *mask, const int width, const int height, const picture_t *p)
+{
+  if(!mask || (width == p->width && height == p->height)) return mask;
+  uint8_t *fitting = g_malloc((size_t)p->width * p->height);
+  for(int y = 0; y < p->height; y++)
+    for(int x = 0; x < p->width; x++)
+      fitting[(size_t)y * p->width + x] = mask[(size_t)((y + 0.5) * height / p->height) * width + (int)((x + 0.5) * width / p->width)];
+  g_free(mask);
+  return fitting;
+}
+
 /* called with the lock held, which it gives up in between */
 static void _tell_curve(tt_engine *e, const tt_curve curve)
 {
@@ -1305,16 +1319,20 @@ static void _tell_curve(tt_engine *e, const tt_curve curve)
   const int order = area ? areas_order(adjust_areas(e->adjust), area, curve) : adjust_order(e->adjust, curve);
   pthread_mutex_unlock(&e->lock);
 
-  // an X-Trans sensor's whole picture keeps the GPU busy for 0.3 seconds, and a drag that begins then has to wait
-  const gboolean rough = e->dev->image_storage.buf_dsc.filters == 9u;
+  // An X-Trans sensor's whole picture keeps the GPU busy for 0.3 seconds, and a drag that begins then
+  // has to wait. The small one is enough unless little of it is left, which does not take long.
+  tt_outline o;
+  tt_outline_of(adjust_sheet(e->adjust), &e->shown, &o);
+  const gboolean rough = e->dev->image_storage.buf_dsc.filters == 9u
+                         && 2 * MAX(o.width, o.height) >= MAX(o.whole_width, o.whole_height);
   picture_t p = _picture_with(e, order, TRUE, CURVE_SIZE, NULL, NULL, rough);
   if(p.pixels)
   {
     // only what is in the area counts for its histogram
     int width = p.width, height = p.height;
     uint8_t *mask = copy->count && copy->area[0].mask_count && e->places.photo == e->imgid
-      ? _mask_of(e, &copy->area[0], CURVE_SIZE, &width, &height) : NULL;
-    if(width != p.width || height != p.height) g_clear_pointer(&mask, g_free);
+      ? _mask_of(e, &copy->area[0], CURVE_SIZE, rough, &width, &height) : NULL;
+    mask = _mask_for(mask, width, height, &p);
     const float top = curve > TT_CURVE_BLUE ? 1.0f : e->shown_headroom > 1.0f ? TT_CURVE_TOP : 1.0f;
     const float scale = curve <= TT_CURVE_BLUE ? adjust_scale(e->adjust) : 1.0f;
     float *places = g_malloc(sizeof(float) * p.width * p.height), histogram[TT_CURVE_STEPS];

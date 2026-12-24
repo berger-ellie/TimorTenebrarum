@@ -19,6 +19,7 @@
  *                 PACE=16 in the environment: a new value every 16 ms, as from a mouse
  *   clicks PHOTO  that a click for a color gets its answer, whatever is being rendered
  *   histograms PHOTO  what is drawn behind each curve
+ *   inside PHOTO  that behind an area's curve only what is in the area is counted
  *   look "VALUES" PHOTO OUT.pfm   one picture, VALUES as in the library
  */
 
@@ -49,6 +50,20 @@ static void on_curve(void *c, const tt_curve_photo *p)
   about.places = malloc(sizeof(float) * p->width * p->height);
   memcpy(about.places, p->places, sizeof(float) * p->width * p->height);
 }
+
+static struct { int answers, width, height; uint8_t *pixels; } mask;
+
+static void on_mask(void *c, const tt_mask_picture *m)
+{
+  if(m->small) return;
+  mask.answers++;
+  mask.width = m->width;
+  mask.height = m->height;
+  mask.pixels = realloc(mask.pixels, (size_t)m->width * m->height);
+  memcpy(mask.pixels, m->pixels, (size_t)m->width * m->height);
+}
+
+static void on_places(void *c, const tt_places *p) {} // without it the engine does not look for them, and there are no masks
 
 static const char *NAMES[TT_CURVES] = { "rgb-curve", "red-curve", "green-curve", "blue-curve", "chroma-curve",
                                         "hue-hue", "hue-sat", "hue-lum", "lum-sat", "sat-sat", "sat-lum" };
@@ -803,6 +818,75 @@ static void histograms(const char *path)
   tt_watch_curves(e, 0);
 }
 
+static float chance(const float from, const float to)
+{
+  return from + (to - from) * random() / (float)RAND_MAX;
+}
+
+/* What is behind an area's curve is counted again with the mask that shows over the photo,
+ * in many crops, as the sizes of small pictures are rounded in many ways. */
+static void inside(const char *path)
+{
+  if(!open_photo(path)) { failures++; return; }
+  printf("%s: what is behind an area's curve\n", path);
+  static const float stroke[] = { 0, 0.12, 0, 1, 3, 0.2, 0.3, 0.5, 0.35, 0.8, 0.3 };
+  static const char *const KINDS[] = { "a gradient", "a brush", "a color", "a brightness" };
+  tt_set_headroom(e, 1);
+  tt_watch_curves(e, 1 << TT_CURVE_RGB);
+  tt_watch_area_curves(e, 1);
+  tt_show_mask(e, 1);
+  srandom(5);
+  for(int k = 0; k < 16; k++)
+  {
+    tt_adjust a = photo.start;
+    a.values[TT_FRAME] = k > 0;
+    a.values[TT_CROP_SIZE] = k == 0 ? 1 : k < 4 ? chance(0.15, 0.45) : chance(0.45, 0.95);
+    a.values[TT_CROP_X] = chance(0.4, 0.6);
+    a.values[TT_CROP_Y] = chance(0.4, 0.6);
+    a.values[TT_STRAIGHTEN] = k % 3 == 2 ? chance(-6, 6) : 0;
+    a.values[TT_TURN] = k % 5 == 4 ? 6 : 0;
+    set(&a);
+    tt_find_color(e, 0.5f, 0.5f);
+    tt_wait(e);
+    for(int kind = 0; kind < 4; kind++)
+    {
+      tt_area area = { .id = 1, .on = true, .opacity = 100, .feather = 50, .adjust = photo.start, .mask_count = 1 };
+      area.adjust.values[TT_SATURATION] = 10; // the mask of a range needs something that uses it
+      const tt_mask masks[] = {
+        { .kind = TT_LINEAR, .values = { 0.4, 0.2, 0.6, 0.4 } },
+        { .kind = TT_BRUSH, .numbers = stroke, .count = 11 },
+        { .kind = TT_COLOR_RANGE, .values = { color.hue, color.chroma, color.lightness, 50 } },
+        { .kind = TT_BRIGHTNESS_RANGE, .values = { 0.45, 1 } } };
+      area.masks[0] = masks[kind];
+      const int answers = about.answers, shown = mask.answers;
+      if(!tt_set_areas(e, photo.id, &area, 1)) { failures++; return; }
+      tt_wait(e);
+      if(about.answers == answers || mask.answers == shown) { CHECK(false, "%d, %s: no answer", k, KINDS[kind]); continue; }
+      double wanted[64] = { 0 }, is[64] = { 0 }, all = 0, sum = 0, off = 0;
+      for(int y = 0; y < about.height; y++)
+        for(int x = 0; x < about.width; x++)
+        {
+          const int row = (y + 0.5) * mask.height / about.height, column = (x + 0.5) * mask.width / about.width;
+          const double much = mask.pixels[row * mask.width + column] / 255.0;
+          const int step = about.places[y * about.width + x] / about.to * (TT_CURVE_STEPS - 1) + 0.5f;
+          wanted[(step < TT_CURVE_STEPS ? step : TT_CURVE_STEPS - 1) / 16] += much;
+          all += much;
+        }
+      for(int j = 0; j < TT_CURVE_STEPS; j++) { is[j / 16] += about.histogram[j]; sum += about.histogram[j]; }
+      for(int j = 0; j < 64; j++) off += fabs(is[j] - wanted[j]);
+      const double size = (double)about.width * about.height;
+      CHECK((about.width > 600 || about.height > 600) && off < 0.04 * size,
+            "crop %d of %.2f, %s: %.1f %% of %d x %d pixels for an area with %.1f %%, and %.2f %% of them elsewhere on the curve",
+            k, a.values[TT_CROP_SIZE], KINDS[kind], 100 * sum / size, about.width, about.height, 100 * all / size, 100 * off / size);
+    }
+  }
+  tt_show_mask(e, -1);
+  tt_watch_area_curves(e, 0);
+  tt_watch_curves(e, 0);
+  tt_set_areas(e, photo.id, NULL, 0);
+  tt_wait(e);
+}
+
 static void speed(const char *path)
 {
   if(getenv("MOVES")) MOVES = atoi(getenv("MOVES"));
@@ -1013,7 +1097,8 @@ int main(int argc, char **argv)
   const tt_config settings = { .engine_dir = argv[1], .config_dir = config, .cache_dir = cache, .options = options,
                                .library = ":memory:" };
   const tt_callbacks callbacks = { .started = on_started, .opened = on_opened, .frame = on_frame, .saved = on_saved,
-                                   .adjusted = on_adjusted, .white = on_white, .curve = on_curve, .color = on_color };
+                                   .adjusted = on_adjusted, .white = on_white, .curve = on_curve, .color = on_color,
+                                   .places = on_places, .mask = on_mask };
   e = tt_start(&settings, &callbacks, NULL);
   if(!e) return 2;
   tt_set_headroom(e, headroom ? atof(headroom) : 16);
@@ -1028,6 +1113,7 @@ int main(int argc, char **argv)
     else if(!strcmp(argv[k], "points")) points();
     else if(!strcmp(argv[k], "speed") && k + 1 < argc) speed(argv[++k]);
     else if(!strcmp(argv[k], "histograms") && k + 1 < argc) histograms(argv[++k]);
+    else if(!strcmp(argv[k], "inside") && k + 1 < argc) inside(argv[++k]);
     else if(!strcmp(argv[k], "masks") && k + 1 < argc) masks(argv[++k]);
     else if(!strcmp(argv[k], "clicks") && k + 1 < argc) clicks(argv[++k]);
     else if(!strcmp(argv[k], "gray")) last_gray();
