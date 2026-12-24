@@ -29,7 +29,7 @@ struct Sidebar: View {
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         Text(photo.name).font(.system(size: 14, weight: .semibold))
-                        VersionPick(library: library, photo: photo, isActive: library.tab == .culling).frame(width: 200).padding(.vertical, 4)
+                        VersionPick(library: library, photo: photo, isActive: library.tab == .culling).frame(width: photo.versionWords == nil ? 100 : 200).padding(.vertical, 4)
                         if library.counts.selected > 1 {
                             Text("Marks and tags go to all \(library.counts.selected.formatted()) selected photos.")
                                 .foregroundStyle(Color.secondaryText)
@@ -53,7 +53,8 @@ struct Sidebar: View {
                         HStack(spacing: 8) {
                             Button(isOne && photo.hasVersions ? "Remove this version" : "Remove from library") { library.removeSelected() }
                             if library.leavesVersions {
-                                Button(isOne ? "Remove all \(library.versions(of: photo).count) versions" : "With all versions") { library.removeSelected(allVersions: true) }
+                                let count = library.versions(of: photo).count
+                                Button(!isOne ? "With all versions" : count == 2 ? "Remove both versions" : "Remove all \(count) versions") { library.removeSelected(allVersions: true) }
                                     .help("Also the versions that are not selected")
                             }
                         }

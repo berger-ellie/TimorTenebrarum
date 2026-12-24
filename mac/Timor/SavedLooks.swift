@@ -100,9 +100,9 @@ struct SavedLookList: View {
             if names.isEmpty { note("There are no saved looks yet. “Save look…” keeps the changes of a photo under a name, for any other photo.") }
             else {
                 ScrollView {
-                    VStack(spacing: 2) { ForEach(names, id: \.self) { row($0) } }
+                    VStack(spacing: 4) { ForEach(names, id: \.self) { row($0) } }
                 }
-                .frame(height: min(Double(names.count) * 48, 384))
+                .frame(height: min(Double(names.count) * 50 - 4, 396))
             }
             if let problem { Text(problem) }
             if let gone = library.deletedLook {
@@ -125,19 +125,22 @@ struct SavedLookList: View {
                 Button("Rename", action: rename).buttonStyle(SmallButton()).disabled(Library.cleaned(name).isEmpty)
             } else {
                 Button { library.applyLook(look) } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(look).lineLimit(1).truncationMode(.middle)
-                        Text(library.savedLooks[look]?.panels.joined(separator: ", ") ?? "").font(.system(size: 11)).foregroundStyle(Color.secondaryText).lineLimit(1)
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(look).lineLimit(1).truncationMode(.middle)
+                            Text(library.savedLooks[look]?.panels.joined(separator: ", ") ?? "").font(.system(size: 11)).foregroundStyle(Color.secondaryText).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        Text("Apply").foregroundStyle(Color.secondaryText)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 8).frame(height: 44)
+                    .padding(.horizontal, 10).frame(height: 42)
                 }
                 .buttonStyle(RowButton()).help(library.savedLooks[look]?.panels.joined(separator: ", ") ?? "")
-                Pick(title: "Change", items: [
+                Pick(title: "More", items: [
                     ("Rename…", { (renaming, name, problem) = (look, look, nil) }),
                     ("Replace with this photo’s look…", { library.startSavingLook(look) }),
                     ("Delete", { library.deleteLook(look) })])
-                    .frame(width: 92)
+                    .frame(width: 76)
             }
         }
         .frame(height: 46)
@@ -156,7 +159,8 @@ private struct RowButton: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(RoundedRectangle(cornerRadius: 5).fill(configuration.isPressed ? Color.border : isOver ? .raised : .clear))
+            .background(RoundedRectangle(cornerRadius: 5).fill(isOver && !configuration.isPressed ? Color.border : .raised))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color(nsColor: Look.color(0x4c4c4c))))
             .contentShape(Rectangle())
             .onHover { isOver = $0 }
     }

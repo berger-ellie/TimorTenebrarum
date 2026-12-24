@@ -50,6 +50,7 @@ struct LookButtons: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .focusable(false)
     }
 
@@ -80,7 +81,7 @@ struct PanelList: View {
                     }
                 }
             }
-            note("A panel without changes is set back in the other photos if you turn it on here.").frame(width: 250, alignment: .leading)
+            note("Turn on a panel without changes to reset it in the other photos.").frame(width: 250, alignment: .leading)
         }
         .toggleStyle(.checkbox).tint(.accent)
     }
