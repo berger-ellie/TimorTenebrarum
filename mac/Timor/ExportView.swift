@@ -410,16 +410,19 @@ private struct ExportJobs: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 8) {
-                    Text("Queue").font(.system(size: 17, weight: .semibold))
-                    Spacer()
-                    if queue.jobs.contains(where: { $0.isFinished && $0.count(.failed) == 0 }) {
-                        Button("Remove finished") { queue.removeFinished() }.buttonStyle(SmallButton())
+                // the buttons lie on the heading's line, so that it stays level with the other two
+                Text("Queue").font(.system(size: 17, weight: .semibold)).frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(alignment: .trailing) {
+                        HStack(spacing: 8) {
+                            if queue.jobs.contains(where: { $0.isFinished && $0.count(.failed) == 0 }) {
+                                Button("Remove finished") { queue.removeFinished() }.buttonStyle(SmallButton())
+                            }
+                            if queue.isPaused || queue.jobs.contains(where: { !$0.isFinished }) {
+                                Button(queue.isPaused ? "Resume" : "Pause") { queue.setPaused(!queue.isPaused) }.buttonStyle(SmallButton())
+                            }
+                        }
+                        .fixedSize()
                     }
-                    if queue.isPaused || queue.jobs.contains(where: { !$0.isFinished }) {
-                        Button(queue.isPaused ? "Resume" : "Pause") { queue.setPaused(!queue.isPaused) }.buttonStyle(SmallButton())
-                    }
-                }
                 .focusable(false)
                 if let notice = queue.notice {
                     Text(notice).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
