@@ -13,10 +13,13 @@
  *                 "lut=FILE". VIEW="WIDTH HEIGHT ZOOM X Y" in the environment: which part
  *   screen PHOTO [VALUES]   whether the view at 100 % is the same as the export, with each control at a strong
  *                 setting or only with VALUES; and how long the export takes and how much memory
+ *   lut PHOTO     files that can be used and others, the copy, and the strength
+ *   save "VALUES" PHOTO OUT.tif OUT.xmp   an export and its settings, for darktable-cli
  */
 
 #include "helpers.h"
 
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <libproc.h>
 #include <sys/mman.h>
@@ -173,6 +176,212 @@ static void screen(const char *path, const char *text)
   else for(size_t k = 0; k < sizeof(all) / sizeof(all[0]); k++) screen_at(all[k]);
 }
 
+/* -------------------------------------------------------------------- lut */
+
+static char *file_in_work(const char *name)
+{
+  static char paths[4][1200];
+  static int next;
+  char *path = paths[next++ % 4];
+  snprintf(path, sizeof(paths[0]), "%s/%s", work, name);
+  return path;
+}
+
+static const char *write_file(const char *name, const void *content, const size_t length)
+{
+  char *path = file_in_work(name);
+  FILE *f = fopen(path, "wb");
+  fwrite(content, 1, length, f);
+  fclose(f);
+  return path;
+}
+
+/* what the test's own look does: red and blue change places, all a little darker */
+static void own_look(const float rgb[3], float out[3])
+{
+  out[0] = 0.9f * rgb[2];
+  out[1] = 0.8f * rgb[1];
+  out[2] = 0.9f * rgb[0];
+}
+
+static const char *cube(const char *name, const char *before, const int size, const int colors, const char *end)
+{
+  char *text = malloc(200 + strlen(before) + (size_t)size * size * size * 40);
+  size_t n = sprintf(text, "%s", before);
+  for(int k = 0; k < colors; k++)
+  {
+    const float in[3] = { k % size / (size - 1.0f), k / size % size / (size - 1.0f), k / size / size / (size - 1.0f) };
+    float out[3];
+    own_look(in, out);
+    n += sprintf(text + n, "%.6f %.6f %.6f%s", out[0], out[1], out[2], end);
+  }
+  const char *path = write_file(name, text, n);
+  free(text);
+  return path;
+}
+
+static uint32_t crc(uint32_t c, const uint8_t *p, size_t n)
+{
+  for(c = ~c; n; n--)
+  {
+    c ^= *p++;
+    for(int k = 0; k < 8; k++) c = c & 1 ? 0xedb88320u ^ (c >> 1) : c >> 1;
+  }
+  return ~c;
+}
+
+static size_t chunk(uint8_t *to, const char *type, const uint8_t *data, const uint32_t length)
+{
+  uint32_t n = htonl(length);
+  memcpy(to, &n, 4);
+  memcpy(to + 4, type, 4);
+  if(length) memmove(to + 8, data, length);
+  n = htonl(crc(0, to + 4, length + 4));
+  memcpy(to + 8 + length, &n, 4);
+  return length + 12;
+}
+
+/* the same look as a picture, not compressed */
+static const char *png(const char *name, const int width, const int height, const int level)
+{
+  const size_t row = 1 + 3 * width, raw = row * height;
+  uint8_t *pixels = calloc(raw, 1), *data = malloc(raw + raw / 60000 * 5 + 100), *file = malloc(raw + raw / 60000 * 5 + 300);
+  const int size = level * level;
+  for(int k = 0; k < width * height; k++)
+  {
+    const float in[3] = { k % size / (size - 1.0f), k / size % size / (size - 1.0f), k / size / size / (size - 1.0f) };
+    float out[3];
+    own_look(in, out);
+    for(int c = 0; c < 3; c++) pixels[k / width * row + 1 + k % width * 3 + c] = lroundf(255 * fminf(out[c], 1));
+  }
+  size_t n = 0;
+  uint32_t a = 1, b = 0;
+  data[n++] = 0x78; data[n++] = 1;
+  for(size_t at = 0; at < raw; at += 60000)
+  {
+    const uint16_t part = fmin(60000, raw - at), other = ~part;
+    data[n++] = at + part == raw;
+    memcpy(data + n, &part, 2); memcpy(data + n + 2, &other, 2); memcpy(data + n + 4, pixels + at, part);
+    n += 4 + part;
+  }
+  for(size_t k = 0; k < raw; k++) { a = (a + pixels[k]) % 65521; b = (b + a) % 65521; }
+  const uint32_t sum = htonl(b << 16 | a);
+  memcpy(data + n, &sum, 4);
+  n += 4;
+  uint8_t head[13] = { 0, 0, width >> 8, width, 0, 0, height >> 8, height, 8, 2, 0, 0, 0 };
+  memcpy(file, "\x89PNG\r\n\x1a\n", 8);
+  size_t length = 8;
+  length += chunk(file + length, "IHDR", head, 13);
+  length += chunk(file + length, "IDAT", data, n);
+  length += chunk(file + length, "IEND", head, 0);
+  const char *path = write_file(name, file, length);
+  free(pixels); free(data); free(file);
+  return path;
+}
+
+static void refused(const char *path, const char *reason)
+{
+  char name[TT_NAME];
+  const char *problem = tt_add_lut(e, path, name);
+  CHECK(problem && strstr(problem, reason) && !name[0], "%s: %s", strrchr(path, '/') + 1, problem ? problem : "accepted");
+  if(verbose) printf("         %s\n", problem ? problem : "accepted");
+}
+
+static float encoded_sRGB(const float v) { return encoded(v) / 255.0f; }
+
+static void luts(const char *path)
+{
+  printf("LUT\n");
+  if(!open_photo(path)) { failures++; return; }
+  const int all = 17 * 17 * 17;
+  refused(file_in_work("not there.cube"), "can't be opened");
+  refused(write_file("notes.txt", "hello", 5), "Only .cube and .png");
+  refused(write_file("words.cube", "hello\nworld\n", 12), "not a 3D LUT");
+  refused(write_file("binary.cube", "LUT_3D_SIZE 2\n\0\0", 17), "not a text file");
+  refused(cube("one.cube", "LUT_1D_SIZE 17\n", 17, 17, "\n"), "1D");
+  refused(cube("huge.cube", "LUT_3D_SIZE 300\n", 17, 10, "\n"), "too large");
+  refused(cube("short.cube", "LUT_3D_SIZE 17\n", 17, all - 5, "\n"), "not complete: it has 4908 colors, but should have 4913");
+  refused(cube("log.cube", "LUT_3D_SIZE 17\nDOMAIN_MAX 4 4 4\n", 17, all, "\n"), "other brightnesses");
+  refused(cube("damaged.cube", "LUT_3D_SIZE 17\n0.1 0.2 nan\n", 17, all - 1, "\n"), "line 2 is not a color");
+  refused(png("photo.png", 300, 200, 8), "not a LUT");
+  refused(png("narrow.png", 64, 32, 4), "not a LUT");
+  refused(write_file("empty.png", "", 0), "can't be read");
+
+  const char *good[] = {
+    cube("My look (warm) æøå.cube", "TITLE \"My look\"\n# a comment\n\nLUT_3D_SIZE 17\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1.0 1.0 1.0\n", 17, all, "\n"),
+    cube("other lines.CUBE", "LUT_3D_SIZE 17\r\nLUT_3D_INPUT_RANGE 0.0000000000 1.0000000000\r\n\r\n", 17, all, " \r\n"),
+    png("hald.PNG", 512, 512, 8) };
+  tt_adjust a = photo.start;
+  a.values[TT_EXPOSURE] = 1;
+  set(&a);
+  tt_frame *without = tt_frame_retain(last), *looks[3];
+  for(int k = 0; k < 3; k++)
+  {
+    const char *problem = tt_add_lut(e, good[k], a.lut);
+    CHECK(!problem, "%s: %s", good[k], problem);
+    if(verbose) printf("         %s\n", a.lut);
+    set(&a);
+    looks[k] = tt_frame_retain(last);
+    // against what the look should do with every pixel, as sRGB
+    double most = 0, sum = 0;
+    int n = 0;
+    for(int y = 0; y < last->height; y += 3) for(int x = 0; x < last->width; x += 3)
+    {
+      const __fp16 *p = (const __fp16 *)((const char *)without->pixels + y * without->bytes_per_row) + 4 * x;
+      const __fp16 *q = (const __fp16 *)((const char *)last->pixels + y * last->bytes_per_row) + 4 * x;
+#define RGB(p) { encoded_sRGB(1.660491f * p[0] - 0.587641f * p[1] - 0.072850f * p[2]), encoded_sRGB(-0.124550f * p[0] + 1.132900f * p[1] - 0.008349f * p[2]), \
+                 encoded_sRGB(-0.018151f * p[0] - 0.100579f * p[1] + 1.118730f * p[2]) }
+      const float in[3] = RGB(p), is[3] = RGB(q);
+      float out[3];
+      own_look(in, out);
+      for(int c = 0; c < 3; c++) { const double d = 255 * fabs(is[c] - out[c]); most = fmax(most, d); sum += d; n++; }
+    }
+    CHECK(sum / n < 1, "%s does what it says: %.2f steps away on average, %.1f at most", strrchr(good[k], '/') + 1, sum / n, most);
+    if(verbose) printf("         %.2f steps away on average, %.1f at most\n", sum / n, most);
+  }
+  CHECK(difference(looks[0], looks[1], NULL) == 0, "two files with the same numbers are the same");
+
+  // the copy is what counts
+  for(int k = 0; k < 3; k++) unlink(good[k]);
+  tt_close(e);
+  tt_wait(e);
+  open_photo(path);
+  CHECK(!strcmp(photo.adjust.lut, a.lut), "the name is stored: %s", photo.adjust.lut);
+  CHECK(difference(looks[2], last, NULL) == 0, "without the file the photo looks the same");
+  CHECK(tt_has_lut(e, a.lut) && !tt_has_lut(e, "0123456789abcdef/gone.cube"), "whether a copy is there");
+
+  a.values[TT_LUT_STRENGTH] = 0;
+  set(&a);
+  CHECK(difference(without, last, NULL) == 0, "at strength 0 it does nothing");
+  a.values[TT_LUT_STRENGTH] = 50;
+  set(&a);
+  double whole, half;
+  difference(without, looks[2], &whole);
+  difference(without, last, &half);
+  CHECK(half > 0.3 * whole && half < 0.7 * whole, "at 50 it does about half: %.4f of %.4f", half, whole);
+  a.values[TT_LUT_STRENGTH] = 100;
+  a.values[TT_FINISH] = 0;
+  set(&a);
+  CHECK(difference(without, last, NULL) == 0, "with the panel off it does nothing");
+  a = photo.start;
+  strcpy(a.lut, "../../somewhere/else.cube");
+  set(&a);
+  CHECK(edited == 0, "another folder is not accepted");
+  tt_frame_release(without);
+  for(int k = 0; k < 3; k++) tt_frame_release(looks[k]);
+}
+
+static void save(const char *text, const char *path, const char *tif, const char *xmp)
+{
+  if(!open_photo(path)) { failures++; return; }
+  tt_adjust a = photo.start;
+  if(!values_from(text, &a)) failures++;
+  set(&a);
+  tt_export(e, tif);
+  tt_save_settings(e, xmp);
+  tt_wait(e);
+}
+
 static void on_saved(void *c, const char *path, const char *error)
 {
   if(error) { failures++; printf("  WRONG  %s: %s\n", path, error); }
@@ -210,6 +419,8 @@ int main(int argc, char **argv)
       screen(argv[k + 1], own ? argv[k + 2] : NULL);
       k += 1 + own;
     }
+    else if(!strcmp(argv[k], "lut") && k + 1 < argc) luts(argv[++k]);
+    else if(!strcmp(argv[k], "save") && k + 4 < argc) { save(argv[k + 1], argv[k + 2], argv[k + 3], argv[k + 4]); k += 4; }
     else { printf("unknown suite %s\n", argv[k]); failures++; }
   }
   tt_frame_release(last);
