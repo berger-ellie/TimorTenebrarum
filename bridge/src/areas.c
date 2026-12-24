@@ -37,7 +37,7 @@
 /* In the order they work in. like: whose settings it gets, as adjust_settings() knows it. */
 typedef enum _tool_t {
   NOISE, FINDER, WHITE, EXPOSURE, HAZE, TONES, DETAILS, COLORS, CHROMA, HUES, SATURATIONS,
-  SHARPEN, LUM_SAT, CURVE, CHANNELS, TOOLS
+  SHARPEN, LUM_SAT, ENDS, CURVE, CHANNELS, TOOLS
 } _tool_t;
 
 static const struct { const char *op, *name, *like; areas_group_t group; } TOOL[TOOLS] = {
@@ -55,6 +55,7 @@ static const struct { const char *op, *name, *like; areas_group_t group; } TOOL[
   // the photo's own one works earlier, but the mask of a range is not known there yet
   [SHARPEN] = { "sharpen", "sharpness", "sharpen", AREAS_EARLY },
   [LUM_SAT] = { "colorzones", "brightness curve", "colorzones", AREAS_LUM_SAT },
+  [ENDS] = { "rgbcurve", "whites and blacks", "rgbcurve/whites and blacks", AREAS_LATE },
   [CURVE] = { "rgbcurve", "tone curve", "rgbcurve/tone curve", AREAS_LATE },
   [CHANNELS] = { "rgbcurve", "red, green, blue", "rgbcurve/red, green, blue", AREAS_LATE },
 };
@@ -251,7 +252,7 @@ static char *_as_text(const areas_t *s, const areas_list_t *list)
       if(mask->object[0]) _add_words(text, "object", mask->object);
       if(mask->count) _add_numbers(text, "numbers", mask->numbers, mask->count);
     }
-    char *adjust = adjust_as_text(s->adjust, &a->adjust);
+    char *adjust = adjust_look(s->adjust, &a->adjust);
     if(adjust[0]) g_string_append_printf(text, "\nadjust %s", adjust);
     g_free(adjust);
   }
@@ -794,6 +795,28 @@ static void _effective(const areas_t *s, const tt_area *a, tt_adjust *v)
   adjust_effective(s->adjust, &adjust, v);
 }
 
+void areas_drop_forms(GList **forms)
+{
+  GList *old = NULL;
+  for(GList *l = *forms; l;)
+  {
+    GList *next = g_list_next(l);
+    if(IS_OURS(((dt_masks_form_t *)l->data)->formid))
+    {
+      *forms = g_list_remove_link(*forms, l);
+      old = g_list_concat(l, old);
+    }
+    l = next;
+  }
+  g_list_free_full(old, (GDestroyNotify)dt_masks_free_form);
+}
+
+void areas_forms_range(int *first, int *last)
+{
+  *first = FORMS;
+  *last = RETOUCH + TT_SPOTS;
+}
+
 /* The forms of all areas and of what is retouched in the place of those from before. Returns
  * a bit for each area whose mask is another one now, and the first bit for the retouching. */
 static uint32_t _replace_forms(areas_t *s, GList *forms)
@@ -804,20 +827,9 @@ static uint32_t _replace_forms(areas_t *s, GList *forms)
     if(_hash(dev->forms, FORMS_OF(id) + GROUP) != _hash(forms, FORMS_OF(id) + GROUP)
        || _hash(dev->forms, FORMS_OF(id) + HUES_GROUP) != _hash(forms, FORMS_OF(id) + HUES_GROUP)) changed |= 1u << id;
   dt_pthread_mutex_lock(&dev->history_mutex);
-  GList *old = NULL;
-  for(GList *l = dev->forms; l;)
-  {
-    GList *next = g_list_next(l);
-    if(IS_OURS(((dt_masks_form_t *)l->data)->formid))
-    {
-      dev->forms = g_list_remove_link(dev->forms, l);
-      old = g_list_concat(l, old);
-    }
-    l = next;
-  }
+  areas_drop_forms(&dev->forms);
   dev->forms = g_list_concat(dev->forms, forms);
   dt_pthread_mutex_unlock(&dev->history_mutex);
-  g_list_free_full(old, (GDestroyNotify)dt_masks_free_form);
   return changed;
 }
 
@@ -914,7 +926,7 @@ gboolean areas_apply(areas_t *s, const areas_list_t *list, const tt_adjust *effe
       if(!m) continue;
       void *params = bridge_copy(c->params, m->params_size);
       dt_develop_blend_params_t blend = c->blend;
-      const gboolean enabled = on[id] & (1u << t);
+      const gboolean enabled = (on[id] & (1u << t)) != 0; // compared with darktable's below, which is 1
       const gboolean ready = enabled || (t == FINDER && area[id] && areas_has_range(area[id]));
       if(ready)
       {
@@ -971,7 +983,7 @@ gboolean areas_refine(areas_t *s, const gboolean fine)
 void *areas_stored_params(const areas_t *s, const areas_list_t *list, dt_iop_module_t *m)
 {
   for(int k = 0; k < list->count; k++)
-    for(int t = CURVE; t <= CHANNELS; t++)
+    for(int t = ENDS; t <= CHANNELS; t++)
     {
       const tt_area *a = &list->area[k];
       const _copy_t *c = &s->copy[a->id][t];

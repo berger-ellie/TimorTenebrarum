@@ -15,11 +15,12 @@ import QuartzCore
 ///
 ///   Timor --self-test OUT_DIR [--import FOLDER] [--scroll] [--keys N] [--check]
 ///                             [--views] [--filters] [--speed] [--cull MINUTES]
-///                             [--rename] [--stage] [--undo-rename]
+///                             [--rename] [--stage] [--undo-rename] [--resize]
 ///                             [--pictures] [--compare FILE] [--kill]
 ///                             [--adjust] [--adjust-speed] [--adjust-looks PHOTOS [--edges X/Y,X/Y]]
 ///                             [--adjust-many N] [--adjusted FILE] [--adjust-files]
-///                             [--finish] [--finish-speed] [--edit]
+///                             [--finish] [--finish-speed] [--frame] [--frame-speed] [--lens] [--looks] [--looks-many N]
+///                             [--camera-speed] [--shoot] [--edit]
 ///                             [--export] [--export-leave N] [--exported N]
 ///
 /// Keys are events that only this app gets, so it needs no permission from
@@ -243,6 +244,7 @@ final class SelfTest: NSObject {
         if options["--scroll"] != nil { await scrolling() }
         if let n = options["--keys"].flatMap({ Int($0) }) { await keys(n) }
         if options["--check"] != nil { await checks() }
+        if options["--resize"] != nil { await resizing() }
         if options["--views"] != nil { await views() }
         if options["--filters"] != nil { await filters() }
         if options["--undo-rename"] != nil { await undoAfterRestart() }
@@ -250,12 +252,22 @@ final class SelfTest: NSObject {
         if options["--stage"] != nil { await stage() }
         if let file = options["--adjusted"] { await afterRestart(file) }
         if options["--adjust"] != nil { await adjusting() }
+        if options["--clipping"] != nil { await clipping() }
         if options["--adjust-files"] != nil { await odd() }
         if options["--curves"] != nil { await curving() }
         if options["--curves-speed"] != nil { await curveSpeed() }
         if options["--finish"] != nil { await finishing() }
+        if options["--frame"] != nil { await framing() }
+        if options["--lens"] != nil { await choosingLens() }
+        if options["--looks"] != nil { await pastingLooks() }
+        if let n = options["--looks-many"].flatMap({ Int($0) }) { await pastingToMany(n) }
         if options["--finish-speed"] != nil { await finishSpeed() }
         if options["--edit"] != nil { await editing() }
+        if options["--frame-speed"] != nil { await frameSpeed() }
+        if options["--camera-speed"] != nil { await cameraSpeed() }
+        if options["--mask-speed"] != nil { await maskSpeed() }
+        if options["--light-speed"] != nil { await lightSpeed() }
+        if options["--shoot"] != nil { await wholeShoot() }
         if options["--adjust-speed"] != nil { await adjustSpeed() }
         if options["--export"] != nil { await exporting() }
         if let n = options["--export-leave"].flatMap({ Int($0) }) { await leaveExporting(n) }
@@ -270,6 +282,7 @@ final class SelfTest: NSObject {
     }
 
     func importing(_ folder: String) async {
+        if options["--resize"] != nil { await makeSmall() }
         let start = CACurrentMediaTime(), before = library.photos.count
         frames = []; lastTime = 0; recording = true; drawn = []; onScreen = []
         library.importFolder(folder)
@@ -278,6 +291,7 @@ final class SelfTest: NSObject {
         // a full screen: more photos than fit, all with pictures
         let done = await wait(60) { library.shown.count > grid.onScreen && filled || library.importing?.finished == true && filled }
         say("import: first photo after \(text(first * 1000)) ms, first screen of \(grid.onScreen) thumbnails after \(text((CACurrentMediaTime() - start) * 1000)) ms" + (done ? "" : " (NOT ALL)"))
+        if options["--resize"] != nil { await maximize(while: library.importing?.finished == false ? "during the import" : "after the import") }
         if options["--pictures"] != nil { await picture("importing") }
         var pressed = 0
         while library.importing?.finished == false {
@@ -485,10 +499,12 @@ final class SelfTest: NSObject {
                 let area = CGRect(x: (place.minX - base.minX) * scale, y: (place.minY - base.minY) * scale,
                                   width: place.width * scale, height: place.height * scale)
                 context.draw(drawn, in: area)
-                if let tool = photo.tool?.layer { // on top of it
+                for layer in [photo.tool?.layer, library.editor.crop?.layer].compactMap({ $0 }) { // they lie above that
+                    context.saveGState()
                     context.translateBy(x: area.minX, y: area.maxY)
                     context.scaleBy(x: scale, y: -scale)
-                    tool.render(in: context)
+                    layer.render(in: context)
+                    context.restoreGState()
                 }
             }
         }

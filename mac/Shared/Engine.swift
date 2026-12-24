@@ -27,6 +27,13 @@ final class Frame {
         tt_frame_brightness(raw, &highest, &share)
         return (highest, share)
     }
+
+    /// How much of it is too bright and too dark to have any detail.
+    func clipped() -> (bright: Double, dark: Double) {
+        var bright = 0.0, dark = 0.0
+        tt_frame_clipped(raw, &bright, &dark)
+        return (bright, dark)
+    }
 }
 
 /// A photo in the library.
@@ -155,6 +162,11 @@ struct Adjust: Equatable {
         get { text(raw.paper) }
         set { write(newValue, to: &raw.paper) }
     }
+    /// The id of the lens that was chosen, or "" for what the file says.
+    var lens: String {
+        get { text(raw.lens) }
+        set { write(newValue, to: &raw.lens) }
+    }
 
     static let mostPoints = Int(TT_CURVE_POINTS), mostColors = Int(TT_POINTS)
     private static let curves = MemoryLayout<tt_adjust>.offset(of: \.curves)!, points = MemoryLayout<tt_adjust>.offset(of: \.points)!
@@ -162,7 +174,7 @@ struct Adjust: Equatable {
     static func == (a: Adjust, b: Adjust) -> Bool {
         (0..<TT_CONTROLS.rawValue).allSatisfy { a[tt_control($0)] == b[tt_control($0)] }
             && (0..<TT_CURVES.rawValue).allSatisfy { a[tt_curve($0)] == b[tt_curve($0)] }
-            && (0..<mostColors).allSatisfy { a[point: $0] == b[point: $0] } && a.lut == b.lut && a.film == b.film && a.paper == b.paper
+            && (0..<mostColors).allSatisfy { a[point: $0] == b[point: $0] } && a.lut == b.lut && a.film == b.film && a.paper == b.paper && a.lens == b.lens
     }
 
     static func range(_ control: tt_control) -> ClosedRange<Float> {
@@ -228,10 +240,80 @@ struct OpenPhoto {
     let width: Int, height: Int
     let camera: String
     let isRaw: Bool, isMonochrome: Bool
+    let sheet: tt_sheet
+    let lens: tt_lens_state, lensName: String
+    /// As the file tells them, in mm and as f-number, or 0.
+    let focalLength: Float, aperture: Float
     /// As it was stored, and without any changes.
     let adjust: Adjust, start: Adjust
     let areas: [Area]
     let retouch: Retouch
+}
+
+/// One that can be chosen if the file does not say which it was.
+struct Lens: Identifiable, Equatable {
+    let id: String, maker: String, model: String
+    /// In mm.
+    let lengths: ClosedRange<Float>
+    let needsAdapter: Bool
+    var zooms: Bool { lengths.lowerBound < lengths.upperBound }
+
+    init(_ lens: tt_lens) {
+        id = String(cString: lens.id)
+        maker = String(cString: lens.maker)
+        model = String(cString: lens.model)
+        lengths = lens.shortest...max(lens.shortest, lens.longest)
+        needsAdapter = lens.adapter
+    }
+
+    /// Without the maker, if the model begins with it.
+    var name: String {
+        guard model.lowercased().hasPrefix(maker.lowercased() + " ") else { return model }
+        return String(model.dropFirst(maker.count + 1))
+    }
+
+    /// Whether all these words are in its name; "35mm f1.4" finds "35 mm f/1.4", too.
+    func matches(_ words: String) -> Bool {
+        let own = Self.plain("\(maker) \(model)").filter { $0 != " " }
+        return Self.plain(words).split(separator: " ").allSatisfy { own.contains($0) }
+    }
+    private static func plain(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).replacingOccurrences(of: "/", with: "")
+    }
+}
+
+/// What is kept of the photo, in its own pixels.
+struct Outline: Equatable {
+    /// The whole photo after it was straightened, with its empty corners.
+    let whole: CGSize
+    let box: CGRect
+
+    init(_ sheet: tt_sheet, _ adjust: Adjust) {
+        var sheet = sheet, raw = adjust.raw, outline = tt_outline()
+        tt_outline_of(&sheet, &raw, &outline)
+        whole = CGSize(width: Int(outline.whole_width), height: Int(outline.whole_height))
+        box = CGRect(x: Int(outline.left), y: Int(outline.top), width: Int(outline.width), height: Int(outline.height))
+    }
+}
+
+extension Adjust {
+    /// The crop after a side, a corner or all of it (0) was dragged this far, in the photo's pixels.
+    func draggingCrop(_ handle: tt_handles, by way: CGSize, _ sheet: tt_sheet) -> Adjust {
+        var sheet = sheet, from = raw, to = tt_adjust()
+        tt_drag_crop(&sheet, &from, Int32(handle.rawValue), Float(way.width), Float(way.height), &to)
+        return Adjust(raw: to)
+    }
+    mutating func shapeCrop(_ shape: tt_crop_shape, _ width: Float, _ height: Float, _ sheet: tt_sheet) {
+        var sheet = sheet
+        tt_shape_crop(&sheet, &raw, shape, width, height)
+    }
+    mutating func swapCrop() { tt_swap_crop(&raw) }
+    mutating func turn(_ how: tt_turning) { tt_turn(&raw, how) }
+    /// What Straighten has to be for a line between these places of the whole photo to be level or upright.
+    func leveling(_ from: CGPoint, _ to: CGPoint, _ sheet: tt_sheet) -> Float {
+        var sheet = sheet, now = raw
+        return tt_level(&sheet, &now, [Float(from.x), Float(from.y)], [Float(to.x), Float(to.y)])
+    }
 }
 
 /// What came in since the last report of an import.
@@ -242,6 +324,16 @@ struct ImportNews {
     /// The file could not be read, or was added although a part of it is missing.
     var problems: [(path: String, reason: String, isAdded: Bool)] = []
     var finished = false
+}
+
+/// How far looks are that go to many photos.
+struct Pasting {
+    let step: Int32, photo: Int32
+    /// Its adjustments now, if it is the open photo and they have changed.
+    let open: Adjust?
+    let problem: String?
+    let done: Int, total: Int, changed: Int
+    let finished: Bool
 }
 
 /// The bridge for Swift. Call it from the main thread; answers arrive there too.
@@ -267,7 +359,10 @@ final class Engine {
     var onScopes: ((UnsafePointer<tt_scopes>) -> Void)?
     /// What findWhite() asked for; nil if the place or the photo has no answer.
     var onWhite: (_ photo: Int32, (temperature: Float, tint: Float)?) -> Void = { _, _ in }
+    /// The answer to findUpright(), or nil if there are no lines to go by.
+    var onUpright: (_ photo: Int32, (straighten: Float, vertical: Float, horizontal: Float)?) -> Void = { _, _ in }
 
+    var onPasting: (Pasting) -> Void = { _ in }
     var onCurve: (CurvePhoto) -> Void = { _ in }
     /// What findColor() asked for.
     var onColor: (_ photo: Int32, (hue: Float, chroma: Float, lightness: Float)?) -> Void = { _, _ in }
@@ -296,6 +391,8 @@ final class Engine {
             let photo = photo.map { p in
                 OpenPhoto(id: p.pointee.id, width: Int(p.pointee.width), height: Int(p.pointee.height),
                           camera: String(cString: p.pointee.camera), isRaw: p.pointee.raw, isMonochrome: p.pointee.monochrome,
+                          sheet: p.pointee.sheet, lens: p.pointee.lens, lensName: String(cString: p.pointee.lens_name),
+                          focalLength: p.pointee.focal_length, aperture: p.pointee.aperture,
                           adjust: Adjust(raw: p.pointee.adjust), start: Adjust(raw: p.pointee.start),
                           areas: UnsafeBufferPointer(start: p.pointee.areas, count: Int(p.pointee.area_count)).map(Area.init),
                           retouch: Retouch(p.pointee.retouch))
@@ -310,6 +407,9 @@ final class Engine {
         callbacks.white = { context, id, isFound, temperature, tint in
             Engine.main(context) { $0.onWhite(id, isFound ? (temperature, tint) : nil) }
         }
+        callbacks.upright = { context, id, isFound, straighten, vertical, horizontal in
+            Engine.main(context) { $0.onUpright(id, isFound ? (straighten, vertical, horizontal) : nil) }
+        }
         callbacks.curve = { context, curve in
             guard let c = curve?.pointee, let histogram = c.histogram, let places = c.places else { return }
             let news = CurvePhoto(photo: c.photo, curve: c.curve, area: c.area == 0 ? nil : c.area, from: c.from, to: c.to,
@@ -317,6 +417,12 @@ final class Engine {
                                   places: Array(UnsafeBufferPointer(start: places, count: Int(c.width) * Int(c.height))),
                                   width: Int(c.width), height: Int(c.height))
             Engine.main(context) { $0.onCurve(news) }
+        }
+        callbacks.pasting = { context, news in
+            guard let n = news?.pointee else { return }
+            let pasting = Pasting(step: n.step, photo: n.photo, open: n.open.map { Adjust(raw: $0.pointee) }, problem: n.problem.map { String(cString: $0) },
+                                  done: Int(n.done), total: Int(n.total), changed: Int(n.photos_changed), finished: n.finished)
+            Engine.main(context) { $0.onPasting(pasting) }
         }
         callbacks.color = { context, id, isFound, hue, chroma, lightness in
             Engine.main(context) { $0.onColor(id, isFound ? (hue, chroma, lightness) : nil) }
@@ -418,13 +524,29 @@ final class Engine {
     }
     /// What this film is printed on if nothing else is chosen.
     func usualPaper(of film: String) -> Stock? { handle.flatMap { tt_film_paper($0, film) }.map { Stock($0.pointee) } }
+    /// The lenses that can be chosen for this photo. This takes up to a second.
+    func lenses(for photo: Int32) -> [Lens] {
+        guard let handle else { return [] }
+        final class All { var lenses: [Lens] = [] }
+        let all = All()
+        withExtendedLifetime(all) {
+            tt_lenses(handle, photo, { context, lens in
+                guard let context, let lens = lens?.pointee else { return }
+                Unmanaged<All>.fromOpaque(context).takeUnretainedValue().lenses.append(Lens(lens))
+            }, Unmanaged.passUnretained(all).toOpaque())
+        }
+        return all.lenses.sorted {
+            let order = $0.maker.localizedStandardCompare($1.maker)
+            return order == .orderedSame ? $0.model.localizedStandardCompare($1.model) == .orderedAscending : order == .orderedAscending
+        }
+    }
     /// What will probably move next.
     func focus(_ part: Part) { handle.map { tt_focus_control($0, part.number) } }
     enum Part {
         case control(tt_control), curve(tt_curve)
         case point(Int) // what a point color does
         case range(Int) // and to which colors
-        case lut, film, paper
+        case lut, film, paper, lens
 
         var number: Int32 {
             let curves = Int32(TT_CONTROLS.rawValue), points = curves + Int32(TT_CURVES.rawValue)
@@ -436,6 +558,7 @@ final class Engine {
             case .lut: points + 2 * TT_POINTS
             case .film: points + 2 * TT_POINTS + 1
             case .paper: points + 2 * TT_POINTS + 2
+            case .lens: points + 2 * TT_POINTS + 3
             }
         }
     }
@@ -446,8 +569,12 @@ final class Engine {
     func showRange(of point: Int?) { handle.map { tt_show_range($0, Int32(point ?? -1)) } }
     func setScopes(_ kinds: Int) { handle.map { tt_set_scopes($0, Int32(kinds)) } }
     func showOriginal(_ original: Bool) { handle.map { tt_show_original($0, original) } }
+    /// The photo as it is before the crop.
+    func showWhole(_ whole: Bool) { handle.map { tt_show_whole($0, whole) } }
     /// The light in which this place would be gray, from 0 to 1, or the whole photo.
     func findWhite(at place: CGPoint?) { handle.map { tt_find_white($0, Float(place?.x ?? -1), Float(place?.y ?? -1)) } }
+    /// Lines in the photo that should be upright or level.
+    func findUpright() { handle.map { tt_find_upright($0) } }
     func export(to path: String) { handle.map { tt_export($0, path) } }
     func saveSettings(to path: String) { handle.map { tt_save_settings($0, path) } }
     func focus(_ module: String) { handle.map { tt_focus($0, module) } }
@@ -479,6 +606,24 @@ final class Engine {
         guard let handle, tt_get(handle, module, parameter, &value) else { return nil }
         return value
     }
+
+    // MARK: the look of many photos
+
+    /// What was changed in a photo, for pasteLook().
+    func copyLook(of photo: Int32) -> String {
+        guard let handle, let text = tt_copy_look(handle, photo) else { return "" }
+        defer { free(text) }
+        return String(cString: text)
+    }
+    /// One bit for each panel that has changes in it.
+    static func panels(of look: String) -> UInt32 { tt_look_panels(look) }
+    /// Returns the number of the step that restoreLooks() takes back. What happens comes to onPasting.
+    func pasteLook(_ look: String, _ panels: UInt32, to photos: [Int32]) -> Int32 {
+        handle.map { tt_paste_look($0, photos, Int32(photos.count), look, panels) } ?? 0
+    }
+    func stopPasting() { handle.map { tt_stop_pasting($0) } }
+    func restoreLooks(_ step: Int32, after: Bool) { handle.map { tt_restore_looks($0, step, after) } }
+    func forgetLooks(_ step: Int32) { handle.map { tt_forget_looks($0, step) } }
 
     // MARK: the library
 

@@ -19,6 +19,7 @@
  */
 
 #include "library.h"
+#include "looks.h"
 
 #include "common/collection.h"
 #include "common/colorlabels.h"
@@ -1055,12 +1056,16 @@ void library_free(library_t *l)
 const char *library_begin(library_t *l)
 {
   if(dt_image_get_xmp_mode() != DT_WRITE_XMP_NEVER || !dt_image_ignore_sidecars())
-    return "darktable would use the .xmp files next to the photos";
+    return "Edits by other programs would be used, so the library stays closed.";
   // darktable's own setting can lose the whole library if the program is ended
   // while it writes. data holds the names of the tags.
   sqlite3_exec(_db(), "PRAGMA main.journal_mode = WAL; PRAGMA main.synchronous = NORMAL;"
                       "PRAGMA data.journal_mode = WAL; PRAGMA data.synchronous = NORMAL",
                NULL, NULL, NULL);
+  looks_correct_unchanged();
+  looks_correct_areas();
+  looks_correct_first();
+  looks_correct_light();
   l->busy = l->running = TRUE;
   dt_pthread_create(&l->thread, _run, l);
   return NULL;

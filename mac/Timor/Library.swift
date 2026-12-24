@@ -43,7 +43,7 @@ final class Library: ObservableObject {
     @Published private(set) var favorite: Photo?
     @Published private(set) var challenger: Photo?
     @Published private(set) var survey: [Photo] = []
-    @Published var showsPeaking = false { didSet { pictures.showsPeaking = showsPeaking; refreshPictures() } }
+    @Published var showsPeaking = false { didSet { pictures.marks.peaking = showsPeaking; refreshPictures() } }
     @Published var movesOn = true { didSet { if movesOn != oldValue { save() } } }
 
     @Published var filter = Filter() { didSet { if filter != oldValue { filterChanged() } } }
@@ -94,7 +94,7 @@ final class Library: ObservableObject {
     private var matches: (Photo) -> Bool = { _ in true }
     /// What Cmd+Z takes back, the last one at the end. Marks have their own list
     /// in the engine, in the same order.
-    private enum Step { case marks, rename(Int), edit(photo: Int32, before: Edits, after: Edits) }
+    private enum Step { case marks, rename(Int), edit(photo: Int32, before: Edits, after: Edits), looks(Int32) }
     private var steps: (undo: [Step], redo: [Step]) = ([], [])
     private var data: URL?
     /// Survey shows no more than this: more would be too small to judge.
@@ -114,22 +114,28 @@ final class Library: ObservableObject {
             movesOn = settings.movesOn
             recentTags = settings.recentTags
             filter = settings.filter
-            if let panels = settings.panels { editor.openPanels = Set(panels.compactMap(Editor.Panel.init)) }
+            if let panels = settings.panels {
+                editor.openPanels = Set(panels.compactMap(Editor.Panel.init) + (settings.knowsFrame == nil ? [.frame] : []))
+            }
             if let scopes = settings.scopes { editor.scopes.restore(scopes.compactMap(Scopes.Kind.init)) }
             editor.showsStrip = settings.showsStrip ?? true
         }
         editor.onSettings = { [weak self] in self?.save() }
+        editor.clipping.onChange.append { [weak self] in
+            self?.pictures.marks.clipping = $0
+            self?.refreshPictures()
+        }
         editor.scopes.onSettings = { [weak self] in self?.save() }
         editor.onTouched = { [weak self] in self?.takeKeys() }
         editor.onOpened = { [weak self] in self?.goOn() }
         editor.onStep = { [weak self] id, before, after in
-            guard let self else { return }
-            steps = (steps.undo + [.edit(photo: id, before: before, after: after)], [])
+            self?.push(.edit(photo: id, before: before, after: after))
         }
         editor.standIn = { [weak self] photo in
             if case .image(let image)? = self?.thumbnails[photo.id] { image } else { nil }
         }
         engine.onAdjusted = { [weak self] in self?.adjusted($0, $1, $2) }
+        engine.onPasting = { [weak self] in self?.pasted($0) }
         albums = SmartAlbums(data.appendingPathComponent("smart-albums.json"))
         self.data = data
         patterns = NamePatterns(data.appendingPathComponent("name-patterns.json"))
@@ -192,13 +198,15 @@ final class Library: ObservableObject {
         var movesOn: Bool, recentTags: [String], filter: Filter
         // these came later, so that older files do not have them
         var panels: [String]?, scopes: [String]?, showsStrip: Bool?
+        /// Written since there is a Frame. It begins open.
+        var knowsFrame: Bool?
     }
 
     private func save() {
         guard let data else { return }
         try? JSONEncoder().encode(Settings(movesOn: movesOn, recentTags: recentTags, filter: filter,
                                            panels: Editor.Panel.allCases.filter(editor.openPanels.contains).map(\.rawValue),
-                                           scopes: editor.scopes.shown.map(\.rawValue), showsStrip: editor.showsStrip))
+                                           scopes: editor.scopes.shown.map(\.rawValue), showsStrip: editor.showsStrip, knowsFrame: true))
             .write(to: data.appendingPathComponent("app.json"), options: .atomic)
     }
 
@@ -447,6 +455,12 @@ final class Library: ObservableObject {
     }
 
     func selectAll() {
+        if isEditing, current != nil {
+            selection = Set(stripPhotos)
+            grid?.selectionChanged(reveal: nil)
+            strip.selectionChanged()
+            return count()
+        }
         guard !shown.isEmpty, mode == .grid || mode == .survey else { return }
         selection = Set(lane)
         if current == nil { setCurrent(lane.first) }
@@ -482,6 +496,7 @@ final class Library: ObservableObject {
             isCutOff = photo.map { $0.isRaw && Engine.isCutOff($0.path) } ?? false
         }
         current = photo
+        if isOther { lockEditor() }
         if isOther, isEditing {
             editor.show(photo)
             strip.currentChanged()
@@ -542,6 +557,13 @@ final class Library: ObservableObject {
         goTo(stripPhotos[at - 1 + step])
     }
 
+    /// Width and height as the photo shows. The file knows nothing of a crop.
+    func shape(of photo: Photo) -> CGSize {
+        if photo.edited, case .image(let image)? = thumbnails[photo.id] { return CGSize(width: image.width, height: image.height) }
+        let turned = photo.orientation >= 5
+        return CGSize(width: max(turned ? photo.height : photo.width, 1), height: max(turned ? photo.width : photo.height, 1))
+    }
+
     private func askForThumbnails() {
         switch tab {
         case .adjust, .edit: strip.reload(stripPhotos)
@@ -555,6 +577,7 @@ final class Library: ObservableObject {
 
     /// The engine has stored a photo's adjustments.
     private func adjusted(_ id: Int32, _ isEdited: Bool, _ error: String?) {
+        if isPasting, error == nil { return gather(id, isEdited) }
         guard let place = places[id] else { return }
         if let error { problem = "The changes to \(photos[place].name) could not be stored: \(error). Is the disk full?" }
         if photos[place].edited != isEdited {
@@ -568,6 +591,139 @@ final class Library: ObservableObject {
         showPictures()
         ahead.removeAll { $0.id == id }
         if current?.id == id, !isEdited { loadLarge(photos[place]) }
+    }
+
+    // MARK: looks
+
+    struct CopiedLook {
+        let name: String, text: String
+        /// One bit for each panel: those with changes, and those to paste.
+        let changed: UInt32
+        var panels: UInt32
+
+        /// Frame is mostly about one photo only.
+        init(name: String, text: String) {
+            (self.name, self.text) = (name, text)
+            changed = Engine.panels(of: text)
+            panels = changed & ~Editor.Panel.frame.bit
+        }
+    }
+
+    struct Applying {
+        enum Kind { case paste, reset, undo, redo }
+        let kind: Kind, step: Int32
+        var done = 0, total: Int, changed = 0
+        var problems: [(name: String, reason: String)] = []
+        var finished = false
+    }
+
+    @Published var look: CopiedLook?
+    /// Looks that are on their way to photos, or what became of them.
+    @Published private(set) var applying: Applying?
+    var isPasting: Bool { applying?.finished == false }
+    /// Until these have theirs, nothing else can be changed in them.
+    private var waitForLook: Set<Int32> = [] { didSet { lockEditor() } }
+    private func lockEditor() {
+        let locks = current.map { waitForLook.contains($0.id) } ?? false
+        if editor.isLocked != locks { editor.isLocked = locks }
+    }
+
+    func copyLook() {
+        guard let current else { return }
+        editor.end()
+        look = CopiedLook(name: current.name, text: engine.copyLook(of: current.id))
+    }
+
+    var canPaste: Bool { look.map { $0.panels != 0 } ?? false && !selection.isEmpty && !isPasting && !isRenaming }
+    var canReset: Bool { !isPasting && !isRenaming && photos(selection).contains(where: \.edited) }
+    private func photos(_ ids: Set<Int32>) -> [Photo] { ids.compactMap { places[$0].map { photos[$0] } } }
+
+    /// To all selected photos, as one step.
+    func pasteLook() { if canPaste, let look { apply(look.text, look.panels, .paste) } }
+    func resetLooks() { if !isPasting, !isRenaming { apply("", Editor.Panel.allCases.reduce(0) { $0 | $1.bit }, .reset) } }
+
+    private func apply(_ text: String, _ panels: UInt32, _ kind: Applying.Kind) {
+        editor.end()
+        // what one sees first
+        let ids = selection.sorted { a, b in
+            if a == current?.id || b == current?.id { return a == current?.id && b != a }
+            return (places[a] ?? 0) < (places[b] ?? 0)
+        }
+        guard !ids.isEmpty else { return }
+        closeNotice()
+        let step = engine.pasteLook(text, panels, to: ids)
+        push(.looks(step))
+        applying = Applying(kind: kind, step: step, total: ids.count)
+        waitForLook = Set(ids)
+    }
+
+    private func restoreLooks(_ step: Int32, _ kind: Applying.Kind) {
+        closeNotice()
+        applying = Applying(kind: kind, step: step, total: 0)
+        if let current { waitForLook = [current.id] } // it may be one of them
+        engine.restoreLooks(step, after: kind == .redo)
+    }
+
+    func stopPasting() { engine.stopPasting() }
+
+    private func pasted(_ news: Pasting) {
+        guard var now = applying, now.step == news.step, !now.finished else { return }
+        if let open = news.open, news.photo == editor.opened?.id { editor.take(open) }
+        if news.photo != 0 { waitForLook.remove(news.photo) }
+        (now.done, now.total, now.changed) = (news.done, news.total, news.changed)
+        if let problem = news.problem { now.problems.append((name(of: news.photo), problem)) }
+        now.finished = news.finished
+        guard news.finished else { applying = now; return }
+        waitForLook = []
+        let isStep = now.kind == .paste || now.kind == .reset
+        if isStep, now.changed == 0 { // nothing to undo
+            steps.undo.removeAll { if case .looks(now.step) = $0 { true } else { false } }
+            engine.forgetLooks(now.step)
+        }
+        // where one sees the change there is nothing more to say
+        applying = now.problems.isEmpty && (!isStep || now.total == 1 && now.changed == 1) ? nil : now
+        onPasted(now)
+    }
+    var onPasted: (Applying) -> Void = { _ in } // for the measurements
+
+    /// Many photos with other adjustments: put them together.
+    private var settled: [Int32: Bool] = [:]
+
+    private func gather(_ id: Int32, _ isEdited: Bool) {
+        if settled.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.settle() } }
+        settled[id] = isEdited
+    }
+
+    private func settle() {
+        let all = settled.compactMap { id, isEdited in places[id].map { (id, $0, isEdited) } }
+        settled = [:]
+        var moved = false
+        for (id, place, isEdited) in all where photos[place].edited != isEdited {
+            photos[place].edited = isEdited
+            for path in [\Library.current, \.favorite, \.challenger] where self[keyPath: path]?.id == id { self[keyPath: path] = photos[place] }
+            if isEditing { staying.insert(id) } else { moved = moved || matches(photos[place]) != (shownPlaces[id] != nil) }
+        }
+        revision += 1
+        if moved { arrange() }
+        let ids = Set(all.map(\.0))
+        ids.forEach { pictures.forget($0) }
+        ahead.removeAll { ids.contains($0.id) }
+        thumbnails.renew(photos(ids))
+        showPictures()
+        if let current, ids.contains(current.id), !current.edited { loadLarge(current) }
+    }
+
+    /// Cmd or Shift and a click in the row of photos: that one gets selected too, while this one stays open.
+    func addToOpen(_ id: Int32, upTo: Bool) {
+        guard let current, id != current.id else { return }
+        if upTo, let from = stripPhotos.firstIndex(of: current.id), let to = stripPhotos.firstIndex(of: id) {
+            selection = Set(stripPhotos[min(from, to)...max(from, to)])
+        } else if selection.remove(id) == nil {
+            selection.formUnion([current.id, id])
+        }
+        grid?.selectionChanged(reveal: nil)
+        strip.selectionChanged()
+        count()
     }
 
     // MARK: Export
@@ -650,7 +806,7 @@ final class Library: ObservableObject {
     /// One more step to undo.
     private func step(_ changes: Engine.Changes) {
         guard !changes.isEmpty else { return }
-        steps = (steps.undo + [.marks], [])
+        push(.marks)
         closeNotice()
         onMarked()
     }
@@ -693,8 +849,14 @@ final class Library: ObservableObject {
         takeKeys()
     }
 
-    var canUndo: Bool { !steps.undo.isEmpty && !isRenaming }
-    var canRedo: Bool { !steps.redo.isEmpty && !isRenaming }
+    var canUndo: Bool { !steps.undo.isEmpty && !isRenaming && !isPasting }
+    var canRedo: Bool { !steps.redo.isEmpty && !isRenaming && !isPasting }
+
+    private func push(_ step: Step) {
+        // what can't be done again needs no memory
+        for case .looks(let old) in steps.redo { engine.forgetLooks(old) }
+        steps = (steps.undo + [step], [])
+    }
 
     func undo() {
         if editor.isWaiting { return waiting.append { [weak self] in self?.undo() } }
@@ -703,9 +865,10 @@ final class Library: ObservableObject {
         steps.redo.append(step)
         // where one sees what changes
         if case .edit(let id, let before, let after) = step { return restore(before, from: after, of: id) }
+        if case .looks(let number) = step { return restoreLooks(number, .undo) }
         if tab != .culling { tab = .culling }
         switch step {
-        case .edit: break
+        case .edit, .looks: break
         case .marks: returnTo(engine.undo())
         case .rename(let id): turn(id, to: .old, isStep: true)
         }
@@ -717,9 +880,10 @@ final class Library: ObservableObject {
         guard canRedo, isFree(for: steps.redo.last), let step = steps.redo.popLast() else { return }
         steps.undo.append(step)
         if case .edit(let id, let before, let after) = step { return restore(after, from: before, of: id) }
+        if case .looks(let number) = step { return restoreLooks(number, .redo) }
         if tab != .culling { tab = .culling }
         switch step {
-        case .edit: break
+        case .edit, .looks: break
         case .marks: returnTo(engine.redo())
         case .rename(let id): turn(id, to: .new, isStep: true)
         }
@@ -734,6 +898,7 @@ final class Library: ObservableObject {
 
     func closeNotice() {
         if removed > 0 { removed = 0 }
+        if applying?.finished ?? false { applying = nil }
         if renamed != nil { renamed = nil }
     }
 
@@ -779,7 +944,7 @@ final class Library: ObservableObject {
                 guard let outcome else { return model.changed(source) }
                 if let failure = outcome.failure, !outcome.isStuck { model.failure = failure; return model.look() }
                 self.renaming = nil
-                if outcome.failure == nil { self.steps = (self.steps.undo + [.rename(outcome.record)], []) }
+                if outcome.failure == nil { self.push(.rename(outcome.record)) }
                 self.took(outcome)
             }
         }

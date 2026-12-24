@@ -163,7 +163,7 @@ final class CurveGraph: NSView {
     }
 
     private var captions: [(String, isRight: Bool, at: Float?)] {
-        if curve.isTone { return axis.isHDR ? [("Black", false, nil), ("White", false, 1), ("16 × white", true, nil)] : [("Black", false, nil), ("White", true, nil)] }
+        if curve.isTone { return axis.isHDR ? [("Black", false, nil), ("White", false, 1), ("4 stops over white", true, nil)] : [("Black", false, nil), ("White", true, nil)] }
         if curve.isRing { return [] }
         return curve == .lumSat ? [("Dark", false, nil), ("Bright", true, nil)] : [("Gray", false, nil), ("Colorful", true, nil)]
     }

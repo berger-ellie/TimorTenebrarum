@@ -68,6 +68,21 @@ static void measure(double stops[FIELDS])
   }
 }
 
+/* as the eye sees it, 0 for black and 1 for white */
+static double seen(const double stops)
+{
+  return tt_curve_from_light(GRAY * exp2(stops));
+}
+
+/* the same between the fields, by straight lines */
+static double seen_at(const double *values, const double x)
+{
+  int k = 1;
+  while(k < FIELDS - 1 && seen(stops_of(k)) < x) k++;
+  const double from = seen(stops_of(k - 1)), to = seen(stops_of(k));
+  return values[k - 1] + (x - from) / (to - from) * (values[k] - values[k - 1]);
+}
+
 static void curves(void)
 {
   tt_adjust a = { 0 };
@@ -87,16 +102,17 @@ static void curves(void)
     b.values[sliders[s / 2]] = s % 2 ? 100 : -100;
     set(&b);
     measure(now);
-    for(int k = 0; k < FIELDS; k++) alone[s][k] = now[k] - plain[k];
+    // Highlights and Shadows in stops, Whites and Blacks as they are seen
+    for(int k = 0; k < FIELDS; k++) alone[s][k] = s < 4 ? now[k] - plain[k] : seen(now[k]) - seen(plain[k]);
   }
   if(verbose)
   {
-    printf("   stops   highlights       shadows        whites        blacks   at -100 and 100\n");
+    printf("   stops   highlights       shadows       seen    whites        blacks   at -100 and 100\n");
     for(int k = 0; k < FIELDS; k++)
-      printf("  %+5.2f  %+6.2f %+6.2f  %+6.2f %+6.2f  %+6.2f %+6.2f  %+6.2f %+6.2f\n", stops_of(k),
-             alone[0][k], alone[1][k], alone[2][k], alone[3][k], alone[4][k], alone[5][k], alone[6][k], alone[7][k]);
+      printf("  %+5.2f  %+6.2f %+6.2f  %+6.2f %+6.2f  %6.3f  %+6.3f %+6.3f  %+6.3f %+6.3f\n", stops_of(k),
+             alone[0][k], alone[1][k], alone[2][k], alone[3][k], seen(plain[k]), alone[4][k], alone[5][k], alone[6][k], alone[7][k]);
   }
-  // each in its own part of the range, middle gray does not move
+  // each in its own part of the range, and middle gray stays
   for(int k = 0; k < FIELDS; k++)
   {
     const double x = stops_of(k);
@@ -104,11 +120,25 @@ static void curves(void)
     {
       const bool bright = s < 2 || (s >= 4 && s < 6);
       if(bright ? x < -0.6 : x > 0.6)
-        CHECK(fabs(alone[s][k]) < 0.06, "slider %d leaves %+.2f stops alone: %+.3f", s / 2, x, alone[s][k]);
-      if(fabs(x) < 0.18) CHECK(fabs(alone[s][k]) < 0.05, "slider %d leaves middle gray alone: %+.3f", s / 2, alone[s][k]);
+        CHECK(fabs(alone[s][k]) < (s < 4 ? 0.06 : 0.004), "slider %d leaves %+.2f stops alone: %+.3f", s / 2, x, alone[s][k]);
+      if(fabs(x) < 0.18) CHECK(fabs(alone[s][k]) < (s < 4 ? 0.15 : 0.004), "slider %d hardly moves middle gray: %+.3f", s / 2, alone[s][k]);
     }
   }
-  // all 81 combinations of -100, 0 and 100: what is brighter stays brighter
+  // what all of it does: 1.9 stops, and see curves.c
+  for(int s = 0; s < 4; s++)
+  {
+    double most = 0;
+    for(int k = 0; k < FIELDS; k++) most = fmax(most, fabs(alone[s][k]));
+    CHECK(most > 1.8 && most < 2.0, "slider %d does %.2f stops", s / 2, most);
+  }
+  static const struct { int slider; double x, change; } ends[] = {
+    { 4, 1.0, -0.18 }, { 5, 1.0, 0.22 }, { 5, 0.86, 0.134 }, { 6, 0.1, -0.1 }, { 6, 0.25, -0.0566 }, { 7, 0.125, 0.14 } };
+  for(size_t k = 0; k < sizeof(ends) / sizeof(ends[0]); k++)
+  {
+    const double is = seen_at(alone[ends[k].slider], ends[k].x);
+    CHECK(fabs(is - ends[k].change) < 0.012, "slider %d changes %.3f by %+.3f, not %+.3f", ends[k].slider / 2, ends[k].x, ends[k].change, is);
+  }
+  // all 81 combinations of -100, 0 and 100: what is brighter stays brighter, but what is all black
   double flattest = INFINITY, steepest = 0;
   int flat[4] = { 0 }, steep[4] = { 0 };
   for(int n = 0; n < 81; n++)
@@ -121,8 +151,9 @@ static void curves(void)
     double least = INFINITY, most = 0;
     for(int k = 1; k < FIELDS; k++)
     {
+      if(seen(now[k - 1]) < 0.008) continue; // 2 of 255, less than darktable's curve tells apart
       least = fmin(least, (now[k] - now[k - 1]) / EACH);
-      most = fmax(most, (now[k] - now[k - 1]) / EACH);
+      if(seen(now[k - 1]) > 0.02) most = fmax(most, (now[k] - now[k - 1]) / EACH);
     }
     if(least < flattest) { flattest = least; memcpy(flat, v, sizeof(v)); }
     if(most > steepest) { steepest = most; memcpy(steep, v, sizeof(v)); }
@@ -268,13 +299,22 @@ static void random_values(tt_adjust *a, const unsigned seed)
     tt_control_name(c, &low, &high);
     const float r = random() / (float)RAND_MAX;
     a->values[c] = low + r * (high - low);
-    if(high - low == 1) a->values[c] = 1; // panels on
+    if(high - low == 1 && c != TT_CROP_X && c != TT_CROP_Y) a->values[c] = 1; // panels on
   }
   a->values[TT_BLACK_AND_WHITE] = seed % 3 == 0;
   a->values[TT_HDR] = 0;
   a->values[TT_TONE] = 1 + seed % 3;
   a->values[TT_GRAY_TONE] = seed % 4;
   a->values[TT_GRAY_LAST] = seed % 2;
+  a->values[TT_TURN] = seed % 8;
+  a->values[TT_CROP_SHAPE] = seed % 4;
+  // ordinary shapes, not strips, so that most of the photo is there to be compared
+  a->values[TT_SHAPE_WIDTH] = 2 + seed % 3;
+  a->values[TT_SHAPE_HEIGHT] = 3;
+  a->values[TT_CROP_ASPECT] = 0.6f + 0.3f * (seed % 5);
+  a->values[TT_CROP_SIZE] = 0.7f + 0.1f * (seed % 4);
+  a->values[TT_STRAIGHTEN] /= 5; // and at most 9 degrees
+  a->values[TT_LENS_FOCAL] = 0; // for a lens that was chosen
   a->values[TT_PRESERVE_COLOR] = seed / 2 % 3;
   a->values[TT_SOFTNESS] = seed % 4 ? 25 * (seed % 4) : 0;
   // about half of the curves, and some point colors
@@ -310,6 +350,35 @@ static bool equal(const tt_adjust *a, const tt_adjust *b)
   return !memcmp(a->values, b->values, sizeof(a->values)) && !memcmp(a->points, b->points, sizeof(a->points));
 }
 
+/* The first thing that is changed in a photo can be taken back later, too, whatever it is. */
+static void first_changes(const char *path, const tt_adjust *start, const tt_frame *before)
+{
+  static const struct { const char *what; tt_control control; float value; } FIRSTS[] = {
+    { "contrast", TT_CONTRAST, 30 }, { "another tone mapping", TT_TONE, TT_AGX }, { "a turn", TT_TURN, 5 }, { "exposure", TT_EXPOSURE, 1 } };
+  for(size_t k = 0; k < sizeof(FIRSTS) / sizeof(*FIRSTS); k++)
+  {
+    if(!photo.raw && k < 2) continue; // it has no tone mapping to begin with
+    const char *what = FIRSTS[k].what;
+    tt_adjust a = *start;
+    a.values[FIRSTS[k].control] = FIRSTS[k].value;
+    set(&a);
+    tt_frame *with = tt_frame_retain(last);
+    tt_close(e);
+    tt_wait(e);
+    open_photo(path);
+    CHECK(!memcmp(&photo.adjust, &a, sizeof(a)) && !memcmp(&photo.start, start, sizeof(a)), "first %s: the values are there again", what);
+    CHECK(difference(with, last, NULL) == 0, "first %s: opened again, the picture is the same", what);
+    set(start);
+    CHECK(difference(before, last, NULL) == 0, "first %s: taken back, the photo is as it was", what);
+    CHECK(edited == 0, "first %s: and does not count as edited", what);
+    tt_close(e);
+    tt_wait(e);
+    open_photo(path);
+    CHECK(difference(before, last, NULL) == 0, "first %s: nor is anything of it left when it is opened again", what);
+    tt_frame_release(with);
+  }
+}
+
 static void a_photo(const char *path)
 {
   double mean;
@@ -319,6 +388,7 @@ static void a_photo(const char *path)
   printf("%s: %s, as shot %.0f K %+.0f\n", name, photo.raw ? "raw" : "finished", start.values[TT_TEMPERATURE], start.values[TT_TINT]);
   CHECK(!memcmp(&photo.adjust, &start, sizeof(start)), "a new photo has no changes");
   tt_frame *before = tt_frame_retain(last);
+  first_changes(path, &start, before);
 
   // choosing what the camera chose does not change the picture
   tt_adjust a = start;
@@ -350,11 +420,15 @@ static void a_photo(const char *path)
     if(c == TT_GRAIN_SIZE) a.values[TT_GRAIN] = 100;
     if(c == TT_VIGNETTE_SIZE || c == TT_VIGNETTE_SOFTNESS) a.values[TT_VIGNETTE] = 100;
     if(c == TT_LUT_STRENGTH || (c >= TT_FILM_EXPOSURE && c <= TT_PRINT_TINT)) continue; // see finish_test.c
+    if(c == TT_LENS_FOCAL) continue; // only for a lens that was chosen: see frame_test.c
+    if(c == TT_FRAME) a.values[TT_STRAIGHTEN] = 5;
+    if(c == TT_SHAPE_WIDTH || c == TT_SHAPE_HEIGHT) a.values[TT_CROP_SHAPE] = TT_SHAPE_FIXED;
+    if(c >= TT_CROP_ASPECT && c <= TT_CROP_Y) { a.values[TT_CROP_SHAPE] = TT_SHAPE_FREE; a.values[TT_CROP_SIZE] = 0.5f; }
     if(c == TT_PRESENCE || c == TT_FINISH) a.values[TT_TEXTURE] = a.values[TT_DEHAZE] = a.values[TT_NOISE] = a.values[TT_GRAIN] = 50;
     if(high - low == 1 && start.values[c] == 1) a.values[TT_EXPOSURE] = a.values[TT_SATURATION] = 1, a.values[TT_WHITE_CHOSEN] = 1, a.values[TT_TEMPERATURE] = 9000;
     set(&a);
     tt_frame *without = tt_frame_retain(last);
-    a.values[c] = high - low == 1 ? 1 - start.values[c] : c == TT_PRESERVE_COLOR ? TT_EACH_COLOR : c == TT_NOISE_BRIGHTNESS || c == TT_NOISE_COLOR ? 0 : c == TT_TONE || c == TT_GRAY_TONE ? TT_AGX : low + 0.8f * (high - low);
+    a.values[c] = c == TT_CROP_X || c == TT_CROP_Y ? 0.8f : high - low == 1 ? 1 - start.values[c] : c == TT_PRESERVE_COLOR ? TT_EACH_COLOR : c == TT_NOISE_BRIGHTNESS || c == TT_NOISE_COLOR ? 0 : c == TT_TONE || c == TT_GRAY_TONE ? TT_AGX : low + 0.8f * (high - low);
     set(&a);
     CHECK(difference(without, last, &mean) > 0 && mean > 0.0001, "%s changes the picture: %.4f on average", control, mean);
     tt_frame_release(without);
@@ -369,11 +443,17 @@ static void a_photo(const char *path)
   {
     random_values(&a, seed);
     if(!photo.raw) a.values[TT_TONE] = TT_AS_IN_FILE;
+    // the original has the same crop and stands the same way
+    tt_adjust framed = start;
+    for(int c = TT_FRAME; c < TT_CONTROLS; c++) framed.values[c] = a.values[c];
+    set(&framed);
+    tt_frame *original = tt_frame_retain(last);
     set(&a);
     tt_frame *mine = tt_frame_retain(last);
     tt_show_original(e, true);
     tt_wait(e);
-    CHECK(difference(before, last, NULL) == 0 && last->original, "the original is shown");
+    CHECK(difference(original, last, NULL) == 0 && last->original, "the original is shown, with the crop: %g", difference(original, last, NULL));
+    tt_frame_release(original);
     tt_show_original(e, false);
     tt_wait(e);
     CHECK(difference(mine, last, NULL) == 0 && !last->original, "and the changes again");
@@ -381,7 +461,8 @@ static void a_photo(const char *path)
     tt_wait(e);
     open_photo(path);
     CHECK(equal(&photo.adjust, &a) && equal(&photo.start, &start), "all values are stored");
-    CHECK(difference(mine, last, NULL) == 0, "opened again it looks the same: %g", difference(mine, last, NULL));
+    // haze is looked for in pieces that depend on how fast they go, which can move a pixel by one step of its 16 bits
+    CHECK(difference(mine, last, NULL) <= (a.values[TT_DEHAZE] != 0 ? 1.0 / 1024 : 0), "opened again it looks the same: %g", difference(mine, last, NULL));
     tt_frame_release(mine);
   }
   // a place that was picked becomes neutral

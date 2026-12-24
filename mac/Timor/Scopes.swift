@@ -19,6 +19,15 @@ import TimorBridge
 final class Scopes: ObservableObject {
     enum Kind: String, CaseIterable, Codable {
         case histogram = "Histogram", waveform = "Waveform", parade = "Parade", vectorscope = "Vectorscope"
+
+        var line: String {
+            switch self {
+            case .histogram: "How much of the photo is dark, medium and bright."
+            case .waveform: "How bright the photo is, from its left side to its right."
+            case .parade: "How bright red, green and blue are, each from left to right."
+            case .vectorscope: "Which colors are in the photo. Farther out is stronger."
+            }
+        }
     }
 
     /// One or two, in the order they were chosen.
@@ -226,11 +235,44 @@ private final class Painter: @unchecked Sendable {
     }
 }
 
+/// If photos show where they have lost all detail. One switch for all tabs.
+@MainActor
+final class Clipping: ObservableObject {
+    @Published var isShown = false { didSet { if isShown != oldValue { onChange.forEach { $0(isShown) } } } }
+    var onChange: [(Bool) -> Void] = []
+
+    func toggle() { isShown.toggle() }
+}
+
 // MARK: on screen
+
+/// The switch, and while it is on what the two colors mean.
+struct ClippingSwitch: View {
+    @ObservedObject var clipping: Clipping
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button("Show clipping") { clipping.toggle() }.buttonStyle(SmallButton(isOn: clipping.isShown)).focusable(false).fixedSize()
+                .help("Mark where the photo has no detail left, because it is too bright or too dark (J)")
+            if clipping.isShown {
+                name("Too bright", ClippingColor.tooBright)
+                name("Too dark", ClippingColor.tooDark)
+            }
+        }
+    }
+
+    private func name(_ words: String, _ color: CGColor) -> some View {
+        HStack(spacing: 5) {
+            RoundedRectangle(cornerRadius: 2).fill(Color(cgColor: color)).frame(width: 11, height: 11).accessibilityHidden(true)
+            Text(words).font(.system(size: 12)).foregroundStyle(Color.primaryText).lineLimit(1).fixedSize()
+        }
+    }
+}
 
 /// The names to choose from, and below them the one or two that are on.
 struct ScopesView: View {
     @ObservedObject var scopes: Scopes
+    let clipping: Clipping
     /// Less on a small window, so that the panels have room.
     let height: Double
 
@@ -257,6 +299,11 @@ struct ScopesView: View {
                     .frame(height: kind == .vectorscope ? height * 1.5 : height)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
                     .accessibilityElement(children: .ignore).accessibilityLabel(kind.rawValue)
+                note(kind.line).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack(spacing: 0) {
+                ClippingSwitch(clipping: clipping)
+                Spacer(minLength: 0)
             }
         }
         .padding(14)

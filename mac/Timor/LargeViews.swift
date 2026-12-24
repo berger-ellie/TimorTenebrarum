@@ -18,21 +18,33 @@ private struct PictureBar<Extra: View>: View {
     @ViewBuilder var extra: Extra
 
     var body: some View {
-        HStack(spacing: 8) {
-            if hasSteps {
-                Button("Previous") { library.move(by: -1) }.buttonStyle(SmallButton())
-                Button("Next") { library.move(by: 1) }.buttonStyle(SmallButton())
-            }
-            extra
-            Spacer()
-            Button("Fit") { zoom.set(nil) }.buttonStyle(SmallButton(isOn: zoom.isFit)).help("The whole photo (Z)")
-            Button("100%") { zoom.set(1) }.buttonStyle(SmallButton(isOn: !zoom.isFit)).help("Every pixel of the photo (Z)")
-            Button("Focus peaking") { library.showsPeaking.toggle() }
-                .buttonStyle(SmallButton(isOn: library.showsPeaking)).help("Paint green what is sharp (P)").padding(.leading, 8)
+        // in two rows if a small window has no room for all the words
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { steps; Spacer(); looks }.frame(height: 44)
+            VStack(spacing: 8) {
+                HStack(spacing: 8) { steps; Spacer() }
+                HStack(spacing: 8) { looks; Spacer() }
+            }.padding(.vertical, 9)
         }
         .focusable(false)
-        .padding(.horizontal, 12).frame(height: 44)
+        .padding(.horizontal, 12)
         .background(Color.bar)
+    }
+
+    @ViewBuilder private var steps: some View {
+        if hasSteps {
+            Button("Previous") { library.move(by: -1) }.buttonStyle(SmallButton())
+            Button("Next") { library.move(by: 1) }.buttonStyle(SmallButton())
+        }
+        extra
+    }
+
+    @ViewBuilder private var looks: some View {
+        Button("Fit") { zoom.set(nil) }.buttonStyle(SmallButton(isOn: zoom.isFit)).help("The whole photo (Z)")
+        Button("100%") { zoom.set(1) }.buttonStyle(SmallButton(isOn: !zoom.isFit)).help("Every pixel of the photo (Z)")
+        Button("Focus peaking") { library.showsPeaking.toggle() }
+            .buttonStyle(SmallButton(isOn: library.showsPeaking)).help("Paint green what is sharp (P)").padding(.leading, 8)
+        ClippingSwitch(clipping: library.editor.clipping)
     }
 }
 
@@ -185,8 +197,7 @@ struct SurveyView: View {
             let height = (size.height - Double(rows - 1) * Self.gap) / Double(rows) - Self.caption
             guard width > 0, height > 0 else { return 0 }
             return photos.reduce(0) { sum, photo in
-                let turned = photo.orientation >= 5, w = Double(max(turned ? photo.height : photo.width, 1))
-                let h = Double(max(turned ? photo.width : photo.height, 1)), scale = min(width / w, height / h)
+                let shape = library.shape(of: photo), w = shape.width, h = shape.height, scale = min(width / w, height / h)
                 return sum + w * h * scale * scale
             }
         }

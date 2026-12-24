@@ -31,11 +31,15 @@ struct AdjustView: View {
                 VStack(spacing: 0) {
                     ZStack {
                         Color.window
-                        if let view = editor.view { PhotoHolder(view: view) } else { words("This Mac’s graphics can’t show photos here") }
+                        if let view = editor.view, let crop = editor.crop {
+                            PhotoHolder(view: view)
+                            CropHolder(view: crop)
+                        } else { words("This Mac’s graphics can’t show photos here") }
                         if library.current == nil { words("No photo is selected", "Choose one in Culling.") }
                         else if let problem = editor.problem { words(problem) }
                     }
                     .overlay(alignment: .bottom) { notice }
+                    .overlay(alignment: .top) { if let news = library.applying { LookStrip(library: library, news: news) } }
                     .clipped()
                     if editor.showsStrip {
                         Rectangle().fill(Color.border).frame(height: 1)
@@ -43,7 +47,7 @@ struct AdjustView: View {
                     }
                 }
                 Rectangle().fill(Color.border).frame(width: 1)
-                Group { if editor.isLocal { EditSidebar(editor: editor, areas: editor.areas, retouching: editor.retouching) } else { AdjustSidebar(editor: editor) } }
+                Group { if editor.isLocal { EditSidebar(editor: editor, areas: editor.areas, retouching: editor.retouching) } else { AdjustSidebar(library: library, editor: editor) } }
                     .frame(width: isWide ? min(600, max(330, area.size.width * 0.5)) : 330)
             } }
         }
@@ -54,7 +58,7 @@ struct AdjustView: View {
 
     @ViewBuilder private var notice: some View {
         if let text = editor.notice {
-            Notice(text: text, button: editor.picking == nil ? nil : "Stop picking") { editor.stopPicking() }
+            Notice(text: text, button: editor.picking == nil ? nil : editor.picking == .level ? "Stop drawing" : "Stop picking") { editor.stopPicking() }
         } else if editor.isLocal {
             ToolNotice(areas: editor.areas)
         }
@@ -153,7 +157,7 @@ private struct AdjustBar: View {
                     .help("HDR shows the photo’s highlights brighter than normal white, as far as this screen can. It is remembered for each photo.")
             }
             Choice(values: [(true, "Fit"), (false, "100%")], selected: editor.isFit, width: 52) { _ in editor.toggleZoom() }
-                .help("Click the photo to switch (Z)")
+                .disabled(editor.isCropping).help("Click the photo to switch (Z)")
             Button(editor.showsStrip ? "Hide photos" : "Show photos") { editor.showsStrip.toggle() }.buttonStyle(SmallButton())
         }
         .focusable(false)
@@ -169,12 +173,15 @@ private struct AdjustBar: View {
 // MARK: the panels
 
 private struct AdjustSidebar: View {
+    let library: Library
     @ObservedObject var editor: Editor
 
     var body: some View {
         GeometryReader { area in
             VStack(spacing: 0) {
-                ScopesView(scopes: editor.scopes, height: min(max(area.size.height * 0.16, 80), 140))
+                ScopesView(scopes: editor.scopes, clipping: editor.clipping, height: min(max(area.size.height * 0.16, 80), 140))
+                Rectangle().fill(Color.border).frame(height: 1)
+                LookButtons(library: library).padding(.horizontal, 14).padding(.vertical, 9)
                 Rectangle().fill(Color.border).frame(height: 1)
                 ScrollView {
                     VStack(spacing: 0) {
@@ -183,6 +190,7 @@ private struct AdjustSidebar: View {
                             Rectangle().fill(Color.border).frame(height: 1)
                         }
                     }
+                    .disabled(editor.isLocked).opacity(editor.isLocked ? 0.45 : 1)
                 }
             }
         }
@@ -219,6 +227,7 @@ struct PanelView: View {
             if isOpen {
                 VStack(alignment: .leading, spacing: 8) {
                     switch panel {
+                    case .frame: FramePanel(editor: editor)
                     case .whiteBalance: WhitePanel(editor: editor)
                     case .light: LightPanel(editor: editor)
                     case .presence: PresencePanel(editor: editor)
@@ -340,6 +349,11 @@ private struct LightPanel: View {
 
     private static let tones: [(value: tt_tone, name: String)] = [(TT_SMOOTH, "Smooth"), (TT_FILMIC, "Filmic"), (TT_AGX, "AgX")]
     private static let inFile = "As in the file"
+    /// What sets them apart, measured on a chart of six colors and gray.
+    private static let lines = [
+        "Smooth": "Strong colors that fade slowly to white in very bright parts.",
+        "Filmic": "Softer contrast and calmer colors. Bright colors last longer, but white comes sooner.",
+        "AgX": "Much like Smooth, but bright colors turn pale sooner."]
 
     private var tone: String {
         Self.tones.first { Float($0.value.rawValue) == editor.adjust[editor.toneControl] }?.name ?? Self.inFile
@@ -357,8 +371,8 @@ private struct LightPanel: View {
             .disabled(hasNone).opacity(hasNone ? 0.45 : 1)
         ControlSlider(editor: editor, name: "Highlights", control: TT_HIGHLIGHTS, help: "Bright parts, like a sky.")
         ControlSlider(editor: editor, name: "Shadows", control: TT_SHADOWS, help: "Dark parts that still have detail.")
-        ControlSlider(editor: editor, name: "Whites", control: TT_WHITES, help: "The very brightest parts.")
-        ControlSlider(editor: editor, name: "Blacks", control: TT_BLACKS, help: "The very darkest parts.")
+        ControlSlider(editor: editor, name: "Whites", control: TT_WHITES, help: "The bright end of the photo. To the right bright parts become white, to the left they turn gray.")
+        ControlSlider(editor: editor, name: "Blacks", control: TT_BLACKS, help: "The dark end of the photo. To the left dark parts become black, to the right they get lighter.")
     }
 
     @ViewBuilder private func toneMapping(_ names: [(value: tt_tone, name: String)], _ isReady: Bool, _ isFilm: Bool) -> some View {
@@ -373,7 +387,7 @@ private struct LightPanel: View {
         .disabled(!isReady || isFilm)
         if isReady, isFilm {
             note("The film look “\(editor.film?.name ?? "")” takes the place of Tone mapping and Contrast. They come back as they were when you choose None under Detail and finish.")
-        } else if isReady, tone == Self.inFile { note("This picture was finished before, so it has no tone mapping of ours, and Contrast has nothing to work on. Choose one to use it.") }
+        } else if isReady, tone == Self.inFile { note("This picture was finished before, so it has no tone mapping of ours, and Contrast has nothing to work on. Choose one to use it.") } else if isReady, let line = Self.lines[tone] { note(line) }
     }
 }
 

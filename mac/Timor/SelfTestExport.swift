@@ -345,4 +345,97 @@ extension SelfTest {
         })
         check("all photos count as exported", library.allShown.prefix(count).allSatisfy(\.exported))
     }
+
+    // MARK: from the import to finished files
+
+    /// What one does with a shoot: stars with the keys, one photo adjusted with the mouse, its look for the others,
+    /// a few of them cropped, and JPEGs in full size and for the web. Says numbers only, no names.
+    func wholeShoot() async {
+        library.filter = Filter()
+        await go(.culling)
+        let all = library.shown.count
+        guard all > 9, queue.jobs.isEmpty else { return check("ten photos and an empty queue", false) }
+        var start = CACurrentMediaTime()
+        func took(_ what: String) { say("\(what): \(text(CACurrentMediaTime() - start, 1)) s"); start = CACurrentMediaTime() }
+
+        // two of three get stars, every tenth is rejected
+        library.movesOn = true // to the next photo by itself
+        library.select(library.photo(at: 0).id); library.show(.single); await settle()
+        for k in 0..<all {
+            _ = await wait(10) { self.pane(self.library.current?.id) != nil }
+            press(k % 10 == 9 ? "x" : k % 3 == 2 ? "0" : "3"); await pause(0.1)
+        }
+        await settle()
+        took("culling \(all) photos with the keys")
+        library.show(.grid)
+        library.filter.stars = 3; await settle()
+        let chosen = library.shown.count
+        check("\(chosen) photos have stars", chosen == (0..<all).filter { $0 % 10 != 9 && $0 % 3 != 2 }.count)
+
+        // one of them in Adjust
+        library.select(library.photo(at: 0).id)
+        await go(.adjust)
+        guard await ready() else { return check("a photo is open", false) }
+        await openEverything()
+        for (name, value) in [("Exposure", 0.4), ("Contrast", 15), ("Highlights", -30), ("Shadows", 25), ("Vibrance", 15), ("Clarity", 15), ("Noise reduction", 30), ("Sharpening", 25)] as [(String, Float)] {
+            guard let track = track(name) else { check("slider \(name) is there", false); continue }
+            track.scrollToVisible(track.bounds); await pause(0.1)
+            await drag(track, to: value); _ = await ready(8)
+        }
+        took("adjusting the first")
+        library.copyLook()
+        await go(.culling)
+        library.selectAll(); await settle()
+        guard let paste = await applied({ library.pasteLook() }, 600) else { return check("pasting ends", false) }
+        check("its look is on the \(paste.news.changed) others", paste.news.changed == chosen - 1 && paste.news.problems.isEmpty)
+        took("pasting")
+
+        // every fifth gets a crop of its own, and straight lines
+        var sizes: [Int32: CGSize] = [:]
+        for k in stride(from: 0, to: chosen, by: 5) {
+            await go(.culling)
+            library.select(library.photo(at: k).id)
+            await go(.adjust)
+            guard await ready() else { check("photo \(k + 1) opens", false); continue }
+            editor.use(k % 2 == 0 ? .fixed(4, 5) : .fixed(1, 1)); await settle()
+            if let track = track("Straighten") { track.scrollToVisible(track.bounds); await drag(track, to: Float(k % 4) - 1.5) }
+            _ = await ready()
+            if let box = editor.outline?.box { sizes[library.photo(at: k).id] = box.size }
+        }
+        took("cropping \(sizes.count)")
+
+        // and out
+        await go(.culling)
+        library.selectAll(); await settle()
+        await go(.export)
+        var large = recipe(.full, "Full size", "Full"), web = recipe(.web, "Web", "Web")
+        large.type = .jpeg; large.bits = 8; large.quality = 95; large.space = .srgb
+        web.type = .jpeg
+        queue.setRecipes([large, web]); await settle()
+        start = CACurrentMediaTime()
+        queue.add(library.selected, [large, web]); await settle()
+        var memory = 0.0
+        let isDone = await wait(1500) { memory = max(memory, self.helperMemory); return !self.queue.isBusy && self.queue.jobs.allSatisfy(\.isFinished) }
+        let files = queue.jobs.flatMap(\.files)
+        check("\(files.count) JPEGs are made" + troubles(queue.jobs), isDone && files.count == 2 * chosen && files.allSatisfy { $0.state == .done })
+        let seconds = CACurrentMediaTime() - start
+        took("exporting, \(text(seconds / Double(max(files.count, 1)), 2)) s each, \(text(memory)) MB at most")
+        var wrong = 0, cropped = 0
+        for (job, isWeb) in zip(queue.jobs, [false, true]) {
+            for file in job.files {
+                guard let image = picture(at: file.output) else { wrong += 1; continue }
+                let long = max(image.width, image.height)
+                if isWeb ? long != web.edge : long < 1500 { wrong += 1 }
+                if let size = sizes[file.photo] {
+                    cropped += 1
+                    let isRight = isWeb ? abs(Double(image.width) / Double(image.height) - size.width / size.height) < 0.002
+                        : image.width == Int(size.width) && image.height == Int(size.height)
+                    if !isRight { wrong += 1 }
+                }
+            }
+        }
+        check("every file opens and has its size, \(cropped) of them cropped: \(wrong) wrong", wrong == 0 && cropped == 2 * sizes.count)
+        check("all of them count as exported", (0..<chosen).allSatisfy { library.photo(at: $0).exported })
+        await go(.culling)
+    }
 }

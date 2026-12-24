@@ -26,9 +26,11 @@
 
 #include "adjust.h"
 #include "areas.h"
+#include "crop.h"
 #include "curves.h"
 #include "library.h"
 #include "film.h"
+#include "lens.h"
 #include "lut.h"
 
 #include "common/chromatic_adaptation.h"
@@ -50,10 +52,10 @@ static const struct { const char *name; float low, high, start; } CONTROLS[TT_CO
   [TT_TONE] = { "tone", TT_SMOOTH, TT_AS_IN_FILE, TT_SMOOTH },
   [TT_CONTRAST] = { "contrast", -100, 100, 0 },
   [TT_EXPOSURE] = { "exposure", -4, 4, 0 },
-  [TT_HIGHLIGHTS] = { "highlights", -100, 100, 0 },
-  [TT_SHADOWS] = { "shadows", -100, 100, 0 },
-  [TT_WHITES] = { "whites", -100, 100, 0 },
-  [TT_BLACKS] = { "blacks", -100, 100, 0 },
+  [TT_HIGHLIGHTS] = { "highlights-2", -100, 100, 0 }, // see FIRST
+  [TT_SHADOWS] = { "shadows-2", -100, 100, 0 },
+  [TT_WHITES] = { "whites-2", -100, 100, 0 },
+  [TT_BLACKS] = { "blacks-2", -100, 100, 0 },
   [TT_WHITE_BALANCE] = { "white-balance", 0, 1, 1 },
   [TT_WHITE_CHOSEN] = { "white-chosen", 0, 1, 0 },
   [TT_TEMPERATURE] = { "temperature", 2000, 20000, 5000 },
@@ -114,6 +116,20 @@ static const struct { const char *name; float low, high, start; } CONTROLS[TT_CO
   [TT_PRINT_CONTRAST] = { "print-contrast", -100, 100, 0 },
   [TT_PRINT_WARMTH] = { "print-warmth", -100, 100, 0 },
   [TT_PRINT_TINT] = { "print-tint", -100, 100, 0 },
+  [TT_FRAME] = { "frame", 0, 1, 1 },
+  [TT_LENS] = { "lens", 0, 1, 0 },
+  [TT_LENS_FOCAL] = { "lens-focal", 0, 5000, 0 },
+  [TT_TURN] = { "turn", 0, 7, 0 },
+  [TT_STRAIGHTEN] = { "straighten", -45, 45, 0 },
+  [TT_VERTICAL] = { "vertical", -100, 100, 0 },
+  [TT_HORIZONTAL] = { "horizontal", -100, 100, 0 },
+  [TT_CROP_SHAPE] = { "crop-shape", TT_SHAPE_ORIGINAL, TT_SHAPE_FIXED, TT_SHAPE_ORIGINAL },
+  [TT_SHAPE_WIDTH] = { "shape-width", 0.1, 1000, 1 },
+  [TT_SHAPE_HEIGHT] = { "shape-height", 0.1, 1000, 1 },
+  [TT_CROP_ASPECT] = { "crop-aspect", 0.001, 1000, 1 },
+  [TT_CROP_SIZE] = { "crop-size", 0.001, 2, 1 },
+  [TT_CROP_X] = { "crop-x", 0, 1, 0.5 },
+  [TT_CROP_Y] = { "crop-y", 0, 1, 0.5 },
 };
 
 static const char *CURVES[TT_CURVES] = {
@@ -124,6 +140,7 @@ static const char *CURVES[TT_CURVES] = {
 #define POINT "point-" // and its number from 1
 #define LUT_NAME "lut"
 #define FILM_NAME "film"
+#define LENS_NAME "lens-name"
 #define PAPER_NAME "paper"
 
 /* darktable's own modules, and then the copies in the order they work in. Those
@@ -133,8 +150,9 @@ typedef enum _which_t
 {
   EXPOSURE, TONES, WHITE, COLORS, FILMIC, SIGMOID, AGX, LUM_SAT,
   NOISE, HAZE, DETAILS, SHARPEN, GRAINS, LUT, VIGNETTE, FILM,
+  LENS, PERSPECTIVE, TURN, CROP,
   CHROMA, HUES, SATURATIONS, SELECT, POINTS = SELECT + TT_POINTS, SHOW = POINTS + TT_POINTS, LAST_GRAY,
-  DARKER, CURVE, CHANNELS, BRIGHTER,
+  DARKER, ENDS, CURVE, CHANNELS, BRIGHTER,
   MODULES
 } _which_t;
 #define COPIES CHROMA // the first one
@@ -147,6 +165,7 @@ static const struct { const char *op, *name; } NAMES[MODULES] = {
   [NOISE] = { "denoiseprofile" }, [HAZE] = { "hazeremoval" }, [DETAILS] = { "contrastntexture" },
   [SHARPEN] = { "sharpen" }, [GRAINS] = { "grain" }, [LUT] = { "lut3d" }, [VIGNETTE] = { "vignette" },
   [FILM] = { "spektrafilm" },
+  [LENS] = { "lens" }, [PERSPECTIVE] = { "ashift" }, [TURN] = { "flip" }, [CROP] = { "crop" },
   [CHROMA] = { "satcurvergb", "chroma" },
   [HUES] = { "colorzones", "hue curves" },
   [SATURATIONS] = { "satcurvergb", "saturation curves" },
@@ -156,6 +175,7 @@ static const struct { const char *op, *name; } NAMES[MODULES] = {
   [SHOW] = { "colorbalancergb", "show the range" },
   [LAST_GRAY] = { "channelmixerrgb", "black and white" },
   [DARKER] = { "exposure", "HDR to curve" },
+  [ENDS] = { "rgbcurve", "whites and blacks" },
   [CURVE] = { "rgbcurve", "tone curve" },
   [CHANNELS] = { "rgbcurve", "red, green, blue" },
   [BRIGHTER] = { "exposure", "HDR from curve" },
@@ -175,7 +195,10 @@ struct adjust_t
   gboolean hdr; // the view can be brighter than white
   float scale;  // then the curves' modules go up to this many times white, else 1
   int shown;   // the point color whose range is shown, or -1
+  gboolean whole; // the view shows what is around the crop, too
+  tt_sheet sheet;
   gboolean coarse; // see adjust_refine()
+  gboolean lean, level; // see adjust_lean()
   areas_t *areas;
   struct { dt_iop_module_t *module; gboolean enabled; void *params; dt_develop_blend_params_t blend; } original[MODULES];
 };
@@ -190,7 +213,8 @@ const char *tt_control_name(const tt_control control, float *lowest, float *high
 
 static float _valid(const tt_control c, const float value)
 {
-  return isfinite(value) ? CLAMP(value, CONTROLS[c].low, CONTROLS[c].high) : CONTROLS[c].start;
+  const float valid = isfinite(value) ? CLAMP(value, CONTROLS[c].low, CONTROLS[c].high) : CONTROLS[c].start;
+  return c == TT_TURN || c == TT_CROP_SHAPE ? roundf(valid) : valid;
 }
 
 /* --------------------------------------------------------------- modules */
@@ -333,31 +357,33 @@ void adjust_commit(dt_develop_t *dev, dt_iop_module_t *m, const int basis)
       dev->full.pipe->changed |= DT_DEV_PIPE_SYNCH; // the last entry is not the only new one
       break;
     }
+  // but the photo's own entries stay as they are, or nothing would know any more what it is without changes
+  if((int)g_list_length(dev->history) <= basis) dev->history_sealed = TRUE;
   dt_dev_add_history_item_ext(dev, m, m->enabled, FALSE);
   dt_pthread_mutex_unlock(&dev->history_mutex);
 }
 
 /* ----------------------------------------------------------------- light */
 
-/* Each of the four sliders is a curve of its own from brightness to brightness,
- * in stops from middle gray. Between the two edges its effect grows smoothly
- * from nothing to all of it:
+/* Highlights and Shadows are curves from brightness to brightness, in stops from
+ * middle gray. Between the two edges their effect grows from nothing to all of it:
  *
  *               begins at   all of it from    at 100     flattest part at 100
- *   Highlights      0           +3.2          1.3 stops        0.39
- *   Shadows         0           -3.2          1.4 stops        0.34
- *   Whites        +0.7          +3.2          0.9 stops        0.46
- *   Blacks        -1.5          -4.8          1.0 stop         0.55
+ *   Highlights    -0.3          +3.3         1.9 stops         0.26
+ *   Shadows       +0.3          -3.3         1.9 stops         0.20
  *
- * Shadows gets a little weaker again towards black, so that lifting them does not
- * make black gray. The curves go through each other, Whites and Blacks first.
- * Every one of them rises everywhere, so any combination does too: what is
- * brighter stays brighter. Middle gray never moves.
+ * So middle gray moves by about a tenth of a stop at most, and by nothing in a photo
+ * where one lifts and the other one lowers.
+ *
+ * Shadows gets weaker again towards black, so that lifting them does not make black
+ * gray. Both curves rise everywhere: what is brighter stays brighter.
  *
  * darktable's tone equalizer takes the result at nine brightnesses, one stop
  * apart, and joins them smoothly. It looks at the brightness of a whole area and
  * not of single pixels, and it follows edges. So details keep their contrast and
- * edges get no halo. */
+ * edges get no halo. It can't do more than 2 stops.
+ *
+ * Whites and Blacks come after the tone mapping: see curves_ends_nodes(). */
 #define GRAY 0.1845f
 
 static float _grow(const float x, const float from, const float to)
@@ -366,14 +392,30 @@ static float _grow(const float x, const float from, const float to)
   return t * t * (3.0f - 2.0f * t);
 }
 
-static float _light_curve(const float *v, const float brightness)
+/* The same with a straight part in the middle, which makes it less steep. */
+#define EASE_IN 0.25f
+#define EASE_OUT 0.15f
+static float _rise(const float x, const float from, const float to)
 {
-  float x = brightness;
-  x += 0.009f * v[TT_WHITES] * _grow(x, 0.7f, 3.2f) + 0.010f * v[TT_BLACKS] * _grow(x, -1.5f, -4.8f);
-  x += 0.013f * v[TT_HIGHLIGHTS] * _grow(x, 0.0f, 3.2f)
-    + 0.014f * v[TT_SHADOWS] * _grow(x, 0.0f, -3.2f) * (1.0f - 0.4f * _grow(x, -3.2f, -6.2f));
-  return x - brightness;
+  const float t = CLAMP((x - from) / (to - from), 0.0f, 1.0f), slope = 1.0f / (1.0f - 0.5f * (EASE_IN + EASE_OUT));
+  if(t < EASE_IN) return slope * t * t / (2.0f * EASE_IN);
+  if(t < 1.0f - EASE_OUT) return slope * (t - 0.5f * EASE_IN);
+  return 1.0f - slope * (1.0f - t) * (1.0f - t) / (2.0f * EASE_OUT);
 }
+
+static float _light_curve(const float *v, const float x)
+{
+  return 0.019f * v[TT_HIGHLIGHTS] * _rise(x, -0.3f, 3.3f)
+    + 0.019f * v[TT_SHADOWS] * _rise(x, 0.3f, -3.3f) * (1.0f - 0.4f * _grow(x, -3.3f, -6.3f));
+}
+
+/* In the first version all four worked in the tone equalizer and did much less. What
+ * these numbers of then are now, for below and above 0: on a photo without other
+ * changes it looks the same but for 3 of 100 steps of brightness at most. */
+static const struct { const char *name; tt_control control; float below, above; } FIRST[] = {
+  { "highlights", TT_HIGHLIGHTS, 0.69f, 0.65f }, { "shadows", TT_SHADOWS, 0.72f, 0.74f },
+  { "whites", TT_WHITES, 0.56f, 0.35f }, { "blacks", TT_BLACKS, 0.17f, 0.19f },
+};
 
 static const char *TONE_NODES[9] = { "noise", "ultra_deep_blacks", "deep_blacks", "blacks", "shadows",
                                      "midtones", "highlights", "whites", "speculars" };
@@ -593,6 +635,29 @@ void adjust_valid(tt_adjust *v)
   lut_valid(v->lut);
   _valid_stock(v->film);
   _valid_stock(v->paper);
+  v->lens[TT_NAME - 1] = '\0';
+}
+
+/* the panels' switches, and what else is in them */
+static const struct { tt_panel panel; tt_control power, first, last; } PANELS[] = {
+  { TT_PANEL_LIGHT, TT_LIGHT, TT_TONE, TT_BLACKS },
+  { TT_PANEL_LIGHT, TT_LIGHT, TT_GRAY_TONE, TT_GRAY_CONTRAST },
+  { TT_PANEL_WHITE_BALANCE, TT_WHITE_BALANCE, TT_WHITE_CHOSEN, TT_TINT },
+  { TT_PANEL_COLOR, TT_COLOR, TT_BLACK_AND_WHITE, TT_HIGHS_REACH },
+  { TT_PANEL_COLOR, TT_COLOR, TT_GRAY_RED, TT_GRAY_BLUE },
+  { TT_PANEL_COLOR, TT_COLOR, TT_GRAY_LAST, TT_GRAY_LAST },
+  { TT_PANEL_PRESENCE, TT_PRESENCE, TT_TEXTURE, TT_DEHAZE },
+  { TT_PANEL_FINISH, TT_FINISH, TT_NOISE, TT_PRINT_TINT },
+  { TT_PANEL_FRAME, TT_FRAME, TT_LENS, TT_CROP_Y } };
+
+/* -1 for what only changes the view */
+static int _panel_of(const tt_control c)
+{
+  for(size_t p = 0; p < G_N_ELEMENTS(PANELS); p++)
+    if(c == PANELS[p].power || (c >= PANELS[p].first && c <= PANELS[p].last)) return PANELS[p].panel;
+  return c == TT_TONE_CURVES || c == TT_PRESERVE_COLOR ? TT_PANEL_TONE_CURVES
+    : c == TT_COLOR_CURVES || c == TT_SOFTNESS ? TT_PANEL_COLOR_CURVES
+    : c == TT_POINT_COLOR ? TT_PANEL_POINT_COLOR : -1;
 }
 
 /* whether a part is the same in both */
@@ -602,6 +667,7 @@ static gboolean _same(const tt_adjust *a, const tt_adjust *b, const int part)
   if(part == TT_PART_LUT) return !strcmp(a->lut, b->lut);
   if(part == TT_PART_FILM) return !strcmp(a->film, b->film);
   if(part == TT_PART_PAPER) return !strcmp(a->paper, b->paper);
+  if(part == TT_PART_LENS) return !strcmp(a->lens, b->lens);
   if(part >= TT_PART_RANGE(0)) return a->points[part - TT_PART_RANGE(0)].range == b->points[part - TT_PART_RANGE(0)].range;
   if(part >= TT_PART_POINT(0))
   {
@@ -627,16 +693,8 @@ void adjust_effective(const adjust_t *a, const tt_adjust *from, tt_adjust *to)
 {
   *to = *from;
   float *v = to->values;
-  static const tt_control panels[][3] = { { TT_LIGHT, TT_TONE, TT_BLACKS },
-                                          { TT_LIGHT, TT_GRAY_TONE, TT_GRAY_CONTRAST },
-                                          { TT_WHITE_BALANCE, TT_WHITE_CHOSEN, TT_TINT },
-                                          { TT_COLOR, TT_BLACK_AND_WHITE, TT_HIGHS_REACH },
-                                          { TT_COLOR, TT_GRAY_RED, TT_GRAY_BLUE },
-                                          { TT_COLOR, TT_GRAY_LAST, TT_GRAY_LAST },
-                                          { TT_PRESENCE, TT_TEXTURE, TT_DEHAZE },
-                                          { TT_FINISH, TT_NOISE, TT_PRINT_TINT } };
-  for(size_t p = 0; p < G_N_ELEMENTS(panels); p++)
-    for(int c = panels[p][1]; v[panels[p][0]] == 0.0f && c <= (int)panels[p][2]; c++)
+  for(size_t p = 0; p < G_N_ELEMENTS(PANELS); p++)
+    for(int c = PANELS[p].first; v[PANELS[p].power] == 0.0f && c <= (int)PANELS[p].last; c++)
       v[c] = a->start.values[c];
   if(v[TT_BLACK_AND_WHITE] != 0.0f && v[TT_GRAY_TONE] != 0.0f)
   {
@@ -649,6 +707,8 @@ void adjust_effective(const adjust_t *a, const tt_adjust *from, tt_adjust *to)
 
   if(v[TT_FINISH] == 0.0f || v[TT_LUT_STRENGTH] == 0.0f) to->lut[0] = '\0';
   if(v[TT_FINISH] == 0.0f || !film_find(to->film, FALSE)) to->film[0] = '\0';
+  if(to->film[0]) v[TT_GRAIN] = 0.0f; // it has its own
+  if(v[TT_FRAME] == 0.0f) to->lens[0] = '\0';
 
   const gboolean gray = v[TT_BLACK_AND_WHITE] != 0.0f;
   for(int c = 0; c < TT_CURVES; c++)
@@ -751,6 +811,50 @@ static void _put_exposure(dt_iop_module_t *m, void *params, const float stops)
   _put(m, params, "exposure", stops);
   _put(m, params, "compensate_exposure_bias", FALSE);
   _put(m, params, "compensate_hilite_pres", FALSE);
+}
+
+/* ----------------------------------------------------------------- frame */
+
+static gboolean _is_level(const double rotation, const double vertical, const double horizontal)
+{
+  return fmax(fabs(rotation), fmax(fabs(vertical), fabs(horizontal))) < ADJUST_LEAST_ANGLE;
+}
+
+static gboolean _put_perspective(const adjust_t *a, dt_iop_module_t *m, void *params, const tt_adjust *all)
+{
+  double rotation, vertical, horizontal;
+  crop_straighten(&a->sheet, all, &rotation, &vertical, &horizontal);
+  if(a->lean && _is_level(rotation, vertical, horizontal)) rotation = ADJUST_LEAST_ANGLE;
+  if(rotation == 0.0 && vertical == 0.0 && horizontal == 0.0) return FALSE;
+  _put(m, params, "rotation", rotation);
+  _put(m, params, "lensshift_v", vertical);
+  _put(m, params, "lensshift_h", horizontal);
+  _put(m, params, "cropmode", 0); // the crop is a module of its own here
+  return TRUE;
+}
+
+static gboolean _put_crop(const adjust_t *a, dt_iop_module_t *m, void *params, const tt_adjust *all)
+{
+  tt_outline o;
+  tt_outline_of(&a->sheet, all, &o);
+  if(o.width >= o.whole_width && o.height >= o.whole_height) return FALSE;
+  // it counts whole pixels from these, and cuts off the rest
+  _put(m, params, "cx", o.left ? (o.left + 0.25) / o.whole_width : 0.0);
+  _put(m, params, "cy", o.top ? (o.top + 0.25) / o.whole_height : 0.0);
+  _put(m, params, "cw", fmin(1.0, (o.left + o.width + 0.5) / o.whole_width));
+  _put(m, params, "ch", fmin(1.0, (o.top + o.height + 0.5) / o.whole_height));
+  // with a shape it would make the size a little smaller, but only in exports
+  _put(m, params, "ratio_n", 0);
+  _put(m, params, "ratio_d", 0);
+  return TRUE;
+}
+
+/* if the crop is the one that the photo came with, from a camera set to 16:9 for example */
+static gboolean _is_own_crop(const adjust_t *a, const float *v)
+{
+  for(int c = TT_TURN; c <= TT_CROP_Y; c++)
+    if(v[c] != a->start.values[c]) return FALSE;
+  return TRUE;
 }
 
 /* -------------------------------------------- presence, detail and finish */
@@ -1112,6 +1216,20 @@ static gboolean _settings(const adjust_t *a, const _which_t which, const tt_adju
       _put_exposure(m, params, which == DARKER ? -log2f(scale) : log2f(scale));
       return TRUE;
 
+    case ENDS:
+    {
+      if(!v[TT_WHITES] && !v[TT_BLACKS]) return FALSE;
+      nodes_t n;
+      curves_ends_nodes(v[TT_WHITES], v[TT_BLACKS], scale, &n);
+      _put(m, params, "compensate_middle_grey", FALSE);
+      _put(m, params, "curve_autoscale", 0);
+      // colors stay the same, and none gets brighter than white
+      _put(m, params, "preserve_colors", DT_RGB_NORM_MAX);
+      _put_nodes(m, params, "curve_nodes[%d][%d].%c", "curve_num_nodes[%d]", 0, &n);
+      _put(m, params, "curve_type[0]", 2);
+      return TRUE;
+    }
+
     case CURVE:
     case CHANNELS:
     {
@@ -1140,7 +1258,7 @@ static gboolean _settings(const adjust_t *a, const _which_t which, const tt_adju
       return TRUE;
 
     case TONES:
-      if(!v[TT_HIGHLIGHTS] && !v[TT_SHADOWS] && !v[TT_WHITES] && !v[TT_BLACKS]) return on;
+      if(!v[TT_HIGHLIGHTS] && !v[TT_SHADOWS]) return on;
       for(int k = 0; k < 9; k++)
       {
         // the module takes the length of the RGB vector for the brightness
@@ -1200,7 +1318,16 @@ static gboolean _settings(const adjust_t *a, const _which_t which, const tt_adju
     case DETAILS: return _put_details(m, params, v) || on;
     case SHARPEN: return _put_sharpness(m, params, v) || on;
     case GRAINS: return _put_grain(m, params, v) || on;
-    case VIGNETTE: return _put_vignette(m, params, v) || on;
+    case VIGNETTE: return !a->whole && (_put_vignette(m, params, v) || on);
+
+    case LENS: return v[TT_LENS] != 0.0f && (!all->lens[0] || lens_put(m, params, all->lens, v[TT_LENS_FOCAL]));
+    case PERSPECTIVE: return _put_perspective(a, m, params, all) || on;
+    case TURN:
+      if(v[TT_TURN] != 0.0f) _put(m, params, "orientation", crop_turned(a->sheet.turned, v[TT_TURN]));
+      return on || v[TT_TURN] != 0.0f;
+    case CROP:
+      if(a->whole) return FALSE;
+      return _is_own_crop(a, v) ? on : _put_crop(a, m, params, all);
 
     case LUT:
     {
@@ -1271,12 +1398,31 @@ gboolean adjust_settings(const adjust_t *a, const char *name, const tt_adjust *e
   return on;
 }
 
-gboolean adjust_view(adjust_t *a, const gboolean hdr, const int shown)
+gboolean adjust_view(adjust_t *a, const gboolean hdr, const int shown, const gboolean whole)
 {
-  const gboolean changed = hdr != a->hdr || shown != a->shown;
+  const gboolean changed = hdr != a->hdr || shown != a->shown || whole != a->whole;
+  a->whole = whole;
   a->hdr = hdr;
   a->shown = shown;
   return changed;
+}
+
+const tt_sheet *adjust_sheet(const adjust_t *a)
+{
+  return &a->sheet;
+}
+
+uint64_t adjust_geometry(const adjust_t *a)
+{
+  dt_hash_t hash = DT_INITHASH;
+  for(int k = LENS; k <= CROP; k++)
+  {
+    const dt_iop_module_t *m = a->original[k].module;
+    if(!m || !m->enabled) continue;
+    hash = dt_hash(hash, &k, sizeof(k));
+    hash = dt_hash(hash, m->params, m->params_size);
+  }
+  return hash;
 }
 
 float adjust_scale(const adjust_t *a)
@@ -1289,6 +1435,8 @@ static float _scale_for(const tt_adjust *effective)
   float scale = 1.0f;
   for(int c = 0; c <= TT_CURVE_BLUE; c++)
     if(effective->curves[c].count) scale = fmaxf(scale, curves_tone_scale(&effective->curves[c]));
+  const float whites = effective->values[TT_WHITES], blacks = effective->values[TT_BLACKS];
+  if(whites || blacks) scale = fmaxf(scale, curves_ends_scale(whites, blacks));
   return scale;
 }
 
@@ -1304,6 +1452,9 @@ gboolean adjust_apply(adjust_t *a, const tt_adjust *values, const areas_list_t *
     a->scale = fmaxf(a->scale, _scale_for(&v));
   }
   adjust_effective(a, values, &v);
+  double rotation, vertical, horizontal;
+  crop_straighten(&a->sheet, &v, &rotation, &vertical, &horizontal);
+  a->level = a->lean && _is_level(rotation, vertical, horizontal);
   if(a->hdr) a->scale = fmaxf(a->scale, _scale_for(&v));
   for(int k = 0; k < MODULES; k++)
   {
@@ -1345,6 +1496,18 @@ gboolean adjust_refines(const adjust_t *a)
   return areas_refines(a->areas);
 }
 
+gboolean adjust_lean(adjust_t *a, const gboolean lean)
+{
+  const gboolean changed = lean != a->lean;
+  a->lean = lean;
+  return changed;
+}
+
+gboolean adjust_is_level(const adjust_t *a)
+{
+  return a->level;
+}
+
 gboolean adjust_refine(adjust_t *a, const gboolean fine)
 {
   if(a->coarse == !fine) return FALSE;
@@ -1368,6 +1531,7 @@ static _which_t _which(const adjust_t *a, const tt_adjust *values, const int par
   tt_adjust v;
   if(part == TT_PART_LUT) return LUT;
   if(part == TT_PART_FILM || part == TT_PART_PAPER) return FILM;
+  if(part == TT_PART_LENS) return LENS;
   if(part >= TT_PART_RANGE(0))
   {
     // most point colors find their range themselves, see _blending()
@@ -1390,7 +1554,8 @@ static _which_t _which(const adjust_t *a, const tt_adjust *values, const int par
   switch((tt_control)part)
   {
     case TT_LIGHT: case TT_EXPOSURE: return EXPOSURE;
-    case TT_HIGHLIGHTS: case TT_SHADOWS: case TT_WHITES: case TT_BLACKS: return TONES;
+    case TT_HIGHLIGHTS: case TT_SHADOWS: return TONES;
+    case TT_WHITES: case TT_BLACKS: return ENDS;
     case TT_TONE: case TT_CONTRAST: case TT_GRAY_TONE: case TT_GRAY_CONTRAST:
     {
       const int tone = v.values[TT_TONE];
@@ -1414,6 +1579,11 @@ static _which_t _which(const adjust_t *a, const tt_adjust *values, const int par
     case TT_VIGNETTE: case TT_VIGNETTE_SIZE: case TT_VIGNETTE_SOFTNESS: return VIGNETTE;
     case TT_FILM_EXPOSURE: case TT_FILM_PUSH: case TT_FILM_GLOW: case TT_FILM_GRAIN:
     case TT_PRINT_BRIGHTNESS: case TT_PRINT_CONTRAST: case TT_PRINT_WARMTH: case TT_PRINT_TINT: return FILM;
+    case TT_FRAME: case TT_LENS: case TT_LENS_FOCAL: return LENS;
+    case TT_STRAIGHTEN: case TT_VERTICAL: case TT_HORIZONTAL: return PERSPECTIVE;
+    case TT_TURN: return TURN;
+    case TT_CROP_SHAPE: case TT_SHAPE_WIDTH: case TT_SHAPE_HEIGHT: case TT_CROP_ASPECT: case TT_CROP_SIZE:
+    case TT_CROP_X: case TT_CROP_Y: return CROP;
     default: return COLORS;
   }
 }
@@ -1513,7 +1683,9 @@ static void _add_number(GString *text, const char *before, const float value)
   g_string_append_printf(text, "%s%s", before, number);
 }
 
-char *adjust_as_text(const adjust_t *a, const tt_adjust *values)
+static char *_stored_text(const dt_imgid_t id, int *basis);
+
+char *adjust_look(const adjust_t *a, const tt_adjust *values)
 {
   GString *text = g_string_new(NULL);
   for(int c = 0; c < TT_CONTROLS; c++)
@@ -1538,6 +1710,12 @@ char *adjust_as_text(const adjust_t *a, const tt_adjust *values)
   {
     char *name = g_uri_escape_string(values->lut, "/", TRUE);
     g_string_append_printf(text, "%s" LUT_NAME "=%s", text->len ? " " : "", name);
+    g_free(name);
+  }
+  if(values->lens[0])
+  {
+    char *name = g_uri_escape_string(values->lens, "/|", TRUE);
+    g_string_append_printf(text, "%s" LENS_NAME "=%s", text->len ? " " : "", name);
     g_free(name);
   }
   if(values->film[0]) g_string_append_printf(text, "%s" FILM_NAME "=%s", text->len ? " " : "", values->film);
@@ -1595,6 +1773,12 @@ void adjust_from_text(const char *text, tt_adjust *values)
     *number++ = '\0';
     for(int c = 0; c < TT_CONTROLS; c++)
       if(!strcmp(*p, CONTROLS[c].name)) values->values[c] = _valid(c, g_ascii_strtod(number, NULL));
+    for(size_t k = 0; k < G_N_ELEMENTS(FIRST); k++)
+    {
+      if(strcmp(*p, FIRST[k].name)) continue;
+      const float was = g_ascii_strtod(number, NULL);
+      values->values[FIRST[k].control] = _valid(FIRST[k].control, roundf(was * (was < 0.0f ? FIRST[k].below : FIRST[k].above)));
+    }
     for(int c = 0; c < TT_CURVES; c++)
       if(!strcmp(*p, CURVES[c])) _curve_from_text(number, c, &values->curves[c]);
     if(!strcmp(*p, LUT_NAME))
@@ -1602,6 +1786,12 @@ void adjust_from_text(const char *text, tt_adjust *values)
       char *name = g_uri_unescape_string(number, NULL);
       g_strlcpy(values->lut, name ? name : "", TT_NAME);
       lut_valid(values->lut);
+      g_free(name);
+    }
+    if(!strcmp(*p, LENS_NAME))
+    {
+      char *name = g_uri_unescape_string(number, NULL);
+      g_strlcpy(values->lens, name ? name : "", TT_NAME);
       g_free(name);
     }
     char *stock = !strcmp(*p, FILM_NAME) ? values->film : !strcmp(*p, PAPER_NAME) ? values->paper : NULL;
@@ -1616,6 +1806,94 @@ void adjust_from_text(const char *text, tt_adjust *values)
   g_strfreev(parts);
 }
 
+void adjust_from_look(const adjust_t *a, const char *look, tt_adjust *values)
+{
+  *values = a->start;
+  // one that does not say how is from the first version with curves
+  if(strstr(look, "rgb-curve=")) values->values[TT_PRESERVE_COLOR] = TT_PRESERVE_BY_LOOKS;
+  adjust_from_text(look, values);
+}
+
+uint32_t tt_look_panels(const char *look)
+{
+  uint32_t panels = 0;
+  char **parts = g_strsplit(look, " ", -1);
+  for(char **p = parts; *p; p++)
+  {
+    char *is = strchr(*p, '=');
+    if(!is) continue;
+    *is = '\0';
+    // these two only count if they are chosen, which has a name of its own
+    if(!strcmp(*p, CONTROLS[TT_TEMPERATURE].name) || !strcmp(*p, CONTROLS[TT_TINT].name)) continue;
+    int panel = -1;
+    for(int c = 0; c < TT_CONTROLS && panel < 0; c++)
+      if(!strcmp(*p, CONTROLS[c].name)) panel = _panel_of(c);
+    for(size_t k = 0; k < G_N_ELEMENTS(FIRST); k++)
+      if(!strcmp(*p, FIRST[k].name)) panel = TT_PANEL_LIGHT;
+    for(int c = 0; c < TT_CURVES; c++)
+      if(!strcmp(*p, CURVES[c])) panel = c <= TT_CURVE_CHROMA ? TT_PANEL_TONE_CURVES : TT_PANEL_COLOR_CURVES;
+    if(g_str_has_prefix(*p, POINT) && g_ascii_isdigit((*p)[strlen(POINT)])) panel = TT_PANEL_POINT_COLOR;
+    if(!strcmp(*p, LUT_NAME) || !strcmp(*p, FILM_NAME) || !strcmp(*p, PAPER_NAME)) panel = TT_PANEL_FINISH;
+    if(!strcmp(*p, LENS_NAME)) panel = TT_PANEL_FRAME;
+    if(panel >= 0) panels |= 1u << panel;
+  }
+  g_strfreev(parts);
+  return panels;
+}
+
+void adjust_paste(const adjust_t *a, const tt_adjust *now, const char *look, const uint32_t panels, tt_adjust *to)
+{
+#define PASTES(panel) (panels >> (panel) & 1)
+  tt_adjust from;
+  adjust_from_look(a, look, &from);
+  // a finished picture can be without a tone mapping, but not a raw file
+  if(a->raw && from.values[TT_TONE] == TT_AS_IN_FILE) from.values[TT_TONE] = a->start.values[TT_TONE];
+  if(a->monochrome) from.values[TT_WHITE_CHOSEN] = a->start.values[TT_WHITE_CHOSEN];
+  char name[TT_NAME];
+  if(lens_find(a->original[LENS].module, name) >= TT_LENS_KNOWN)
+  {
+    from.lens[0] = '\0'; // the file knows better
+    from.values[TT_LENS_FOCAL] = 0.0f;
+  }
+  else if(from.lens[0])
+  {
+    if(!lens_put(a->original[LENS].module, NULL, from.lens, from.values[TT_LENS_FOCAL])) from.values[TT_LENS] = 0.0f;
+  }
+  else if(look[0]) // the other photo's lens needed no choice, so this one's stays
+  {
+    memcpy(from.lens, now->lens, sizeof(from.lens));
+    for(int c = TT_LENS; c <= TT_LENS_FOCAL; c++) from.values[c] = now->values[c];
+  }
+  else from.values[TT_LENS] = a->start.values[TT_LENS];
+  *to = *now;
+  for(int c = 0; c < TT_CONTROLS; c++)
+  {
+    const int panel = _panel_of(c);
+    if(panel >= 0 && PASTES(panel)) to->values[c] = from.values[c];
+  }
+  for(int c = 0; c < TT_CURVES; c++)
+    if(PASTES(c <= TT_CURVE_CHROMA ? TT_PANEL_TONE_CURVES : TT_PANEL_COLOR_CURVES)) to->curves[c] = from.curves[c];
+  if(PASTES(TT_PANEL_POINT_COLOR)) memcpy(to->points, from.points, sizeof(to->points));
+  if(PASTES(TT_PANEL_FINISH))
+  {
+    memcpy(to->lut, from.lut, sizeof(to->lut));
+    memcpy(to->film, from.film, sizeof(to->film));
+    memcpy(to->paper, from.paper, sizeof(to->paper));
+  }
+  if(PASTES(TT_PANEL_FRAME)) memcpy(to->lens, from.lens, sizeof(to->lens));
+  // color curves and point color need colors that are still there, see TT_GRAY_LAST
+  if((tt_look_panels(look) & panels & (1u << TT_PANEL_COLOR_CURVES | 1u << TT_PANEL_POINT_COLOR)) && to->values[TT_BLACK_AND_WHITE] != 0.0f)
+    to->values[TT_GRAY_LAST] = 1.0f;
+  adjust_valid(to);
+#undef PASTES
+}
+
+char *adjust_stored_look(const dt_imgid_t id)
+{
+  int basis;
+  return _stored_text(id, &basis);
+}
+
 static char *_stored_text(const dt_imgid_t id, int *basis)
 {
   sqlite3_stmt *stmt = _query("SELECT basis, controls FROM " TABLE " WHERE imgid = ?1", id);
@@ -1627,6 +1905,37 @@ static char *_stored_text(const dt_imgid_t id, int *basis)
   }
   sqlite3_finalize(stmt);
   return text;
+}
+
+/* The size and the way up that Frame starts from, and the crop if the photo came with one. */
+static void _begin_frame(adjust_t *a)
+{
+  const dt_image_t *image = &a->dev->image_storage;
+  dt_introspection_type_t type;
+  a->sheet = (tt_sheet){ .width = image->p_width, .height = image->p_height };
+  const int *turned = a->original[TURN].enabled
+    ? bridge_parameter(a->original[TURN].module, a->original[TURN].params, "orientation", &type) : NULL;
+  if(turned) a->sheet.turned = *turned == ORIENTATION_NULL ? dt_image_orientation(image) : *turned;
+  float *start = a->start.values;
+  start[TT_LENS] = a->original[LENS].enabled ? 1.0f : 0.0f;
+  dt_iop_module_t *crop = a->original[CROP].module;
+  if(!crop || !a->original[CROP].enabled) return;
+  void *params = a->original[CROP].params;
+  const gboolean swap = (a->sheet.turned & ORIENTATION_SWAP_XY) != 0;
+  const double width = swap ? a->sheet.height : a->sheet.width, height = swap ? a->sheet.width : a->sheet.height;
+  const int *n = bridge_parameter(crop, params, "ratio_n", &type), *d = bridge_parameter(crop, params, "ratio_d", &type);
+  start[TT_CROP_SHAPE] = TT_SHAPE_FIXED;
+  if(n && d && *n > 0 && *d > 0)
+  {
+    start[TT_SHAPE_WIDTH] = swap ? *n : *d;
+    start[TT_SHAPE_HEIGHT] = swap ? *d : *n;
+  }
+  else
+  {
+    start[TT_SHAPE_WIDTH] = (_get(crop, params, "cw") - _get(crop, params, "cx")) * width
+      / ((_get(crop, params, "ch") - _get(crop, params, "cy")) * height);
+    start[TT_SHAPE_HEIGHT] = 1.0f;
+  }
 }
 
 /* What the first white balance step multiplies the camera's colors with, by the
@@ -1646,11 +1955,65 @@ static gboolean _camera_white(dt_develop_t *dev, dt_aligned_pixel_t white)
   return TRUE;
 }
 
-adjust_t *adjust_begin(dt_develop_t *dev)
+void adjust_begin_library(void)
 {
   sqlite3_exec(dt_database_get(darktable.db), "CREATE TABLE IF NOT EXISTS " TABLE
                " (imgid INTEGER PRIMARY KEY REFERENCES images (id) ON DELETE CASCADE ON UPDATE CASCADE,"
                " basis INTEGER NOT NULL, controls TEXT NOT NULL)", NULL, NULL, NULL);
+}
+
+/* The last entry that darktable made by itself, if one of the user's changes was put into it (see adjust_commit()). Returns if
+ * that was so. */
+static gboolean _put_right(dt_develop_t *dev, const int basis)
+{
+  dt_dev_history_item_t *last = basis > 0 ? g_list_nth_data(dev->history, basis - 1) : NULL;
+  if(!last || last->multi_priority) return FALSE;
+  const char *name = !strcmp(last->op_name, "sigmoid") ? OWN_TONE : !strcmp(last->op_name, "flip") ? OWN_TURN : NULL;
+  if(!name || (last->enabled && !memcmp(last->params, last->module->default_params, last->module->params_size))) return FALSE;
+  last->enabled = TRUE;
+  memcpy(last->params, last->module->default_params, last->module->params_size);
+  g_strlcpy(last->multi_name, name, sizeof(last->multi_name));
+  return TRUE;
+}
+
+/* The contrast and the turn that the stored entries give the picture, NAN and -1 if there is none. */
+static void _find_look(const dt_develop_t *dev, float *contrast, int *turned)
+{
+  dt_introspection_type_t type;
+  *contrast = NAN;
+  *turned = -1;
+  for(const GList *l = dev->history; l; l = g_list_next(l))
+  {
+    const dt_dev_history_item_t *item = l->data;
+    if(item->multi_priority) continue;
+    if(!strcmp(item->op_name, "sigmoid"))
+      *contrast = item->enabled ? _get(item->module, item->params, TONES_OF[TT_SMOOTH].parameter) : NAN;
+    else if(!strcmp(item->op_name, "flip"))
+    {
+      const int *way = item->enabled ? bridge_parameter(item->module, item->params, "orientation", &type) : NULL;
+      *turned = !way ? -1 : *way == ORIENTATION_NULL ? (int)dt_image_orientation(&dev->image_storage) : *way;
+    }
+  }
+}
+
+/* The values of a photo whose own entries had to be put right were meant for the wrong ones: opened again, a contrast of 45 was
+ * added to the 30 that were in there, and a turn to the first one. So the photo keeps its look, and the values say how it comes
+ * about. Only a contrast of 0 is what it says, as nobody would find the rest of it. A turn that is wrong is seen and turned on. */
+static void _keep_look(adjust_t *a, const float contrast, const int turned)
+{
+  float *v = a->stored.values;
+  if(isfinite(contrast) && contrast > 0.0f && v[TT_CONTRAST] != 0.0f && (int)v[TT_TONE] == TT_SMOOTH && a->original[SIGMOID].module)
+  {
+    const float normal = _get(a->original[SIGMOID].module, a->original[SIGMOID].params, TONES_OF[TT_SMOOTH].parameter);
+    const float exact = 100.0f * logf(contrast / normal) / logf(TONES_OF[TT_SMOOTH].at_100), round = roundf(exact);
+    v[TT_CONTRAST] = _valid(TT_CONTRAST, fabsf(exact - round) < 0.001f ? round : exact);
+  }
+  for(int turn = 0; turned >= 0 && turn < 8; turn++)
+    if(crop_turned(a->sheet.turned, turn) == turned) v[TT_TURN] = turn;
+}
+
+adjust_t *adjust_begin(dt_develop_t *dev)
+{
   adjust_t *a = g_malloc0(sizeof(adjust_t));
   a->dev = dev;
   a->scale = 1.0f;
@@ -1664,6 +2027,10 @@ adjust_t *adjust_begin(dt_develop_t *dev)
   char *text = _stored_text(image->id, &basis);
   a->basis = CLAMP(basis, 0, a->basis);
 
+  for(GList *l = dev->history; l; l = g_list_next(l)) areas_drop_forms(&((dt_dev_history_item_t *)l->data)->forms);
+  float contrast;
+  int turned;
+  _find_look(dev, &contrast, &turned);
   // the modules as darktable has set them, without the user's changes
   for(GList *l = g_list_nth(dev->history, a->basis); l;)
   {
@@ -1672,6 +2039,7 @@ adjust_t *adjust_begin(dt_develop_t *dev)
     dev->history = g_list_delete_link(dev->history, l);
     l = next;
   }
+  const gboolean was_wrong = _put_right(dev, a->basis);
   dt_dev_pop_history_items_ext(dev, a->basis);
   for(int k = 0; k < MODULES; k++)
   {
@@ -1708,11 +2076,11 @@ adjust_t *adjust_begin(dt_develop_t *dev)
   a->start.values[TT_TEMPERATURE] = _valid(TT_TEMPERATURE, temperature);
   a->start.values[TT_TINT] = _valid(TT_TINT, tint);
 
-  a->stored = a->start;
-  // one that does not say how is from the first version with curves
-  if(text && strstr(text, "rgb-curve=")) a->stored.values[TT_PRESERVE_COLOR] = TT_PRESERVE_BY_LOOKS;
-  if(text) adjust_from_text(text, &a->stored);
+  _begin_frame(a);
+
+  adjust_from_look(a, text ? text : "", &a->stored);
   g_free(text);
+  if(was_wrong) _keep_look(a, contrast, turned);
   a->areas = areas_begin(a, dev);
   return a;
 }
@@ -1821,6 +2189,10 @@ const char *adjust_store(adjust_t *a, const tt_adjust *values, const areas_list_
     if(k < a->basis || _is_change(a, l->data)) kept = g_list_prepend(kept, l->data);
   kept = g_list_reverse(kept);
   const int length = g_list_length(kept);
+  // an area that is switched off has a mask too, but nothing in the photo uses it
+  gboolean masked = FALSE;
+  for(GList *l = g_list_nth(kept, a->basis); l && !masked; l = g_list_next(l))
+    masked = _known(a, ((dt_dev_history_item_t *)l->data)->module) < 0;
   GList *order = _order_for(a, kept), *whole_order = dev->iop_order_list;
   // for HDR the tone curves look different to darktable, but the photo's own are for
   // white at 1
@@ -1835,7 +2207,7 @@ const char *adjust_store(adjust_t *a, const tt_adjust *values, const areas_list_
     dt_dev_history_item_t *item = l->data;
     const int which = _known(a, item->module);
     void *params = NULL;
-    if(which == CURVE || which == CHANNELS)
+    if(which == ENDS || which == CURVE || which == CHANNELS)
     {
       params = bridge_copy(a->original[which].params, item->module->params_size);
       _settings(a, which, &v, 1.0f, params);
@@ -1846,11 +2218,11 @@ const char *adjust_store(adjust_t *a, const tt_adjust *values, const areas_list_
     item->params = params;
   }
   a->scale = scale;
-  char *text = adjust_as_text(a, values);
+  char *text = adjust_look(a, values);
   // darktable takes the masks from the last entry that has any
   dt_dev_history_item_t *last = kept ? g_list_last(kept)->data : NULL;
   GList *own_forms = last ? last->forms : NULL;
-  if(last && areas_use_forms(a->areas)) last->forms = dev->forms;
+  if(last && masked && areas_use_forms(a->areas)) last->forms = dev->forms;
 
   library_lock_database();
   dt_database_start_transaction(darktable.db);
@@ -1861,9 +2233,11 @@ const char *adjust_store(adjust_t *a, const tt_adjust *values, const areas_list_
   dev->history = all;
   dev->history_end = end;
   dev->iop_order_list = whole_order;
-  sqlite3_stmt *stmt = _query(text[0] ? "INSERT OR REPLACE INTO " TABLE " (imgid, basis, controls) VALUES (?1, ?2, ?3)"
-                                      : "DELETE FROM " TABLE " WHERE imgid = ?1", id);
-  if(stmt && text[0])
+  // also with nothing but areas: without this, the next one to open the photo takes them for the engine's own
+  const gboolean any = text[0] || length > a->basis;
+  sqlite3_stmt *stmt = _query(any ? "INSERT OR REPLACE INTO " TABLE " (imgid, basis, controls) VALUES (?1, ?2, ?3)"
+                                  : "DELETE FROM " TABLE " WHERE imgid = ?1", id);
+  if(stmt && any)
   {
     sqlite3_bind_int(stmt, 2, a->basis);
     sqlite3_bind_text(stmt, 3, text, -1, SQLITE_STATIC);

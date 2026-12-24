@@ -64,7 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let window = Window(contentRect: NSRect(x: 0, y: 0, width: 1320, height: 860),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
-        window.title = "Timor"
+        window.title = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Timor"
         window.grid = grid
         window.isReleasedWhenClosed = false
         window.isRestorable = false // leaves nothing behind outside the data folder
@@ -86,13 +86,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         test?.start()
     }
 
-    /// The build script writes these into Info.plist; the environment wins.
+    /// The build script writes these into Info.plist; the environment wins. An app that runs on its own
+    /// (mac/package.sh) has the engine inside, and its data in the user's own folder.
     private func folders() -> Engine.Folders {
         func value(_ key: String, _ variable: String) -> String {
             ProcessInfo.processInfo.environment[variable] ?? Bundle.main.object(forInfoDictionaryKey: key) as? String ?? ""
         }
-        let data = value("TimorDataDir", "TIMOR_DATA_DIR")
-        return .init(engine: value("TimorEngineDir", "TIMOR_ENGINE_DIR"), data: data,
+        var engine = value("TimorEngineDir", "TIMOR_ENGINE_DIR")
+        if !engine.isEmpty, !engine.hasPrefix("/"), let inside = Bundle.main.resourceURL {
+            engine = inside.appendingPathComponent(engine).path
+        }
+        let data = (value("TimorDataDir", "TIMOR_DATA_DIR") as NSString).expandingTildeInPath
+        return .init(engine: engine, data: data,
                      library: data.isEmpty ? "" : data + "/library.db")
     }
 
@@ -143,6 +148,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                       item("Rename…", #selector(renamePhotos), "r"), item("Undo the last rename", #selector(undoRename)), .separator(),
                       item("Close window", #selector(NSWindow.performClose(_:)), "w", mine: false)])
         menu("Edit", [item("Undo", #selector(undoMark), "z"), item("Redo", #selector(redoMark), "Z"),
+                      .separator(), item("Copy look", #selector(copyLook), "C"), item("Paste look", #selector(pasteLook), "V"),
+                      item("Reset all", #selector(resetLooks), "R"),
                       .separator(), item("Cut", #selector(NSText.cut(_:)), "x", mine: false),
                       item("Copy", #selector(NSText.copy(_:)), "c", mine: false),
                       item("Paste", #selector(NSText.paste(_:)), "v", mine: false),
@@ -160,7 +167,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 item("Remove from library", #selector(removePhotos), "\u{8}", [])])
         menu("View", Library.Mode.allCases.enumerated().map { k, mode in item(mode.rawValue, #selector(setMode), "\(k + 1)", tag: k) }
              + [.separator(), item("100%", #selector(toggleZoom), "z", []), item("Focus peaking", #selector(togglePeaking), "p", []),
-                item("Show original", #selector(toggleOriginal), "o", []), item("Row of photos", #selector(toggleStrip)),
+                item("Show clipping", #selector(toggleClipping), "j", []),
+                item("Show original", #selector(toggleOriginal), "o", []), item("Crop", #selector(toggleCrop), "c", []),
+                item("Row of photos", #selector(toggleStrip)),
                 .separator(), item("Show rejected", #selector(toggleRejected)), item("Move on after marking", #selector(toggleMovesOn))])
         menu("Window", [item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m", mine: false)])
         NSApp.mainMenu = bar
@@ -176,18 +185,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc private func undoMark() { if let typing { typing.undoManager?.undo() } else { library.undo() } }
     @objc private func redoMark() { if let typing { typing.undoManager?.redo() } else { library.redo() } }
+    @objc private func copyLook() { library.copyLook() }
+    @objc private func pasteLook() { library.pasteLook() }
+    @objc private func resetLooks() { library.resetLooks() }
     @objc private func selectAllPhotos() { if let typing { typing.selectAll(nil) } else { library.selectAll() } }
     @objc private func find() { library.find() }
     @objc private func typeTag() { library.typeTag() }
     @objc private func makeFavorite() { library.makeFavorite() }
     @objc private func removePhotos() { library.removeSelected() }
-    /// With what the licenses ask for: who made the film data and the model for objects, and the terms.
+    /// With what the licenses ask for: who made the film data, the lens data and the model for objects, and the terms.
     @objc private func showAbout() {
         let text = NSMutableAttributedString(), style = NSMutableParagraphStyle()
         style.alignment = .center
         for (words, link) in [("The engine is ", nil), ("darktable", "https://www.darktable.org"), (", under the GNU GPL 3.\n\nFilm looks: ", nil),
                               ("spektrafilm by Andrea Volpato", "https://github.com/andreavolpato/spektrafilm"), ("\n", nil),
-                              ("Licensed CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/"), ("\n\nObjects: ", nil),
+                              ("Licensed CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/"), ("\n\nLens data: ", nil),
+                              ("Lensfun", "https://lensfun.github.io"), ("\n", nil),
+                              ("Licensed CC BY-SA 3.0", "https://creativecommons.org/licenses/by-sa/3.0/"), ("\n\nObjects: ", nil),
                               ("Segment Anything 2.1 by Meta", "https://github.com/facebookresearch/sam2"), ("\n", nil),
                               ("Licensed Apache 2.0", "https://www.apache.org/licenses/LICENSE-2.0")] as [(String, String?)] {
             var look: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor, .paragraphStyle: style]
@@ -200,8 +214,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func setMode(_ item: NSMenuItem) { library.show(Library.Mode.allCases[item.tag]) }
     @objc private func toggleZoom() { if library.isEditing { library.editor.toggleZoom() } else { library.zoom.toggle() } }
     @objc private func toggleOriginal() { library.editor.setOriginal(!library.editor.showsOriginal) }
+    @objc private func toggleCrop() { library.editor.setCropping(!library.editor.isCropping) }
     @objc private func toggleStrip() { library.editor.showsStrip.toggle() }
     @objc private func togglePeaking() { library.showsPeaking.toggle() }
+    @objc private func toggleClipping() { library.editor.clipping.toggle() }
     @objc private func setStars(_ item: NSMenuItem) { library.mark(.stars(item.tag)) }
     @objc private func reject() { library.mark(.reject) }
     @objc private func setLabel(_ item: NSMenuItem) { Photo.Label(rawValue: item.tag).map { library.mark(.label($0)) } }
@@ -223,6 +239,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return culling && library.lastRename != nil && !library.isRenaming
         case #selector(undoMark): return typing.map { $0.undoManager?.canUndo ?? false } ?? ((culling || adjusting) && library.canUndo)
         case #selector(redoMark): return typing.map { $0.undoManager?.canRedo ?? false } ?? ((culling || adjusting) && library.canRedo)
+        case #selector(copyLook): return (culling || adjusting) && library.current != nil
+        case #selector(pasteLook): return (culling || adjusting) && library.canPaste
+        case #selector(resetLooks): return (culling || adjusting) && library.canReset
         case #selector(setStars):
             item.state = marks?.stars == item.tag ? .on : .off
             return culling && !library.selection.isEmpty
@@ -243,15 +262,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(toggleOriginal):
             item.state = editor.showsOriginal && adjusting ? .on : .off
             return adjusting && editor.opened != nil
+        case #selector(toggleCrop):
+            item.state = editor.isCropping && adjusting ? .on : .off
+            return adjusting && library.tab == .adjust && editor.opened != nil
         case #selector(toggleStrip):
             item.state = editor.showsStrip ? .on : .off
             return adjusting
         case #selector(toggleZoom) where adjusting:
             item.state = editor.isFit ? .off : .on
-            return editor.opened != nil
+            return editor.opened != nil && !editor.isCropping
         case #selector(toggleZoom):
             item.state = library.zoom.isFit ? .off : .on
             return culling && library.mode != .grid
+        case #selector(toggleClipping):
+            item.state = editor.clipping.isShown ? .on : .off
+            return adjusting || culling && library.mode != .grid
         case #selector(togglePeaking):
             item.state = library.showsPeaking ? .on : .off
             return culling && library.mode != .grid

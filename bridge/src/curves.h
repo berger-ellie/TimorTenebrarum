@@ -37,6 +37,9 @@ void curves_valid(tt_curve which, tt_shape *shape);
  * scale times white here. The first function tells how large that must be for HDR. */
 float curves_tone_scale(const tt_shape *shape);
 void curves_tone_nodes(const tt_shape *shape, float scale, nodes_t *nodes);
+/* The same for the curve that Whites and Blacks are, both from -100 to 100. */
+float curves_ends_scale(float whites, float blacks);
+void curves_ends_nodes(float whites, float blacks, float scale, nodes_t *nodes);
 /* For its saturation curve and color zones: 0.5 changes nothing. */
 void curves_color_nodes(tt_curve which, const tt_shape *shape, float softness, nodes_t *nodes);
 

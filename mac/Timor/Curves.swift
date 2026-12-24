@@ -134,17 +134,17 @@ enum Curve: String, CaseIterable {
 
     var help: String {
         switch self {
-        case .rgb: "Makes the photo brighter or darker, by how bright each part is."
+        case .rgb: "How bright the dark, medium and bright areas become."
         case .red: "Only the red in every color. In grays it brings red or cyan."
         case .green: "Only the green in every color. In grays it brings green or magenta."
         case .blue: "Only the blue in every color. In grays it brings blue or yellow."
-        case .chroma: "How colorful each color becomes, by how colorful it is. Hue and brightness stay."
-        case .hueHue: "Turns colors into neighboring ones, by their hue."
-        case .hueSat: "Makes some hues more or less colorful."
-        case .hueLum: "Makes some hues brighter or darker."
-        case .lumSat: "Makes dark or bright parts more or less colorful."
-        case .satSat: "Makes pale or strong colors more or less colorful."
-        case .satLum: "Makes pale or strong colors brighter or darker."
+        case .chroma: "How strong pale and strong colors become. Their brightness stays."
+        case .hueHue: "Shifts a color toward its neighbors, such as green toward yellow."
+        case .hueSat: "How strong each color is, such as only the blues."
+        case .hueLum: "How bright each color is, such as a darker blue sky."
+        case .lumSat: "How strong colors are in dark and bright areas."
+        case .satSat: "Makes pale colors stronger, or strong colors calmer."
+        case .satLum: "How bright pale and strong colors are."
         }
     }
 }

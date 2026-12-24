@@ -73,6 +73,7 @@ private struct CullingView: View {
             }
             if let news = library.importing { ImportStrip(library: library, news: news) }
             if library.removed > 0 { RemovedStrip(library: library) }
+            if let news = library.applying { LookStrip(library: library, news: news) }
             if let renamed = library.renamed { RenamedStrip(library: library, words: renamed.words, canUndo: renamed.canUndo) }
             HStack(spacing: 0) {
                 ZStack { // the grid stays where it was, and gets the keys

@@ -242,7 +242,15 @@ extension SelfTest {
         let away = (source.0 < 0.5 ? 0.8 : 0.2, 0.75)
         await drag(line(source, away)); _ = await ready()
         check("  its outline can be dragged", hypot(from().0 - away.0, from().1 - away.1) < 0.01 && retouching.spot?.points == spot.points)
-        check("  and the spot shows that place", isSame(await color(0.5, 0.5), await color(away.0, away.1), within: 0.05))
+        // the copy can be off by a part of a point, which shows where the photo has fine detail
+        let (now, there) = (await color(0.5, 0.5), await color(away.0, away.1))
+        var finest = 0.0
+        if let size = editor.view?.photoFrame?.size {
+            for (x, y) in [(1.0, 0.0), (-1, 0), (0, 1), (0, -1)] {
+                finest = max(finest, abs(await color(away.0 + x / size.width, away.1 + y / size.height).y - there.y))
+            }
+        }
+        check("  and the spot shows that place", isSame(now, there, within: 0.05) || abs(now.y - there.y) < finest)
         retouching.findAnother(); await settle(); _ = await ready()
         check("  Another place finds one", hypot(from().0 - away.0, from().1 - away.1) > 0.01)
         retouching.setOn(false); await settle(); _ = await ready()
@@ -295,5 +303,35 @@ extension SelfTest {
         await go(.culling); library.select(id); await settle()
         await go(.edit); _ = await ready()
         check("opened again, everything is there and the photo looks the same", isSame(await brightnessOfColors(), colors, within: 0.001) && editor.edits == edits)
+        await framed(edits)
+    }
+
+    /// What Adjust does to the whole photo: areas and spots go with what they are on, and a new look leaves them alone.
+    private func framed(_ edits: Edits) async {
+        guard let face = areas.list.last, let start = editor.opened?.start else { return }
+        press("c"); await settle()
+        check("the crop belongs to Adjust: C does nothing here", !editor.isCropping)
+        /// The middle of the last area's handles and of the spot, in the photo as it shows.
+        func places() async -> [CGPoint] {
+            areas.select(face.id); await settle(); _ = await ready()
+            guard let view = editor.view, let mask = areas.chosenMask, let dot = retouching.dots.first?.place,
+                  let grip = areas.tools?.grips(of: mask).first(where: { $0.grip == .middle })?.point, let middle = view.anyPlace(at: grip) else { return [] }
+            return [middle, dot]
+        }
+        let old = await places()
+        await go(.adjust); _ = await ready()
+        editor.turn(TT_TURN_RIGHT); await settle(); _ = await ready()
+        await go(.edit); _ = await ready()
+        let turned = await places()
+        check("turned to the right in Adjust, the area and the spot turn with the photo", old.count == 2 && turned.count == 2
+              && zip(old, turned).allSatisfy { abs($1.x - (1 - $0.y)) < 0.01 && abs($1.y - $0.x) < 0.01 })
+        await pictureIfAsked("edit-turned")
+        press("R", [.command, .shift])
+        check("Reset all: Adjust is as at first, and the areas and the spot stay", await wait(20) { !library.isPasting && editor.edits.adjust == start }
+              && editor.edits.areas == edits.areas && editor.edits.retouch == edits.retouch)
+        press("z", .command)
+        check("undo turns it again", await wait(20) { !library.isPasting && editor.edits.adjust[TT_TURN] != 0 })
+        press("z", .command); await settle(); _ = await ready()
+        check("and once more: all as before", await wait(20) { editor.edits == edits })
     }
 }

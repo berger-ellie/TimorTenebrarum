@@ -4,10 +4,10 @@ A photo editor for the Mac with darktable's engine and an interface of its own.
 
 So far it can do Culling: import a folder; look at the photos in a grid, one by
 one, two side by side, or several at once; mark them with stars, color labels,
-tags and Reject; filter them; and rename them. And it can do Adjust: white balance,
-light, presence, curves, color, black and white, noise, sharpness, film looks, LUTs, grain,
-a vignette, and scopes. Edit does the same for a part of the photo, and removes what should not be there. And
-it can export, with recipes and a queue that works in the background. Frame, and copy and paste come later. A
+tags and Reject; filter them; and rename them. And it can do Adjust: crop, straighten, perspective and lens
+correction, white balance, light, presence, curves, color, black and white, noise, sharpness, film looks, LUTs, grain,
+a vignette, scopes, and the look of one photo for many others. Edit does the same for a part of the photo, and removes what
+should not be there. And it can export, with recipes and a queue that works in the background. A
 separate test app shows one photo with one Exposure slider.
 
 Photos stay where they are. Nothing in their folders is changed, with one
@@ -37,8 +37,8 @@ written.
 
 Keys in all views: 0 to 5 for stars, X to reject, Delete to remove from the
 library (never from the disk), Cmd+T to add a tag, Cmd+F to search, Cmd+Z to
-undo. In the large views also Z or a click for 100 %, and P for focus peaking;
-in Compare, F makes the challenger the favorite.
+undo. In the large views also Z or a click for 100 %, P for focus peaking and J for
+"Show clipping"; in Compare, F makes the challenger the favorite.
 
 With several photos selected in the grid, Single and Compare go through those
 only. Zoom and position are the same for all photos on screen, and stay when
@@ -88,12 +88,31 @@ several. Every change is stored at once.
 | ← → | the photo before, the next one |
 | Z, or a click on the photo | 100 % and back; drag or scroll to move it |
 | O | the original and back |
+| J | show clipping |
+| C, and Return when done | crop |
+| Shift+Cmd+C, Shift+Cmd+V, Shift+Cmd+R | copy the look, paste it, reset all |
 | Cmd+Z, Shift+Cmd+Z | undo and redo; one drag is one step |
 
 A slider can be dragged (with Shift in smaller steps), its number can be typed, and
 a double-click on its name sets it back. Undo works across Culling and Adjust and
 goes to where the change can be seen. It lasts until the app is closed; the
 adjustments stay.
+
+**Frame.** While cropping, the whole photo is there: drag a corner, a side, or the photo itself. The crop never leaves the
+picture, also after straightening and perspective, and it can be opened again at any time; the file stays as it is.
+"Draw a level line" straightens by a line along something that should be level or upright. Under Perspective, "Auto"
+looks for such lines itself, and says so if there are too few.
+
+**Lens correction** names the lens that was found. It is on by itself only for raw photos that have no edits yet and whose lens is
+known. JPEGs start without it, as most cameras have corrected them already, and photos that were
+edited before Frame existed stay as they are. If the lens is not known, "Choose lens" has all that fit the camera, with and without
+an adapter, and asks for the focal length if the file doesn't tell it.
+
+**The look of one photo for others.** "Copy look" takes everything that was changed in a photo, and "Paste look" gives it to
+all selected ones, here and in Culling. "Choose panels" says which parts; Frame and a white balance that is "As shot" are
+off at first. A panel that is turned on but has no changes is set back in the other photos. "Reset all" takes the changes away.
+Areas and retouching belong to one photo: all of this leaves them alone.
+Each is one undo step, and can be stopped on the way.
 
 **Curves.** A click on the line adds a point, a drag moves it (with Shift in smaller
 steps), a double-click or Delete removes it, and the numbers below can be typed. The end
@@ -104,6 +123,9 @@ curve more room. The gray shape behind it is the photo's own histogram on the sa
 **Point color.** "Pick a color", then a click in the photo, makes a swatch with the color's name.
 There can be eight. While the pointer is over Range, everything it leaves alone is gray.
 
+**Show clipping** paints red what is too bright and blue what is too dark to have any detail left, in Culling, Adjust and Edit. It goes by the
+finished picture, with everything that was changed, and never gets into a file or a small picture.
+
 **LUTs.** "Choose a file…" takes a `.cube` file, or a `.png` that is a Hald CLUT. The app
 keeps a copy of its own in the data folder (`config/luts/`), so the look stays if the file is moved.
 
@@ -112,6 +134,20 @@ keeps a copy of its own in the data folder (`config/luts/`), so the look stays i
 `bridge/src/adjust.c` turns the app's numbers into darktable's settings, and is the
 only place that knows both. 0 is always what darktable does by itself.
 
+**Frame**
+
+| Control | darktable's module |
+| --- | --- |
+| Crop, Shape | crop |
+| Straighten, Perspective | rotate and perspective: rotation, and the vertical and horizontal lens shift. 100 is a shift of 1 |
+| Rotate, Flip | orientation, on top of what the camera wrote into the file |
+| Lens correction | lens correction, with the Lensfun database, or with what the camera wrote into the file |
+
+`crop.c` knows where each point of the file ends up, keeps the crop inside the picture, and works without the engine.
+`upright.c` is Auto: it finds lines with the line detector that comes with darktable (LSD), and looks for the
+smallest change that makes most of them upright or level. darktable's own search needs its window and starts from random
+numbers. `lens.c` looks a lens up, and `looks.c` does the pasting.
+
 **Light**
 
 | Control | darktable's module |
@@ -119,21 +155,34 @@ only place that knows both. 0 is always what darktable does by itself.
 | Tone mapping | Smooth: sigmoid; Filmic: filmic rgb; AgX: agx. Exactly one is on |
 | Exposure | exposure, added to what darktable gives a raw photo |
 | Contrast | the contrast setting of the chosen tone mapping. At 100 it is 1.87 times (sigmoid), 1.72 times (filmic rgb) or 1.79 times (agx) its default, which makes the slope at middle gray 1.7 times as steep in all three. At -100 it is that much smaller, but filmic rgb has a least contrast, which is reached there |
-| Highlights, Shadows, Whites, Blacks | tone equalizer, all four together |
+| Highlights, Shadows | tone equalizer, both together |
+| Whites, Blacks | a `rgb curve` of its own, right after the tone mapping or the film |
 
-Each of the four is a curve in stops from middle gray, which itself never moves:
+Highlights and Shadows are curves in stops from middle gray, which hardly moves (a tenth of a stop at most):
 
 | Slider | begins at | all of it from | change at 100 |
 | --- | --- | --- | --- |
-| Highlights | 0 | +3.2 | 1.3 stops |
-| Shadows | 0 | -3.2, and up to 40 % less from there to -6.2 | 1.4 stops |
-| Whites | +0.7 | +3.2 | 0.9 stops |
-| Blacks | -1.5 | -4.8 | 1.0 stop |
+| Highlights | -0.3 | +3.3 | 1.9 stops |
+| Shadows | +0.3 | -3.3, and up to 40 % less from there to -6.3 | 1.9 stops |
 
-In between, the effect grows with a smooth step. Whites and Blacks come first, and
-Highlights and Shadows work on their result. Each curve rises everywhere, so every
-combination does: what is brighter stays brighter. The tone equalizer gets the
-result at its nine points and follows edges, so there are no halos.
+The tone equalizer can't do more than 2. It gets the result at its nine points and follows edges, so there are no halos.
+
+Whites and Blacks move the ends of the finished picture, here from 0 for black to 1 for white in even steps as
+the eye sees them. Middle gray, everything on the other side of it, and the colors stay as they are:
+
+| Slider | at -100 | at 100 |
+| --- | --- | --- |
+| Whites | white becomes 0.82 | 0.86 becomes white |
+| Blacks | everything below 0.11 becomes black | 0.125 becomes 0.265, but black stays black |
+
+In HDR what is brighter than white gets brighter or darker by the same factor as white.
+
+Each curve rises everywhere, so every combination does: what is brighter stays brighter, but for what
+Whites and Blacks turn all white or black.
+
+In the first version all four were in the tone equalizer and did much less, Whites and Blacks at most 8 and
+5 of 100 steps of brightness. Values from then are read as those that look the same now (`FIRST` in `adjust.c`), and at the first
+start the photos that have them are stored again.
 
 **White balance**
 
@@ -215,8 +264,11 @@ The bands follow edges, so there are no halos. Below 0 they are weaker than abov
 skin without making it look like wax.
 
 Haze removal needs the haziest color of the photo and how far one can see in it, and darktable
-measures both in the part of the photo that is rendered. The bridge has them measured in the
-whole photo once, at full size, and the fourth patch lets the module use them. So 100 % looks like the export.
+measures both in the picture that is rendered, which on screen is a smaller one or only a part. The bridge looks
+for them itself in all that is kept of the photo, at full size, and the fourth patch lets the module use them. So 100 %
+looks like the export. The search goes through the photo in pieces of less than a tenth of a second while nothing else is
+going on (`haze.c`), and finds what darktable does within a thousandth. A first, coarse one runs as soon as a photo
+is open in Adjust, so the first drag of Dehaze has something to go by. During a drag nothing is searched.
 
 **Detail and finish**
 
@@ -226,7 +278,7 @@ whole photo once, at full size, and the fourth patch lets the module use them. S
 | Sharpening | sharpen; 100 is an amount of 1.5. Radius is in pixels of the photo |
 | Film look | spektrafilm, in place of the tone mapping and its contrast |
 | LUT | LUT 3D, after the tone mapping, for sRGB |
-| Grain | grain. Size 0 to 100 is ISO 200 to 6400 on darktable's slider |
+| Grain | grain. Size 0 to 100 is ISO 200 to 6400 on darktable's slider. Off with a film, which has its own |
 | Vignette | vignetting, as wide and as high as the photo. Above 0 it is darker |
 
 Noise and sharpness can only be judged at 100 %, and the panel says so. A LUT and a film only know
@@ -251,6 +303,15 @@ files (`src/libs/scopes/`), which the bridge compiles without changes. When noth
 show darktable's own preview picture, as in darktable; during a drag they show the
 picture on screen. In HDR the scales use the PQ curve up to 16 times white,
 and white is marked.
+
+"Show clipping" has the limits of darktable's own warning in its mode "any RGB channel": too bright is a pixel with
+red, green or blue at 99.99 %, and too dark is one with all three at 12.69 stops under white, in sRGB. darktable starts with
+"full gamut", which also marks strong colors that are not bright at all. The bridge notes it for each pixel when it cuts the
+finished picture for the screen, in the fourth value, and the window paints it. In HDR white is not the limit, but the
+brightest that the picture can have: where Smooth and AgX end on this screen, or without a tone mapping what an HDR file can
+hold. Filmic, a film and a LUT end at white in HDR, too. Smooth comes close to its end but hardly ever reaches it, so little is
+marked with it even in a very bright photo; the same goes for darktable's warning.
+Culling looks at the picture that it shows. For a photo without changes that is the camera's own, which can be brighter or darker than the one in Adjust.
 
 ## Edit
 
@@ -293,6 +354,18 @@ darktable gets masks as pictures that the app draws (`masks.c`, and the patch 00
 same however much was painted, and is the same in the export. All places are kept as parts of the picture that the camera
 recorded; areas stay on their things if the photo is cropped or straightened later. Areas and spots are lines of text in a table
 of the app's library (`timor_areas`), and in the export queue they are in a file next to the frozen edits.
+
+`timor_edits` has a row for each photo that has areas, spots or changes in Adjust. It says how many entries of the photo's
+history darktable made by itself; all others are made anew when the photo is opened. Until December 2026 a photo with nothing
+but areas had no row, so areas that were switched off or deleted came back. Such photos are repaired once, at the first start
+(`looks_correct_areas()`).
+
+The entries that darktable made by itself must never change, as they are what the photo is without changes. darktable changes the
+last entry in place if the same module changes again, so `adjust_commit()` closes the photo's own ones first. Until December 2026 it didn't:
+where Contrast, the tone mapping, a film or the turn of a JPEG was changed first, that could not be taken back once the photo had been closed.
+`adjust_begin()` puts such an entry right, and `looks_correct_first()` has these photos stored again once, at the first start.
+They keep their look: opened again, a contrast of 45 had been added to a first one of 30, so it is 75 now. Only a contrast that
+was set back to 0 is really 0 now.
 
 Objects are found by "Segment Anything 2.1", a model that runs on this Mac and that darktable uses, too (`objects.c`). It looks at the
 photo once, when Object is chosen. That takes about a second and 2 GB of memory on the CPU of an M4, where Apple's CoreML
@@ -379,6 +452,27 @@ export PKG_CONFIG_LIBDIR=$DEPS_PREFIX/lib/pkgconfig:$DEPS_PREFIX/share/pkgconfig
 export CC=/usr/bin/clang CXX=/usr/bin/clang++
 ```
 
+Two more are built from their source: Lensfun, which also brings the lens database, and intltool.
+
+```sh
+mkdir -p $WORK/sources && cd $WORK/sources
+curl -fLO https://github.com/lensfun/lensfun/archive/refs/tags/v0.3.4.tar.gz
+curl -fLO https://launchpad.net/intltool/trunk/0.51.0/+download/intltool-0.51.0.tar.gz
+shasum -a 256 -c <<'SUMS'
+dafb39c08ef24a0e2abd00d05d7341b1bf1f0c38bfcd5a4c69cf5f0ecb6db112  v0.3.4.tar.gz
+67c74d94196b153b774ab9f89b2fa6c6ba79352407037c8c14d5aeb334e959cd  intltool-0.51.0.tar.gz
+SUMS
+tar -xzf v0.3.4.tar.gz && tar -xzf intltool-0.51.0.tar.gz
+cmake -G Ninja -S lensfun-0.3.4 -B lensfun-build -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX=$DEPS_PREFIX -DCMAKE_INSTALL_NAME_DIR=$DEPS_PREFIX/lib \
+  -DCMAKE_INSTALL_RPATH=$DEPS_PREFIX/lib -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DPYTHON=OFF \
+  -DINSTALL_PYTHON_MODULE=OFF -DINSTALL_HELPER_SCRIPTS=OFF -DBUILD_TESTS=OFF \
+  -DBUILD_FOR_SSE=OFF -DBUILD_FOR_SSE2=OFF
+cmake --build lensfun-build && cmake --install lensfun-build
+( cd intltool-0.51.0 && ./configure --prefix=$DEPS_PREFIX PERL=$DEPS_PREFIX/bin/perl && make install )
+cd -
+```
+
 **3. darktable, with the patches**
 
 ```sh
@@ -422,12 +516,25 @@ checks it against the checksum that is in the script. The app never downloads it
 ```sh
 bridge/build.sh
 mac/build.sh        # or: mac/build.sh Test
-open "$BUILD_DIR/Timor.app"
+open "$BUILD_DIR/Timor dev.app"
 ```
 
-The app finds the engine and the libraries where they were built, so it only
-runs on that Mac. Its settings, cache and library stay in `DATA_DIR`; it does
+This app finds the engine and the libraries where they were built, so it needs
+these folders. Its settings, cache and library stay in `DATA_DIR`; it does
 not touch an installed darktable.
+
+**7. An app that runs on its own** (optional)
+
+```sh
+RELEASE=1 mac/build.sh   # "Timor.app" and not "Timor dev.app", see there
+mac/package.sh install
+```
+
+It puts the engine, the libraries and all data into a copy of the app, about half a gigabyte, and the
+copy into `/Applications`. If Timor is open there, it waits until you quit it. Without `install` it stays in
+`$BUILD_DIR/package`. This one keeps its settings, cache and library in
+`~/Library/Application Support/Timor`, so tests of other builds can't reach them, and a newer version
+finds them again. It is not signed by a known developer, so another Mac won't open it without asking.
 
 ## Testing
 
@@ -455,7 +562,8 @@ WORK_DIR=$WORK/shoot-test mac/Tests/shoot-test.sh raw-files
 
 The app, in its window: it imports a folder, scrolls, presses keys that only the
 app gets, checks the marks, writes a report, and closes. Use a new `TIMOR_DATA_DIR`,
-and more than 200 photos for `--keys`, `--check` and `--speed`. `--views` and
+and more than 200 photos for `--keys`, `--check` and `--speed`. `--resize` makes the window
+larger during the import, and then small, tall and narrow. `--views` and
 `--filters` test the large views, the filters, tags and removal; `--cull 10`
 works for ten minutes and watches the memory. `--rename` tries the window for new
 names, and `--stage` culls, tags, renames and undoes a whole shoot: only for copies,
@@ -464,7 +572,7 @@ because the last rename stays until a start with `--undo-rename`. With `--compar
 there, also after a run that ended with `--kill`.
 
 ```sh
-TIMOR_DATA_DIR=$WORK/test-data "$BUILD_DIR/Timor.app/Contents/MacOS/Timor" \
+TIMOR_DATA_DIR=$WORK/test-data "$BUILD_DIR/Timor dev.app/Contents/MacOS/Timor" \
   --self-test report-folder --import photo-folder --scroll --keys 48 --check
 ```
 
@@ -515,11 +623,30 @@ objects. The program's own text lists its suites. `stored` makes up areas from a
 
 ```sh
 $BUILD_DIR/areas_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder \
-  masks ranges same photo.nef stored 1 photo.nef places photo.nef retouch spots photo.nef objects speed photo.nef
+  masks ranges same photo.nef stored 1 photo.nef places photo.nef framed photo.nef alone photo.nef retouch spots photo.nef \
+  paste photo.nef other.nef objects speed photo.nef
 ```
 
 In the app, `--edit` makes areas and spots with the mouse and the keys, in the first photo of an import. It needs a second photo
 to open in between.
+Frame, and the look of many photos, without a window. `numbers` needs no photo; `sizes` compares the engine's pictures with what
+`crop.c` says, `upright` tilts photos and lets Auto find it, `thin` makes long strips in small windows, and `paste` pastes,
+undoes, stops and resets. One suite at a time, then its photos; `lens` and `choose` are the others:
+
+```sh
+$BUILD_DIR/frame_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder paste photo.nef other.nef
+```
+
+Show clipping, compared with darktable's own warning pixel by pixel, and in HDR. The first run writes darktable's pictures into the work folder:
+
+```sh
+TIMOR_CLIPPING=1 $BUILD_DIR/clipping_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder photo.nef
+$BUILD_DIR/clipping_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder photo.nef
+```
+
+In the app, `--clipping` tries it in Adjust and Edit, and measures a drag with and without it.
+In the app, `--frame` crops, turns and straightens with the mouse, `--frame-speed` measures that, `--lens` chooses lenses, `--looks` copies and pastes, and
+`--looks-many 500` does it with 500 photos and watches the window meanwhile.
 
 Export, without a window: sizes, colors, borders, watermarks, HDR and metadata of all kinds of files, that the pixels are those of the
 engine's own export, and what is said when something is wrong:
@@ -528,6 +655,9 @@ engine's own export, and what is said when something is wrong:
 WORK_DIR=$WORK/deliver-test bridge/test/deliver-test.sh photo.nef
 ```
 
+In the app, `--shoot` takes a whole shoot from the import to finished JPEGs: stars, one photo adjusted, its look for the
+others, some crops, and two recipes. `--camera-speed` measures the same few things for an import of one camera, to compare
+cameras.
 In the app, `--export` tries recipes, borders, a watermark, HDR, names, pausing, trying again, edits that change meanwhile, a second process that
 is killed, and a photo whose file is gone, with the first photos of an import. `--export-leave 6 --kill` pauses a batch with one photo missing and ends the app in the
 middle, and a start with `--exported 6` and the same report folder checks that every file is there once.
@@ -583,6 +713,10 @@ events that only the app gets, writes a report, and closes.
 - The size that a drag needs is prepared first when the pointer rests on a control, before
   the sharp picture and the histogram. The bridge remembers what a step of each control took.
 - Thumbnails in the background wait until nothing was changed for a while.
+- Straightening and perspective need another part of the photo for each angle, and darktable would read the raw file
+  again for each. A drag keeps one picture that is a little larger instead, and turns that.
+- A change in an area only does again what comes after it. What is kept is checked by `areas_test steps`: after a drag
+  the picture has to be the one that the photo has when it is opened again.
 - Masks are not blurred in a drag's picture if it is so small that this can't be seen. What is saved
   and exported always has it.
 - During a drag, a picture goes to the screen without waiting for its next refresh.
@@ -604,7 +738,8 @@ events that only the app gets, writes a report, and closes.
 - Next to the edge of the view at 100 %, Texture and Clarity can be up to one of 256 steps different from
   the export, because the photo beyond the edge is only looked at as far as needed.
 - With Noise reduction, the view at 100 % is not exactly the export: 999 of 1000 pixels are less than 1.6 of 256
-  steps away, or 2.4 together with the other steps, and half of them less than 0.2. Nobody can see that. darktable
+  steps away, or 2.4 together with the other steps, and half of them less than 0.2. Nobody can see that. At 100 in a photo
+  with a lot of noise (ISO 12800) it was up to 3.7 steps. darktable
   sets the strength by the contrast of the picture it works on, which is the view here and the whole photo there.
 - Noise reduction is as good as darktable's measurements of the camera. The same number does about half
   as much for some cameras as for others.
@@ -634,8 +769,19 @@ events that only the app gets, writes a report, and closes.
   the screen, also at 100 % (Apple M4). With every curve, three point colors and every
   slider in use it is 95 %, and 82 % if the point colors overlap. Slowest are Noise reduction with everything else
   in use and the print settings of a film at 100 %: about 95 ms on average. The drag then shows a third of the size.
+- In an area, Highlights, Shadows, Whites and Blacks take 40 to 60 ms from the mouse to the screen, and 95 % of the steps less than 80 ms,
+  with 30 and 46 megapixels, also at 100 %. More areas with more sliders in use take longer.
 - At 100 % the scopes wait until the mouse rests, if a picture for them takes too long.
-- The first Dehaze at 100 % is exact about a second after the drag, once for each photo.
+- If a crop begins at an odd column of the sensor, the finest detail in the export is not quite the same as in the
+  whole photo: half of one of 256 steps on average, and more at single edges. darktable reads the sensor's color pattern from the
+  crop's corner, and its own exports do the same. Neither is better. With some lenses it is so without a crop too: once
+  corrected, the photo begins a few columns further in.
+- In a photo that is turned and fits the view, details can be up to two and a half pixels of the screen beside where they are in a
+  smaller export. Exports of the same size are the same.
+- A crop can be at most 30 times as long as it is wide. In small pictures of longer strips, darktable never came to an end.
+- Lenses with an extender in their name can't be chosen, because the database can't find them by it.
+- With Dehaze, a change to white balance, noise reduction, the lens or the crop is exact one to four seconds after the drag,
+  when the haze has been looked for again. The picture can then change very slightly.
 - With the whole photo in the window, strong Dehaze and Sharpness look a little different than in the export, because
   they then work on a smaller picture. This goes for Adjust and for areas. 100 % looks like the export.
 - Lum vs Sat only knows SDR: everything brighter than white is treated like white.
@@ -672,3 +818,7 @@ is not repackaged as a paid product and not used to train commercial AI models.
 The model for objects is not part of this repository either: [Segment Anything 2.1](https://github.com/facebookresearch/sam2)
 (Hiera Small) by Meta, licensed Apache 2.0, as packed for darktable in
 [darktable-ai](https://github.com/darktable-org/darktable-ai). It is used unmodified.
+The lens database is not part of this repository either: it comes with [Lensfun](https://lensfun.github.io) 0.3.4 and is licensed
+[CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). It is used unmodified, and the app names it under About.
+Auto uses LSD, a line segment detector by Rafael Grompone von Gioi and others, from darktable's source; its license, the
+GNU AGPL 3 or later, is in `src/iop/ashift_lsd.c` there.

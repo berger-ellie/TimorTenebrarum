@@ -43,6 +43,8 @@ struct Sidebar: View {
                     Rectangle().fill(Color.border).frame(height: 1)
                     Tags(library: library)
                     Rectangle().fill(Color.border).frame(height: 1)
+                    LookButtons(library: library)
+                    Rectangle().fill(Color.border).frame(height: 1)
                     details(photo)
                     Rectangle().fill(Color.border).frame(height: 1)
                     VStack(alignment: .leading, spacing: 7) {

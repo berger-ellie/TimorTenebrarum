@@ -45,6 +45,17 @@ void adjust_write_as_shown(adjust_t *a);
 /* The first part that is not the same in both, or -1. */
 int adjust_first_difference(const tt_adjust *a, const tt_adjust *b);
 
+/* The library's table for all this. */
+void adjust_begin_library(void);
+
+/* Values as text, see tt_copy_look(), and the other way round. The text of what is in the
+ * library is NULL if nothing was changed. g_free() them. */
+char *adjust_look(const adjust_t *a, const tt_adjust *values);
+char *adjust_stored_look(dt_imgid_t id);
+void adjust_from_look(const adjust_t *a, const char *look, tt_adjust *values);
+/* now with these panels, one bit each, as they are in the look. */
+void adjust_paste(const adjust_t *a, const tt_adjust *now, const char *look, uint32_t panels, tt_adjust *to);
+
 /* Without numbers that make no sense. The two functions that follow need it so. */
 void adjust_valid(tt_adjust *values);
 
@@ -57,10 +68,27 @@ void adjust_valid(tt_adjust *values);
 gboolean adjust_refine(adjust_t *a, gboolean fine);
 gboolean adjust_refines(const adjust_t *a); // whether there is any such mask
 
-/* What only the view needs: if it can be brighter than white, and the point color whose
- * range is to be shown, or -1. Returns whether that is new; it counts from the next
- * adjust_apply() on. */
-gboolean adjust_view(adjust_t *a, gboolean hdr, int shown);
+/* darktable leaves the perspective out of a photo that is straight, and takes another way
+ * then. While the photo is being straightened it stays on, with an angle that moves no pixel
+ * by more than a tenth. What is saved must be without. Returns whether that is new; it counts
+ * from the next adjust_apply() on. */
+#define ADJUST_LEAST_ANGLE 5e-4
+gboolean adjust_lean(adjust_t *a, gboolean lean);
+gboolean adjust_is_level(const adjust_t *a); // it is only on because of that
+
+/* The names of the last entry that darktable gives a photo by itself: a raw one, and any other. */
+#define OWN_TONE "_builtin_scene-referred default"
+#define OWN_TURN "_builtin_auto"
+
+/* What only the view needs: if it can be brighter than white, the point color whose
+ * range is to be shown, or -1, and if it shows what is around the crop, too. Returns
+ * whether that is new; it counts from the next adjust_apply() on. What is stored must be
+ * without the last one. */
+gboolean adjust_view(adjust_t *a, gboolean hdr, int shown, gboolean whole);
+/* The photo before anything in Frame is done to it. */
+const tt_sheet *adjust_sheet(const adjust_t *a);
+/* A number that changes when a place in the picture is another place in the photo. */
+uint64_t adjust_geometry(const adjust_t *a);
 /* What to multiply the values with that the tone curves' modules get now. */
 float adjust_scale(const adjust_t *a);
 
@@ -139,8 +167,7 @@ void adjust_reach(dt_develop_blend_params_t *b, const tt_point *point, float sof
 void adjust_colorful(dt_develop_blend_params_t *b);
 void adjust_same_mask(dt_develop_blend_params_t *b, const dt_iop_module_t *of, gboolean inverted);
 
-/* only what is not as the photo's start, as text and back */
-char *adjust_as_text(const adjust_t *a, const tt_adjust *values);
+/* From the text of adjust_look(), into values that have what it does not tell. */
 void adjust_from_text(const char *text, tt_adjust *values);
 
 #endif

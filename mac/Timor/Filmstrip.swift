@@ -65,7 +65,10 @@ final class Filmstrip: NSView {
         scroll.backgroundColor = Look.bar
         scroll.documentView = self
         scroll.contentView.postsBoundsChangedNotifications = true
-        NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        scroll.contentView.postsFrameChangedNotifications = true
+        for change in [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification] { // a wider window shows more, too
+            NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: change, object: scroll.contentView)
+        }
         return scroll
     }
 
@@ -156,7 +159,21 @@ final class Filmstrip: NSView {
         case nil: cell.picture.contents = nil
         }
         cell.picture.opacity = library.isRejected(id) ? 0.35 : 1
-        cell.borderWidth = library.current?.id == id ? 2.5 : 0
+        mark(cell)
+    }
+
+    /// The open photo, and the others that are selected with it.
+    private func mark(_ cell: Cell) {
+        let isCurrent = library.current?.id == cell.id
+        cell.borderColor = (isCurrent ? Look.accent : Look.secondary).cgColor
+        cell.borderWidth = isCurrent ? 2.5 : library.selection.count > 1 && !library.stripIsPart && library.selection.contains(cell.id) ? 2 : 0
+    }
+
+    func selectionChanged() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        cells.values.forEach(mark)
+        CATransaction.commit()
     }
 
     // MARK: what the library tells
@@ -169,10 +186,7 @@ final class Filmstrip: NSView {
     }
 
     func currentChanged() {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for cell in cells.values { cell.borderWidth = library.current?.id == cell.id ? 2.5 : 0 }
-        CATransaction.commit()
+        selectionChanged()
         reveal(animated: false)
     }
 
@@ -190,6 +204,7 @@ final class Filmstrip: NSView {
 
     /// For the self-test.
     var onScreen: Int { cells.count }
+    var isFilled: Bool { Set(cells.keys) == Set(places(in: visible)) }
     func image(of id: Int32) -> CGImage? { places[id].flatMap { cells[$0]?.picture.contents }.map { $0 as! CGImage } }
     func box(of id: Int32) -> NSRect? { places[id].map(box) }
 
@@ -200,7 +215,9 @@ final class Filmstrip: NSView {
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         guard let place = places(in: NSRect(x: point.x, y: 0, width: 0, height: 1)).first, box(place).contains(point) else { return }
-        library.goTo(photos[place])
+        if event.modifierFlags.contains(.shift) { library.addToOpen(photos[place], upTo: true) }
+        else if event.modifierFlags.contains(.command) { library.addToOpen(photos[place], upTo: false) }
+        else { library.goTo(photos[place]) }
         library.takeKeys()
     }
 

@@ -16,8 +16,11 @@
  *   same PHOTO     an area over all of the photo does what the photo's own controls do, and
  *                  nothing outside of it
  *   stored SEED PHOTO   areas are the same when the photo is opened again, in the export
- *                  and in thumbnails
+ *                  and in thumbnails; from 4 on the photo is cropped and straightened, too
  *   places PHOTO   a mask lands where places() says
+ *   framed PHOTO   the same in a photo that is cropped, turned, straightened and in perspective
+ *   alone PHOTO    a photo with nothing but an area or a spot: kept, switched off and taken away
+ *   paste PHOTO PHOTO   a look that is pasted into a photo, undone or reset leaves its areas alone
  *   retouch    healing and cloning on a picture with dust, and where to take it from
  *   spots PHOTO    the same photo with a hundred spots: opened again, exported, and how long
  *                  that takes
@@ -569,6 +572,7 @@ static double part_differs(const tt_frame *a, const tt_frame *b, const double fr
     const __fp16 *q = (const __fp16 *)((const char *)b->pixels + y * b->bytes_per_row);
     for(int x = 4 * (int)(from * a->width); x < 4 * (int)(to * a->width); x++, count++)
     {
+      if(x % 4 == 3) continue; // the marks for clipping
       const double d = fabs((double)p[x] - q[x]);
       most = fmax(most, d);
       sum += d;
@@ -597,7 +601,11 @@ static void same(const char *path)
   static const struct { const char *what; float values[12]; } SLIDERS[] = {
     { "exposure", { TT_EXPOSURE, 1.3, -1 } },
     { "highlights", { TT_HIGHLIGHTS, -80, -1 } },
-    { "shadows and blacks", { TT_SHADOWS, 60, TT_BLACKS, -40, -1 } },
+    { "shadows", { TT_SHADOWS, 60, -1 } },
+    { "lifted blacks", { TT_BLACKS, 60, -1 } },
+    { "deeper blacks", { TT_BLACKS, -40, -1 } },
+    { "whites", { TT_WHITES, 60, -1 } },
+    { "darker whites", { TT_WHITES, -80, -1 } },
     { "white balance", { TT_WHITE_CHOSEN, 1, TT_TEMPERATURE, 7000, TT_TINT, 20, -1 } },
     { "saturation", { TT_SATURATION, 50, -1 } },
     { "vibrance and a wheel", { TT_VIBRANCE, -70, TT_SHADOWS_HUE, 200, TT_SHADOWS_STRENGTH, 60, -1 } },
@@ -613,8 +621,8 @@ static void same(const char *path)
     { "saturation by hue", { -1 } },
     { "a brightness curve", { -1 } },
   };
-  static const int CURVES[][2] = { { 11, TT_CURVE_RGB }, { 12, TT_CURVE_RED }, { 13, TT_CURVE_CHROMA }, { 14, TT_HUE_HUE },
-                                   { 15, TT_HUE_SAT }, { 16, TT_LUM_SAT } };
+  static const int CURVES[][2] = { { 15, TT_CURVE_RGB }, { 16, TT_CURVE_RED }, { 17, TT_CURVE_CHROMA }, { 18, TT_HUE_HUE },
+                                   { 19, TT_HUE_SAT }, { 20, TT_LUM_SAT } };
   if(!open_photo(path)) { failures++; return; }
   printf("%s: areas and the whole photo\n", path);
   tt_set_headroom(e, 1);
@@ -627,7 +635,9 @@ static void same(const char *path)
   float half[8];
   const int middle = TT_PLACES / 2;
   const float *corners[] = { places.at[0], places.at[middle], places.at[(TT_PLACES - 1) * TT_PLACES + middle], places.at[(TT_PLACES - 1) * TT_PLACES] };
-  for(int k = 0; k < 4; k++) memcpy(half + 2 * k, corners[k], sizeof(float) * 2);
+  // and more, as lens correction bends the edges
+  const float *center = places.at[middle * TT_PLACES + middle];
+  for(int k = 0; k < 8; k++) half[k] = corners[k / 2][k % 2] + 0.2 * (corners[k / 2][k % 2] - center[k % 2]);
   for(size_t k = 0; k < sizeof(SLIDERS) / sizeof(SLIDERS[0]); k++)
   {
     const char *what = SLIDERS[k].what;
@@ -662,7 +672,7 @@ static void same(const char *path)
     difference(whole, before, &did);
     // these three go by brightness and by the haze's color, and what an area gets is corrected
     // for the photo's light already
-    const bool light = photo.raw && (!strcmp(what, "highlights") || !strcmp(what, "shadows and blacks") || !strcmp(what, "dehaze"));
+    const bool light = photo.raw && (!strcmp(what, "highlights") || !strcmp(what, "shadows") || !strcmp(what, "dehaze"));
     const double allowed = fmax((light ? 0.35 : 0.02) * did, 1e-4);
     CHECK(did > 0.0001 && mean < allowed, "%s: an area over everything as the photo: at most %.4f, mean %.5f of %.5f",
           what, most, mean, did);
@@ -697,24 +707,36 @@ static void same(const char *path)
   double mean;
   double most = difference(off, none, &mean);
   CHECK(most == 0, "panels that are off, and what is only for the whole photo: %.5f", most);
-  // contrast is steeper around middle gray, both ways
+  // contrast is steeper around middle gray, both ways. What is far from it has no room to become darker or brighter
+  const double gray = log2(0.1845);
   double spread[3];
+  static double at_start[100 * 100];
+  set_areas(NULL, 0);
+  for(int k = 0; k < 100 * 100; k++)
+  {
+    float rgb[3];
+    look((k % 100 + 0.5) / 100, (k / 100 + 0.5) / 100, rgb);
+    at_start[k] = log2(fmax(rgb[1], 0.001));
+  }
   one.adjust = photo.start;
   for(int k = 0; k < 3; k++)
   {
     double sum = 0, square = 0;
+    int places_near = 0;
     one.adjust.values[TT_CONTRAST] = 60 * (k - 1);
     set_areas(&one, 1);
     for(int j = 0; j < 100; j++)
       for(int i = 0; i < 100; i++)
       {
+        if(fabs(at_start[100 * j + i] - gray) > 1.5) continue;
         float rgb[3];
         look((i + 0.5) / 100, (j + 0.5) / 100, rgb);
         const double v = log2(fmax(rgb[1], 0.001));
         sum += v;
         square += v * v;
+        places_near++;
       }
-    spread[k] = sqrt(square / 1e4 - sum * sum / 1e8);
+    spread[k] = places_near < 100 ? 0 : sqrt(square / places_near - pow(sum / places_near, 2));
   }
   CHECK(spread[0] < 0.9 * spread[1] && spread[2] > 1.1 * spread[1], "contrast in an area: spread of %.3f, %.3f, %.3f stops", spread[0], spread[1], spread[2]);
   tt_frame_release(off);
@@ -799,28 +821,33 @@ static void clip(float rgb[3])
   memcpy(rgb, out, sizeof(out));
 }
 
-/* The mean of each of these parts of a picture. A part with colors at the limit of
-   what the screen shows is -1: a file cuts them off in another way. */
-static void cells(grid means[3])
+/* The mean of each of these parts of a picture, and how much of it is at the limit of what the screen shows */
+static void cells(grid means[4])
 {
-  memset(means, 0, 3 * sizeof(grid));
-  for(int j = 0; j < 5 * ROWS; j++)
-    for(int i = 0; i < 5 * COLUMNS; i++)
+  static int count[ROWS][COLUMNS];
+  memset(means, 0, 4 * sizeof(grid));
+  memset(count, 0, sizeof(count));
+  for(int y = 0; y < last->height; y++)
+  {
+    const __fp16 *p = (const __fp16 *)((const char *)last->pixels + y * last->bytes_per_row);
+    const int j = y * ROWS / last->height;
+    for(int x = 0; x < last->width; x++, p += 4)
     {
-      float rgb[3];
-      look((i + 0.5) / (5 * COLUMNS), (j + 0.5) / (5 * ROWS), rgb);
-      const bool limit = fmaxf(rgb[0], fmaxf(rgb[1], rgb[2])) > 0.999f || fminf(rgb[0], fminf(rgb[1], rgb[2])) < 0.001f;
+      const int i = x * COLUMNS / last->width;
+      float rgb[3] = { p[0], p[1], p[2] };
+      means[3][j][i] += fmaxf(rgb[0], fmaxf(rgb[1], rgb[2])) > 0.999f || fminf(rgb[0], fminf(rgb[1], rgb[2])) < 0.001f;
       clip(rgb);
-      for(int c = 0; c < 3; c++)
-      {
-        double *mean = &means[c][j / 5][i / 5];
-        *mean = limit || *mean < 0 ? -1 : *mean + rgb[c] / 25;
-      }
+      for(int c = 0; c < 3; c++) means[c][j][i] += rgb[c];
+      count[j][i]++;
     }
+  }
+  for(int c = 0; c < 4; c++)
+    for(int j = 0; j < ROWS; j++)
+      for(int i = 0; i < COLUMNS; i++) means[c][j][i] /= fmax(count[j][i], 1);
 }
 
-/* the mean difference, where neither picture is at its limit */
-static double cells_differ(grid a[3], grid b[3], double *most)
+/* Without the parts that are mostly at the limit, as a file cuts that off in another way. */
+static double cells_differ(grid a[4], grid b[4], double *most)
 {
   double sum = 0;
   int count = 0;
@@ -829,7 +856,7 @@ static double cells_differ(grid a[3], grid b[3], double *most)
     for(int j = 0; j < ROWS; j++)
       for(int i = 0; i < COLUMNS; i++)
       {
-        if(a[c][j][i] < 0 || b[c][j][i] < 0) continue;
+        if(a[3][j][i] > 0.5 || b[3][j][i] > 0.5) continue;
         const double d = fabs(a[c][j][i] - b[c][j][i]);
         sum += d;
         *most = fmax(*most, d);
@@ -864,7 +891,7 @@ static void on_saved(void *c, const char *path, const char *error)
 
 /* As the file that an export makes looks when it is opened. */
 /* what a file shows */
-static void file_cells(const char *file, grid means[3])
+static void file_cells(const char *file, grid means[4])
 {
   if(!open_photo(file)) { failures++; return; }
   tt_adjust a = photo.start;
@@ -873,7 +900,7 @@ static void file_cells(const char *file, grid means[3])
   cells(means);
 }
 
-static void exported(grid means[3])
+static void exported(grid means[4])
 {
   char file[1200];
   snprintf(file, sizeof(file), "%s/exported.tif", work);
@@ -892,7 +919,7 @@ static void on_delivered(void *c, const tt_delivered *result)
 }
 
 /* as the Export tab does it: the edits are written down, and another photo gets them */
-static void queued(const char *path, const int32_t id, grid means[3])
+static void queued(const char *path, const int32_t id, grid means[4])
 {
   char other[1200], settings[1200], file[1200], command[4000];
   const char *ending = strrchr(path, '.');
@@ -920,9 +947,64 @@ static void close_photo(void)
   tt_wait(e);
 }
 
+#define PARTS 5
+
+/* what is on screen at 100 %, in the middle and near the corners */
+static void parts(tt_frame *to[PARTS])
+{
+  static const float at[PARTS][2] = { { 0.5, 0.5 }, { 0.2, 0.2 }, { 0.8, 0.2 }, { 0.2, 0.8 }, { 0.8, 0.8 } };
+  for(int k = 0; k < PARTS; k++)
+  {
+    tt_set_view(e, &(tt_view){ 1200, 900, 1, at[k][0], at[k][1] });
+    tt_wait(e);
+    to[k] = shot();
+  }
+  tt_set_view(e, &(tt_view){ 1600, 1000, 0, 0.5, 0.5 });
+  tt_wait(e);
+}
+
+/* The mean difference of squares of 32 pixels, where only few pixels are at a limit. Both are released. */
+static double parts_apart(tt_frame *a[PARTS], tt_frame *b[PARTS], double *most)
+{
+  double sum = 0;
+  int count = 0;
+  *most = 0;
+  for(int k = 0; k < PARTS; k++)
+  {
+    CHECK(a[k]->width == b[k]->width && a[k]->height == b[k]->height && a[k]->left == b[k]->left && a[k]->top == b[k]->top,
+          "part %d is at the same place in both", k);
+    for(int y = 0; y + 32 <= a[k]->height && y + 32 <= b[k]->height; y += 32)
+      for(int x = 0; x + 32 <= a[k]->width && x + 32 <= b[k]->width; x += 32)
+      {
+        double means[2][3] = { { 0 } };
+        int limit = 0;
+        for(int n = 0; n < 2 * 32 * 32; n++)
+        {
+          const tt_frame *f = n & 1 ? b[k] : a[k];
+          const __fp16 *p = (const __fp16 *)((const char *)f->pixels + (y + n / 64) * f->bytes_per_row) + 4 * (x + n / 2 % 32);
+          float rgb[3] = { p[0], p[1], p[2] };
+          limit += fmaxf(rgb[0], fmaxf(rgb[1], rgb[2])) > 0.999f || fminf(rgb[0], fminf(rgb[1], rgb[2])) < 0.001f;
+          clip(rgb);
+          for(int c = 0; c < 3; c++) means[n & 1][c] += rgb[c] / 1024;
+        }
+        for(int c = 0; c < 3 && limit < 100; c++, count++)
+        {
+          const double d = fabs(means[0][c] - means[1][c]);
+          sum += d;
+          *most = fmax(*most, d);
+        }
+      }
+    tt_frame_release(a[k]);
+    tt_frame_release(b[k]);
+  }
+  CHECK(count > 1000, "%d values can be compared at 100 %%", count);
+  return count ? sum / count : 1;
+}
+
 static void stored_areas(const char *path, const unsigned seed)
 {
-  grid view[3], file[3], second[3], plain_view[3], plain_file[3];
+  grid view[4], file[4], second[4], plain_view[4], plain_file[4];
+  tt_frame *on_screen[PARTS], *in_file[PARTS];
   double mean, most;
   if(!open_photo(path)) { failures++; return; }
   printf("%s: areas are kept, seed %u\n", path, seed);
@@ -932,11 +1014,7 @@ static void stored_areas(const char *path, const unsigned seed)
   const tt_adjust start = photo.start;
   set(&start);
   tt_frame *none = shot();
-  cells(plain_view);
   const double plain_small = thumbnail();
-  exported(plain_file);
-  const double usual = cells_differ(plain_view, plain_file, &most);
-  open_photo(path);
 
   const int count = 2 + seed % 3;
   tt_area a[4];
@@ -945,6 +1023,20 @@ static void stored_areas(const char *path, const unsigned seed)
   tt_adjust values = photo.start;
   values.values[TT_EXPOSURE] = 0.4f;
   values.values[TT_SATURATION] = 20;
+  if(seed > 3)
+  {
+    values.values[TT_STRAIGHTEN] = 3;
+    values.values[TT_CROP_SIZE] = 0.7;
+    values.values[TT_CROP_X] = 0.4;
+  }
+  // A small picture is never quite the file made smaller: a crop, for one, begins at a whole
+  // pixel of the screen. So what matters is how far this one is from it without areas.
+  set(&values);
+  tt_wait(e);
+  cells(plain_view);
+  exported(plain_file);
+  const double usual = cells_differ(plain_view, plain_file, &most);
+  open_photo(path);
   set(&values);
   tt_frame *without = shot();
   set_areas(a, count);
@@ -962,13 +1054,20 @@ static void stored_areas(const char *path, const unsigned seed)
   CHECK(all, "all %d areas are there again", count);
   tt_frame *again = shot();
   most = difference(with, again, &mean);
-  // numbers are kept with seven digits
-  CHECK(most < 0.004 && mean < 1e-5, "opened again, it is the same picture: at most %.5f, mean %.6f", most, mean);
+  // Numbers are kept with seven digits. The haze's color differs in the last ones between two searches, as the
+  // pieces they are made in depend on the time each takes, and strong haze removal shows it in single pixels.
+  bool hazy = false;
+  for(int k = 0; k < count; k++) hazy |= a[k].on && a[k].adjust.values[TT_DEHAZE] != 0;
+  CHECK(most < (hazy ? 0.05 : 0.004) && mean < (hazy ? 5e-5 : 1e-5), "opened again, it is the same picture: at most %.5f, mean %.6f", most, mean);
   const double small_again = thumbnail();
   CHECK(small > 0 && fabs(small - small_again) < 0.2, "and the same thumbnail: %.2f, %.2f, without areas %.2f", small, small_again, plain_small);
   const int32_t id = photo.id;
+  parts(on_screen);
   exported(file);
   const double looks = cells_differ(view, file, &most), looks_most = most;
+  parts(in_file);
+  mean = parts_apart(on_screen, in_file, &most);
+  CHECK(mean < 0.0005 && most < 0.01, "at 100 %% it is the export: mean %.5f, at most %.4f", mean, most);
   queued(path, id, second);
   mean = cells_differ(file, second, &most);
   // that one has 16 bits, which cut off a raw photo's noise above white and below black
@@ -993,22 +1092,31 @@ static void stored_areas(const char *path, const unsigned seed)
   open_photo(path);
   CHECK(areas_count == 0, "and no areas are left");
 
-  // Some adjustments, haze removal and sharpness above all, look a little different in a fitted view than in the
-  // whole picture. An area may differ as much as its own values do in Adjust, on the whole photo.
-  double limit = usual + 0.004;
-  for(int k = 0; looks >= limit && k < count; k++)
+  // Dehaze, sharpness, noise, clarity and texture go by a pixel's surroundings and look a little different in a
+  // fitted view than in the whole picture, in Adjust as well. At 100 %, above, they are the same. Without them the
+  // fitted view has to be right, too.
+  static const tt_control SURROUNDINGS[] = { TT_DEHAZE, TT_SHARPNESS, TT_NOISE, TT_CLARITY, TT_TEXTURE };
+  const double limit = usual + 0.004;
+  printf("  the export and a fitted view: mean %.4f, at most %.4f, without areas %.4f\n", looks, looks_most, usual);
+  if(looks >= limit)
   {
-    if(!a[k].on) continue;
+    tt_area simple[4];
+    for(int k = 0; k < count; k++)
+    {
+      simple[k] = a[k];
+      for(int c = 0; c < 5; c++) simple[k].adjust.values[SURROUNDINGS[c]] = photo.start.values[SURROUNDINGS[c]];
+    }
     open_photo(path);
-    set(&a[k].adjust);
+    set(&values);
+    set_areas(simple, count);
     tt_wait(e);
     cells(plain_view);
     exported(plain_file);
     mean = cells_differ(plain_view, plain_file, &most);
-    printf("  area %d's values in Adjust: mean %.4f, at most %.4f\n", k + 1, mean, most);
-    limit = fmax(limit, mean);
+    CHECK(mean < limit, "without what goes by a pixel's surroundings the export looks the same: mean %.4f, at most %.4f, limit %.4f", mean, most, limit);
+    open_photo(path);
+    set_areas(NULL, 0);
   }
-  CHECK(looks < limit, "the export looks the same: mean %.4f, at most %.4f, without areas %.4f, limit %.4f", looks, looks_most, usual, limit);
   open_photo(path);
   set(&photo.start);
   close_photo();
@@ -1020,16 +1128,37 @@ static void stored_areas(const char *path, const unsigned seed)
 
 /* ------------------------------------------------------------------ places */
 
-static void where(const char *path)
+static void set_retouch(const tt_spot *spots, int count, bool on);
+static tt_spot spot(int kind, const float *points, int count, float size, float dx, float dy);
+
+/* The middle of all that is not the same in both, from 0 to 1 over the picture; returns how many pixels. */
+static double changed_at(const tt_frame *a, const tt_frame *b, double *x, double *y)
 {
-  if(!open_photo(path)) { failures++; return; }
-  printf("%s: places\n", path);
-  tt_set_headroom(e, 1);
-  set(&photo.start);
-  set_areas(NULL, 0);
-  CHECK(places.photo == photo.id, "the window knows where the photo's places are");
+  double sum = 0;
+  *x = *y = 0;
+  if(a->width != b->width || a->height != b->height) return 0;
+  for(int j = 0; j < a->height; j++)
+  {
+    const __fp16 *p = (const __fp16 *)((const char *)a->pixels + j * a->bytes_per_row);
+    const __fp16 *q = (const __fp16 *)((const char *)b->pixels + j * b->bytes_per_row);
+    for(int i = 0; i < a->width; i++)
+    {
+      const bool changed = fabs((double)p[4 * i + 1] - q[4 * i + 1]) > 0.002;
+      sum += changed;
+      *x += changed * i;
+      *y += changed * j;
+    }
+  }
+  *x /= sum * a->width;
+  *y /= sum * a->height;
+  return sum;
+}
+
+/* some small areas in the photo as it shows now, without any */
+static void small_areas(const int tries)
+{
   tt_frame *none = shot();
-  for(int k = 0; k < 6; k++)
+  for(int k = 0; k < tries; k++)
   {
     const int column = 4 + random() % (TT_PLACES - 8), row = 4 + random() % (TT_PLACES - 8);
     const float *at = places.at[row * TT_PLACES + column];
@@ -1038,26 +1167,314 @@ static void where(const char *path)
     a.masks[0] = radial(at[0], at[1], 0.03, 0.03, 0);
     a.adjust.values[TT_EXPOSURE] = 3;
     set_areas(&a, 1);
-    // the middle of all that changed
-    double sum = 0, x = 0, y = 0;
-    for(int j = 0; j < none->height; j++)
-    {
-      const __fp16 *p = (const __fp16 *)((const char *)none->pixels + j * none->bytes_per_row);
-      const __fp16 *q = (const __fp16 *)((const char *)last->pixels + j * last->bytes_per_row);
-      for(int i = 0; i < none->width; i++)
-      {
-        const bool changed = fabs((double)p[4 * i + 1] - q[4 * i + 1]) > 0.002;
-        sum += changed;
-        x += changed * i;
-        y += changed * j;
-      }
-    }
-    x /= sum * none->width;
-    y /= sum * none->height;
+    double x, y;
+    const double sum = changed_at(none, last, &x, &y);
     const double wanted_x = column / (TT_PLACES - 1.0), wanted_y = row / (TT_PLACES - 1.0);
     CHECK(sum > 100 && fabs(x - wanted_x) < 0.01 && fabs(y - wanted_y) < 0.01, "a spot for %.3f, %.3f is at %.3f, %.3f", wanted_x, wanted_y, x, y);
   }
+  set_areas(NULL, 0);
   tt_frame_release(none);
+}
+
+static void where(const char *path)
+{
+  if(!open_photo(path)) { failures++; return; }
+  printf("%s: places\n", path);
+  tt_set_headroom(e, 1);
+  set(&photo.start);
+  set_areas(NULL, 0);
+  CHECK(places.photo == photo.id, "the window knows where the photo's places are");
+  small_areas(6);
+}
+
+/* ------------------------------------------------ a photo that is cropped */
+
+/* Another color everywhere, so that a color tells the place. */
+static void place_color(const int x, const int y, float rgb[3])
+{
+  rgb[0] = 0.05f + 0.5f * x / WIDE;
+  rgb[1] = 0.05f + 0.5f * y / HIGH;
+  rgb[2] = 0.3f;
+}
+
+/* Where in the picture this color is, as masks count. */
+static void place_of(const tt_frame *whole, const float rgb[3], double place[2])
+{
+  double least = INFINITY;
+  for(int j = 0; j < whole->height; j++)
+  {
+    const __fp16 *p = (const __fp16 *)((const char *)whole->pixels + j * whole->bytes_per_row);
+    for(int i = 0; i < whole->width; i++, p += 4)
+    {
+      const double off = pow(p[0] - rgb[0], 2) + pow(p[1] - rgb[1], 2) + pow(p[2] - rgb[2], 2);
+      if(off >= least) continue;
+      least = off;
+      place[0] = (i + 0.5) / whole->width;
+      place[1] = (j + 0.5) / whole->height * TALL;
+    }
+  }
+}
+
+static const struct { const char *name; float turn, straighten, vertical, horizontal, size, x, y; } FRAMES[] = {
+  { "turned right", 6, 0, 0, 0, 1, 0.5, 0.5 }, { "turned left", 5, 0, 0, 0, 1, 0.5, 0.5 }, { "mirrored", 1, 0, 0, 0, 1, 0.5, 0.5 },
+  { "straightened", 0, 9, 0, 0, 1, 0.5, 0.5 }, { "in perspective", 0, 0, 40, -25, 1, 0.5, 0.5 }, { "cropped", 0, 0, 0, 0, 0.5, 0.35, 0.6 },
+  { "all of it", 6, -5, 20, 15, 0.6, 0.55, 0.45 } };
+
+static void put_frame(tt_adjust *a, const int k)
+{
+  float *v = a->values;
+  v[TT_FRAME] = 1;
+  v[TT_TURN] = FRAMES[k].turn;
+  v[TT_STRAIGHTEN] = FRAMES[k].straighten;
+  v[TT_VERTICAL] = FRAMES[k].vertical;
+  v[TT_HORIZONTAL] = FRAMES[k].horizontal;
+  v[TT_CROP_SIZE] = FRAMES[k].size;
+  v[TT_CROP_X] = FRAMES[k].x;
+  v[TT_CROP_Y] = FRAMES[k].y;
+}
+
+/* areas and spots stay on the thing they were made for */
+static void framed(const char *path)
+{
+  open_picture("places", place_color);
+  printf("areas and spots in a photo that is cropped, turned and straightened\n");
+  tt_adjust plain = photo.start;
+  set(&plain);
+  tt_frame *whole = shot();
+  for(size_t k = 0; k < sizeof(FRAMES) / sizeof(FRAMES[0]); k++)
+  {
+    tt_adjust a = plain;
+    put_frame(&a, k);
+    const int came = places_came;
+    set(&a);
+    CHECK(places_came > came, "%s: the window hears about the places", FRAMES[k].name);
+    double most = 0;
+    for(int t = 0; t < 12; t++)
+    {
+      const int column = 2 + random() % (TT_PLACES - 4), row = 2 + random() % (TT_PLACES - 4);
+      const float *at = places.at[row * TT_PLACES + column];
+      float rgb[3];
+      double there[2] = { 0 };
+      look(column / (TT_PLACES - 1.0), row / (TT_PLACES - 1.0), rgb);
+      place_of(whole, rgb, there);
+      most = fmax(most, hypot(there[0] - at[0], there[1] - at[1]));
+    }
+    CHECK(most < 0.004, "  and they are right, up to %.4f", most);
+    small_areas(3);
+
+    // something cloned from far away changes the picture where the spot is, and only there
+    tt_frame *none = shot();
+    const int column = 10 + random() % 13, row = 10 + random() % 13;
+    const float *at = places.at[row * TT_PLACES + column], *from = places.at[(row + 6) * TT_PLACES + column + 6];
+    const tt_spot s = spot(TT_CLONE, at, 1, 0.03, from[0] - at[0], from[1] - at[1]);
+    set_retouch(&s, 1, true);
+    double x, y;
+    const double sum = changed_at(none, last, &x, &y), wanted_x = column / (TT_PLACES - 1.0), wanted_y = row / (TT_PLACES - 1.0);
+    CHECK(sum > 100 && fabs(x - wanted_x) < 0.01 && fabs(y - wanted_y) < 0.01, "  a clone for %.3f, %.3f is at %.3f, %.3f", wanted_x, wanted_y, x, y);
+    float now[3], there[3];
+    look(wanted_x, wanted_y, now);
+    set_retouch(NULL, 0, true);
+    look((column + 6) / (TT_PLACES - 1.0), (row + 6) / (TT_PLACES - 1.0), there);
+    CHECK(fabsf(now[0] - there[0]) < 0.02 && fabsf(now[1] - there[1]) < 0.02, "  and shows what is at its source: %.3f, %.3f for %.3f, %.3f", now[0], now[1], there[0], there[1]);
+    tt_frame_release(none);
+  }
+
+  // while the crop is changed, all of the photo shows
+  tt_adjust a = plain;
+  put_frame(&a, 5);
+  set(&a);
+  const tt_places cropped = places;
+  tt_show_whole(e, true);
+  tt_wait(e);
+  CHECK(last->uncropped && memcmp(&places, &cropped, sizeof(places)), "around the crop the places are others");
+  small_areas(2);
+  tt_show_whole(e, false);
+  tt_wait(e);
+  CHECK(!last->uncropped && !memcmp(&places, &cropped, sizeof(places)), "and then as before");
+  tt_frame_release(whole);
+
+  if(!open_photo(path)) { failures++; return; }
+  printf("%s: the same\n", path);
+  tt_set_headroom(e, 1);
+  for(size_t k = 0; k < sizeof(FRAMES) / sizeof(FRAMES[0]); k++)
+  {
+    a = photo.start;
+    put_frame(&a, k);
+    set(&a);
+    small_areas(2);
+  }
+  set(&photo.start);
+}
+
+/* a photo with nothing but an area or a spot, and nothing changed in Adjust */
+static void alone(const char *path)
+{
+  if(!open_photo(path)) { failures++; return; }
+  printf("%s: only an area, only a spot\n", path);
+  tt_set_headroom(e, 1);
+  set(&photo.start);
+  set_areas(NULL, 0);
+  set_retouch(NULL, 0, true);
+  tt_frame *none = shot();
+  const double plain = thumbnail();
+  tt_area one = area(1);
+  one.mask_count = 1;
+  one.masks[0] = radial(0.5, 0.35, 0.3, 0.2, 0);
+  one.adjust.values[TT_EXPOSURE] = 1.5;
+  one.adjust.values[TT_CLARITY] = 40;
+  const float at[2] = { 0.4, 0.3 };
+  const tt_spot s = spot(TT_CLONE, at, 1, 0.05, 0.2, 0.05);
+  for(int k = 0; k < 2; k++)
+  {
+    const char *what = k ? "spot" : "area";
+#define PUT(count, is_on) do { if(k) set_retouch(&s, count, is_on); else { one.on = is_on; set_areas(&one, count); } } while(0)
+    double mean, most;
+    PUT(1, true);
+    tt_frame *with = shot();
+    CHECK(difference(none, with, NULL) > 0.01, "the %s changes something", what);
+    close_photo();
+    CHECK(edited == 1, "%s: the photo counts as edited", what);
+    for(int again = 0; again < 2; again++)
+    {
+      open_photo(path);
+      tt_wait(e);
+      most = difference(with, last, &mean);
+      CHECK(most < 0.004 && mean < 1e-5, "%s: opened again, it is the same picture: at most %.5f", what, most);
+      if(!again) close_photo();
+    }
+    PUT(1, false);
+    most = difference(none, last, NULL);
+    CHECK(most == 0, "%s: switched off, nothing of it is left: %.5f", what, most);
+    close_photo();
+    const double small = thumbnail();
+    CHECK(fabs(small - plain) < 0.2, "%s: nor in the thumbnail: %.2f, before %.2f", what, small, plain);
+    open_photo(path);
+    tt_wait(e);
+    most = difference(none, last, NULL);
+    CHECK(most == 0, "%s: nor when it is opened again: %.5f", what, most);
+    PUT(1, true);
+    most = difference(with, last, &mean);
+    CHECK(most < 0.004 && mean < 1e-5, "%s: and switched on it is back: at most %.5f", what, most);
+    PUT(0, true);
+    most = difference(none, last, NULL);
+    CHECK(most == 0, "%s: taken away, nothing is left: %.5f", what, most);
+    close_photo();
+    CHECK(edited == 0, "%s: and the photo does not count as edited any more", what);
+    open_photo(path);
+    tt_frame_release(with);
+#undef PUT
+  }
+  close_photo();
+  tt_frame_release(none);
+}
+
+/* a look that is pasted leaves areas and spots alone */
+
+static struct { int step, changed, failed; bool over; } news;
+
+static void on_pasting(void *c, const tt_pasting *p)
+{
+  news.step = p->step;
+  news.changed = p->photos_changed;
+  news.failed = p->failed;
+  news.over = p->finished;
+  if(p->problem) printf("  photo %d: %s\n", p->photo, p->problem);
+}
+
+static void paste(char **paths)
+{
+  const uint32_t all = (1u << TT_PANELS) - 1;
+  int32_t ids[2];
+  tt_area areas[2][2];
+  tt_frame *before[2], *start[2];
+  printf("%s and %s: looks and areas\n", paths[0], paths[1]);
+  tt_set_headroom(e, 1);
+  srandom(7);
+  for(int k = 0; k < 2; k++)
+  {
+    if(!open_photo(paths[k])) { failures++; return; }
+    ids[k] = photo.id;
+    set(&photo.start);
+    for(int i = 0; i < 2; i++) areas[k][i] = random_area(1 + i, true);
+    set_areas(areas[k], 2);
+    const float at[2] = { 0.4, 0.3 };
+    const tt_spot s = spot(TT_CLONE, at, 1, 0.02, 0.1, 0.05);
+    set_retouch(&s, 1, true);
+    start[k] = shot();
+    if(!k)
+    {
+      tt_adjust a = photo.start;
+      a.values[TT_EXPOSURE] = 0.5;
+      a.values[TT_STRAIGHTEN] = 4;
+      a.values[TT_CROP_SIZE] = 0.8;
+      a.values[TT_CLARITY] = 20;
+      set(&a);
+    }
+    before[k] = shot();
+    close_photo();
+  }
+#define THERE(k, what)                                                                                   \
+  do                                                                                                     \
+  {                                                                                                      \
+    bool good = open_photo(paths[k]) && areas_count == 2 && retouch_then.count == 1;                     \
+    for(int i = 0; good && i < 2; i++) good = equal_areas(&areas[k][i], &areas_then[i]);                 \
+    CHECK(good, "%s: photo %d has its own areas and its spot", what, k);                                 \
+  } while(0)
+  char *look = tt_copy_look(e, ids[0]);
+  CHECK(!strstr(look, "area") && !strstr(look, "spot") && strstr(look, "straighten"), "the look is only the photo's: “%s”", look);
+  open_photo(paths[0]);
+  for(int k = 0; k < 2; k++) // first into one that is not open, and then into the open one
+  {
+    const char *what = k ? "pasted into the open photo" : "pasted";
+    int step = tt_paste_look(e, &ids[1], 1, look, all);
+    tt_wait(e);
+    CHECK(news.over && news.changed == 1 && !news.failed, "%s: %d changed, %d failed", what, news.changed, news.failed);
+    THERE(1, what);
+    CHECK(photo.adjust.values[TT_CLARITY] == 20 && photo.adjust.values[TT_STRAIGHTEN] == 4, "  and the look");
+    tt_frame *with = shot();
+    set_areas(NULL, 0);
+    double mean;
+    difference(with, last, &mean);
+    CHECK(mean > 0.0005, "  and the areas do something: mean %.4f", mean);
+    set_areas(areas[1], 2);
+    tt_frame_release(with);
+    if(!k) { close_photo(); open_photo(paths[0]); }
+    tt_restore_looks(e, step, false);
+    tt_wait(e);
+    CHECK(edited == 1, "  after undo it is still an edited photo");
+    THERE(1, "undone");
+    const double most = difference(last, before[1], &mean);
+    CHECK(most < 0.004 && mean < 1e-5, "  and looks as before: at most %.5f, mean %.6f", most, mean);
+  }
+  // Reset all, with one of them open
+  int step = tt_paste_look(e, ids, 2, "", all);
+  tt_wait(e);
+  CHECK(news.over && news.changed == 1 && edited == 1, "reset: %d changed", news.changed);
+  for(int k = 0; k < 2; k++)
+  {
+    THERE(k, "reset");
+    double mean;
+    const double most = difference(last, start[k], &mean);
+    CHECK(most < 0.004 && mean < 1e-5, "  and looks as if only they had been made: at most %.5f, mean %.6f", most, mean);
+  }
+  tt_restore_looks(e, step, false);
+  tt_wait(e);
+  for(int k = 0; k < 2; k++)
+  {
+    THERE(k, "reset undone");
+    double mean;
+    const double most = difference(last, before[k], &mean);
+    CHECK(most < 0.004 && mean < 1e-5, "  and looks as before: at most %.5f, mean %.6f", most, mean);
+  }
+  tt_forget_looks(e, step);
+  free(look);
+  for(int k = 0; k < 2; k++)
+  {
+    for(int i = 0; i < 2; i++) free_masks(&areas[k][i]);
+    tt_frame_release(before[k]);
+    tt_frame_release(start[k]);
+  }
+#undef THERE
 }
 
 /* ------------------------------------------------------------------ speed */
@@ -1359,7 +1776,7 @@ static void many_spots(const char *path)
   enum { MANY = 100 };
   tt_spot spots[MANY];
   float points[MANY][8];
-  grid view[3], file[3], second[3], plain[3];
+  grid view[4], file[4], second[4], plain[4];
   double most, mean;
   if(!open_photo(path)) { failures++; return; }
   printf("%s: a hundred spots\n", path);
@@ -1499,7 +1916,7 @@ static tt_mask thing(const char *name)
 static void objects(void)
 {
   static const bool NONE[2] = { 0, 0 }, FIRST[2] = { 1, 0 }, BOTH[2] = { 1, 1 };
-  grid view[3], file[3], second[3];
+  grid view[4], file[4], second[4];
   double most, mean;
   char path[1100];
   snprintf(path, sizeof(path), "%s/things.pfm", work);
@@ -1595,6 +2012,62 @@ static void objects(void)
   for(int k = 0; k < 4; k++) tt_frame_release(frames[k]);
 }
 
+/* Between two changes most of the work is kept. After a few steps of a drag the picture still has to be the one that the photo
+ * has when it is opened again, whatever was changed: nothing may be left of what was there before. */
+static void steps(const char *path)
+{
+  static const tt_control ANY[] = { TT_EXPOSURE, TT_HIGHLIGHTS, TT_SHADOWS, TT_WHITES, TT_BLACKS, TT_CONTRAST, TT_TINT, TT_SATURATION,
+                                    TT_VIBRANCE, TT_CLARITY, TT_TEXTURE };
+  if(!open_photo(path)) { failures++; return; }
+  printf("%s: what is kept between two steps\n", path);
+  tt_area a[3] = { area(1), area(2), area(3) };
+  a[0].masks[0] = linear(0.5, 0.05, 0.5, 0.6);
+  a[1].masks[0] = (tt_mask){ .kind = TT_BRIGHTNESS_RANGE, .values = { 0.35, 0.7 } };
+  a[2].masks[0] = radial(0.4, 0.5, 0.3, 0.2, 20);
+  a[2].masks[1] = (tt_mask){ .kind = TT_BRIGHTNESS_RANGE, .use = TT_INTERSECT, .values = { 0.1, 0.6 } };
+  for(int k = 0; k < 3; k++)
+  {
+    a[k].mask_count = 1 + k / 2;
+    a[k].feather = 30;
+    a[k].adjust.values[TT_EXPOSURE] = 0.4 * (k - 1);
+    a[k].adjust.values[TT_WHITE_CHOSEN] = 1;
+  }
+  tt_adjust whole = photo.start;
+  set(&whole);
+  set_areas(a, 3);
+  srand(5);
+  for(int k = 0; k < 36; k++)
+  {
+    tt_set_view(e, &(tt_view){ 1200, 800, k / 6 % 2, 0.5, 0.5 });
+    const int id = rand() % 4; // 0 is the whole photo
+    const tt_control c = ANY[rand() % (sizeof(ANY) / sizeof(ANY[0]))];
+    const bool moves = id && rand() % 5 == 0;
+    if(id) tt_focus_area(e, id, moves ? -1 : (int)c); else tt_focus_control(e, c);
+    tt_wait(e);
+    tt_drag_began(e);
+    for(int step = 0; step < 4; step++)
+    {
+      const float value = c == TT_EXPOSURE ? chance() * 2 - 1 : 120 * chance() - 60;
+      if(moves) a[id - 1].masks[0].values[1] = 0.05f + 0.4f * chance();
+      else if(id) a[id - 1].adjust.values[c] = value;
+      else whole.values[c] = value;
+      if(id) tt_set_areas(e, photo.id, a, 3); else tt_set_adjust(e, photo.id, &whole);
+      if(rand() % 2) tt_wait(e);
+    }
+    tt_drag_ended(e);
+    tt_wait(e);
+    tt_frame *kept = shot();
+    tt_close(e);
+    tt_wait(e);
+    if(!open_photo(path)) { failures++; tt_frame_release(kept); return; }
+    double mean;
+    const double most = difference(kept, last, &mean);
+    CHECK(kept != last && most < 1e-4, "%s of %s%d: at most %.5f from the photo opened again, mean %.6f", moves ? "the mask" : tt_control_name(c, NULL, NULL),
+          id ? "area " : "the photo ", id, most, mean);
+    tt_frame_release(kept);
+  }
+}
+
 int main(int argc, char **argv)
 {
   if(argc < 5) return 2;
@@ -1609,7 +2082,8 @@ int main(int argc, char **argv)
                                .library = library ? library : ":memory:" };
   const tt_callbacks callbacks = { .started = on_started, .opened = on_opened_areas, .frame = on_frame, .adjusted = on_adjusted,
                                    .saved = on_saved, .thumbnail = on_thumbnail, .places = on_places, .mask = on_mask,
-                                   .color = on_color, .curve = on_curve, .object = on_object };
+                                   .color = on_color, .curve = on_curve, .object = on_object,
+                                   .pasting = on_pasting };
   e = tt_start(&settings, &callbacks, NULL);
   if(!e) return 2;
   tt_set_headroom(e, 1000);
@@ -1623,9 +2097,13 @@ int main(int argc, char **argv)
     else if(!strcmp(argv[k], "same") && k + 1 < argc) same(argv[++k]);
     else if(!strcmp(argv[k], "stored") && k + 2 < argc) { stored_areas(argv[k + 2], atoi(argv[k + 1])); k += 2; }
     else if(!strcmp(argv[k], "places") && k + 1 < argc) where(argv[++k]);
+    else if(!strcmp(argv[k], "framed") && k + 1 < argc) framed(argv[++k]);
+    else if(!strcmp(argv[k], "alone") && k + 1 < argc) alone(argv[++k]);
+    else if(!strcmp(argv[k], "paste") && k + 2 < argc) { paste(&argv[k + 1]); k += 2; }
     else if(!strcmp(argv[k], "retouch")) retouch();
     else if(!strcmp(argv[k], "spots") && k + 1 < argc) many_spots(argv[++k]);
     else if(!strcmp(argv[k], "objects")) objects();
+    else if(!strcmp(argv[k], "steps") && k + 1 < argc) steps(argv[++k]);
     else if(!strcmp(argv[k], "speed") && k + 1 < argc)
     {
       tt_set_headroom(e, 1);
