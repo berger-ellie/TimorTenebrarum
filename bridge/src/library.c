@@ -20,6 +20,7 @@
 
 #include "library.h"
 #include "looks.h"
+#include "places.h"
 #include "versions.h"
 
 #include "common/collection.h"
@@ -120,6 +121,7 @@ static sqlite3_stmt *_query(const char *sql, const int id)
   " FROM main.tagged_images AS ti JOIN data.tags AS t ON t.id = ti.tagid"         \
   " WHERE ti.imgid = " id " AND t.name NOT LIKE '" OWN_TAGS "%'"                  \
   " AND INSTR(t.name, char(10)) = 0 ORDER BY t.name))"
+#define STACK_OF(id) "(SELECT stack FROM main.timor_stacks WHERE imgid = " id ")"
 #define TEXT_OF(tagname)                                                          \
   "(SELECT value FROM main.meta_data WHERE id = i.id AND key ="                   \
   " (SELECT key FROM data.meta_data WHERE tagname = '" tagname "'))"
@@ -136,7 +138,7 @@ static sqlite3_stmt *_query(const char *sql, const int id)
   " (SELECT current_hash IS NOT basic_hash AND current_hash IS NOT auto_hash"     \
   "  FROM main.history_hash WHERE imgid = i.id),"                                 \
   " TRIM(COALESCE(c.maker, '')), " TEXT_OF(FIRST_NAME) ", i.version, "            \
-  TEXT_OF(VERSION_NAME)                                                           \
+  TEXT_OF(VERSION_NAME) ", " STACK_OF("i.id") ", i.latitude, i.longitude"          \
   " FROM main.images AS i JOIN main.film_rolls AS r ON r.id = i.film_id"          \
   " LEFT JOIN main.cameras AS c ON c.id = i.camera_id"                            \
   " LEFT JOIN main.lens AS l ON l.id = i.lens_id"
@@ -158,17 +160,20 @@ static const char *_own(sqlite3_stmt *stmt, const int column)
   return g_intern_string((const char *)sqlite3_column_text(stmt, column) ?: "");
 }
 
-static tt_marks _marks_of(const dt_imgid_t id, const int flags, const int label, const char *tags, const char *version)
+static tt_marks _marks_of(const dt_imgid_t id, const int flags, const int label, const char *tags, const char *version,
+                          const int stack)
 {
   return (tt_marks){ .id = id, .stars = MIN(5, flags & DT_VIEW_RATINGS_MASK), .label = label,
                      .rejected = (flags & DT_IMAGE_REJECTED) != 0,
-                     .removed = (flags & DT_IMAGE_REMOVE) != 0, .tags = tags, .version = version };
+                     .removed = (flags & DT_IMAGE_REMOVE) != 0, .tags = tags, .version = version,
+                     .stack = stack };
 }
 
 static gboolean _same(const tt_marks *a, const tt_marks *b)
 {
   return a->stars == b->stars && a->label == b->label && a->rejected == b->rejected
-    && a->removed == b->removed && a->tags == b->tags && a->version == b->version;
+    && a->removed == b->removed && a->tags == b->tags && a->version == b->version
+    && a->stack == b->stack;
 }
 
 // darktable counts microseconds since the year 1
@@ -186,7 +191,7 @@ static tt_item _item(sqlite3_stmt *stmt)
   const int kind = ending ? dt_imageio_get_type_from_extension(ending) : 0;
   tt_item item =
     { .marks = _marks_of(sqlite3_column_int(stmt, 0), flags, sqlite3_column_int(stmt, 14), _own(stmt, 15),
-                         _own(stmt, 24)),
+                         _own(stmt, 24), sqlite3_column_int(stmt, 25)),
       .path = g_build_filename((const char *)sqlite3_column_text(stmt, 1),
                                (const char *)sqlite3_column_text(stmt, 2), NULL),
       .raw = !(kind & (DT_IMAGE_LDR | DT_IMAGE_HDR)),
@@ -203,6 +208,14 @@ static tt_item _item(sqlite3_stmt *stmt)
       .version = sqlite3_column_int(stmt, 23) };
   for(int k = 1; k <= 8; k++)
     if((int)dt_image_orientation_to_flip_bits(k) == sqlite3_column_int(stmt, 4)) item.orientation = k;
+  place_t place = { "", "", "" };
+  const double latitude = sqlite3_column_double(stmt, 26), longitude = sqlite3_column_double(stmt, 27);
+  // a device that did not know writes two zeros, or nothing
+  if(sqlite3_column_type(stmt, 26) != SQLITE_NULL && sqlite3_column_type(stmt, 27) != SQLITE_NULL && (latitude || longitude))
+    place = places_near(latitude, longitude);
+  item.place = place.name;
+  item.region = place.region;
+  item.country = place.country;
   return item;
 }
 
@@ -246,12 +259,13 @@ static tt_marks *_marks(library_t *l, const dt_imgid_t id)
 static gboolean _stored(const tt_marks *marks)
 {
   sqlite3_stmt *stmt = _query("SELECT flags, (SELECT TOTAL(1 << color) FROM main.color_labels"
-                              " WHERE imgid = ?1), " TAGS_OF("?1") ", " TEXT_OF(VERSION_NAME)
+                              " WHERE imgid = ?1), " TAGS_OF("?1") ", " TEXT_OF(VERSION_NAME) ", " STACK_OF("?1")
                               " FROM main.images AS i WHERE id = ?1", marks->id);
   gboolean same = FALSE;
   if(stmt && sqlite3_step(stmt) == SQLITE_ROW)
   {
-    const tt_marks found = _marks_of(marks->id, sqlite3_column_int(stmt, 0), marks->label, _own(stmt, 2), _own(stmt, 3));
+    const tt_marks found = _marks_of(marks->id, sqlite3_column_int(stmt, 0), marks->label, _own(stmt, 2), _own(stmt, 3),
+                                     sqlite3_column_int(stmt, 4));
     same = _same(&found, marks) && sqlite3_column_int(stmt, 1) == (marks->label ? 1 << (marks->label - 1) : 0);
   }
   sqlite3_finalize(stmt);
@@ -300,6 +314,19 @@ static void _store_version_name(const tt_marks *marks)
              VERSION_NAME "'", marks->id, marks->version);
 }
 
+static void _store_stack(const tt_marks *marks)
+{
+  sqlite3_stmt *known = _query("SELECT " STACK_OF("?1"), marks->id);
+  const int stored = known && sqlite3_step(known) == SQLITE_ROW ? sqlite3_column_int(known, 0) : 0;
+  sqlite3_finalize(known);
+  if(stored == marks->stack) return;
+  sqlite3_stmt *stmt = _query(marks->stack ? "INSERT OR REPLACE INTO main.timor_stacks (imgid, stack) VALUES (?1, ?2)"
+                                           : "DELETE FROM main.timor_stacks WHERE imgid = ?1", marks->id);
+  if(stmt && marks->stack) sqlite3_bind_int(stmt, 2, marks->stack);
+  if(stmt) sqlite3_step(stmt);
+  sqlite3_finalize(stmt);
+}
+
 /* into darktable's database. Goes around its functions for the lighttable,
  * which also write to the screen and to .xmp files. */
 static gboolean _store(const tt_marks *marks, const char *name)
@@ -319,6 +346,7 @@ static gboolean _store(const tt_marks *marks, const char *name)
   }
   _store_tags(marks);
   _store_version_name(marks);
+  _store_stack(marks);
   return _stored(marks);
 }
 
@@ -377,7 +405,7 @@ static const char *_with_tag(const char *tags, const char *tag, const gboolean o
   return result;
 }
 
-enum { _TAG_ON = TT_REJECTED + 1, _TAG_OFF, _REMOVED, _NAMED };
+enum { _TAG_ON = TT_REJECTED + 1, _TAG_OFF, _REMOVED, _NAMED, _STACKED };
 
 /* one more step, which is in effect; with the lock held */
 static void _add_step(library_t *l, _step_t *step)
@@ -387,9 +415,9 @@ static void _add_step(library_t *l, _step_t *step)
   l->current++;
 }
 
-/* text is the tag or the name */
+/* text is the tag or the name, and stacks has one for each photo */
 static tt_marks *_change(library_t *l, const int32_t *ids, const int32_t count, const int kind,
-                         const int32_t value, const char *text, int32_t *changed)
+                         const int32_t value, const char *text, const int32_t *stacks, int32_t *changed)
 {
   _step_t *step = g_malloc(sizeof(_step_t) + count * sizeof(step->photos[0]));
   step->count = 0;
@@ -406,6 +434,7 @@ static tt_marks *_change(library_t *l, const int32_t *ids, const int32_t count, 
     if(kind == _TAG_ON || kind == _TAG_OFF) new.tags = _with_tag(marks->tags, text, kind == _TAG_ON);
     if(kind == _REMOVED) new.removed = TRUE;
     if(kind == _NAMED) new.version = g_intern_string(text);
+    if(kind == _STACKED) new.stack = stacks[k];
     if(_same(&new, marks)) continue;
     step->photos[step->count].before = *marks;
     step->photos[step->count++].after = new;
@@ -426,7 +455,7 @@ tt_marks *tt_mark(tt_engine *e, const int32_t *ids, const int32_t count, const t
 {
   *changed = 0;
   if(count <= 0 || value < 0 || value > (kind == TT_REJECTED ? 1 : 5)) return NULL;
-  return _change(library_of(e), ids, count, kind, value, NULL, changed);
+  return _change(library_of(e), ids, count, kind, value, NULL, NULL, changed);
 }
 
 tt_marks *tt_tag(tt_engine *e, const int32_t *ids, const int32_t count, const char *tag,
@@ -435,20 +464,28 @@ tt_marks *tt_tag(tt_engine *e, const int32_t *ids, const int32_t count, const ch
   *changed = 0;
   if(count <= 0 || !tag[0] || strchr(tag, '\n') || !g_utf8_validate(tag, -1, NULL)
      || !g_ascii_strncasecmp(tag, OWN_TAGS, strlen(OWN_TAGS))) return NULL;
-  return _change(library_of(e), ids, count, on ? _TAG_ON : _TAG_OFF, 0, tag, changed);
+  return _change(library_of(e), ids, count, on ? _TAG_ON : _TAG_OFF, 0, tag, NULL, changed);
 }
 
 tt_marks *tt_remove(tt_engine *e, const int32_t *ids, const int32_t count, int32_t *changed)
 {
   *changed = 0;
-  return count > 0 ? _change(library_of(e), ids, count, _REMOVED, 0, NULL, changed) : NULL;
+  return count > 0 ? _change(library_of(e), ids, count, _REMOVED, 0, NULL, NULL, changed) : NULL;
 }
 
 tt_marks *tt_name_version(tt_engine *e, const int32_t id, const char *name, int32_t *changed)
 {
   *changed = 0;
   if(strchr(name, '\n') || !g_utf8_validate(name, -1, NULL)) return NULL;
-  return _change(library_of(e), &id, 1, _NAMED, 0, name, changed);
+  return _change(library_of(e), &id, 1, _NAMED, 0, name, NULL, changed);
+}
+
+tt_marks *tt_stack(tt_engine *e, const int32_t *ids, const int32_t *stacks, const int32_t count, int32_t *changed)
+{
+  *changed = 0;
+  for(int k = 0; k < count; k++)
+    if(stacks[k] < 0) return NULL;
+  return count > 0 ? _change(library_of(e), ids, count, _STACKED, 0, NULL, stacks, changed) : NULL;
 }
 
 void library_made(library_t *l, const int32_t *ids, const int32_t count,
@@ -1088,6 +1125,7 @@ static void _forget_removed(void)
   sqlite3_finalize(stmt);
   for(guint k = 0; k < ids->len; k++) dt_image_remove(g_array_index(ids, int, k));
   g_array_free(ids, TRUE);
+  sqlite3_exec(_db(), "DELETE FROM main.timor_stacks WHERE imgid NOT IN (SELECT id FROM main.images)", NULL, NULL, NULL);
 }
 
 static void *_run(void *data)
@@ -1213,6 +1251,9 @@ const char *library_begin(library_t *l)
   sqlite3_exec(_db(), "PRAGMA main.journal_mode = WAL; PRAGMA main.synchronous = NORMAL;"
                       "PRAGMA data.journal_mode = WAL; PRAGMA data.synchronous = NORMAL",
                NULL, NULL, NULL);
+  if(sqlite3_exec(_db(), "CREATE TABLE IF NOT EXISTS main.timor_stacks (imgid INTEGER PRIMARY KEY, stack INTEGER NOT NULL)",
+                  NULL, NULL, NULL) != SQLITE_OK)
+    return "The library can’t be changed. Is the disk full?";
   looks_correct_half();
   looks_correct_unchanged();
   looks_correct_areas();

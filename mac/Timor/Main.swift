@@ -160,15 +160,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                       item("Paste", #selector(NSText.paste(_:)), "v", mine: false),
                       item("Select all", #selector(selectAllPhotos), "a"), .separator(),
                       item("Search for photos", #selector(find), "f")])
+        let stacks = NSMenuItem(title: "Stacks", action: nil, keyEquivalent: ""), actions = NSMenu()
+        for entry in [item("Stack the selected photos", #selector(stackPhotos), "g"), item("Stack similar shots…", #selector(stackSimilar)), .separator(),
+                      item("Open the stack", #selector(toggleStack), "s", []), item("Put on top", #selector(putOnTop), "t", []),
+                      item("Take out of the stack", #selector(takeOut)), item("Unstack", #selector(unstack), "G"), .separator(),
+                      item("Open all stacks", #selector(openStacks)), item("Close all stacks", #selector(closeStacks))] { actions.addItem(entry) }
+        stacks.submenu = actions
         menu("Photo", (0...5).map { item($0 == 0 ? "No stars" : $0 == 1 ? "1 star" : "\($0) stars", #selector(setStars), "\($0)", [], tag: $0) }
              + [.separator(), item("Reject", #selector(reject), "x", []), .separator()]
              + Photo.Label.allCases.map { label in
-                 let label = item(label == .none ? "No color label" : "\(label.name) label", #selector(setLabel), tag: label.rawValue)
+                 let label = item(library.words(for: label), #selector(setLabel), tag: label.rawValue)
                  label.image = Photo.Label(rawValue: label.tag)?.picture
                  return label
              }
              + [.separator(), item("New version", #selector(newVersion), "d"), item("Name this version…", #selector(nameVersion)),
-                .separator(), item("Add a tag", #selector(typeTag), "t"),
+                .separator(), stacks, .separator(), item("Add a tag", #selector(typeTag), "t"),
                 item("Make favorite", #selector(makeFavorite), "f", []), .separator(),
                 item("Remove from library", #selector(removePhotos), "\u{8}", []), item("Remove with all versions", #selector(removeVersions))])
         menu("View", Library.Mode.allCases.enumerated().map { k, mode in item(mode.rawValue, #selector(setMode), "\(k + 1)", tag: k) }
@@ -203,6 +209,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc private func newVersion() { library.newVersion() }
     @objc private func nameVersion() { library.isNamingVersion = true }
     @objc private func removeVersions() { library.removeSelected(allVersions: true) }
+    @objc private func stackPhotos() { library.stackSelected() }
+    @objc private func stackSimilar() { library.startStacking() }
+    @objc private func toggleStack() { library.toggleStacks() }
+    @objc private func putOnTop() { library.putOnTop() }
+    @objc private func takeOut() { library.takeOut() }
+    @objc private func unstack() { library.unstack() }
+    @objc private func openStacks() { library.openAllStacks(true) }
+    @objc private func closeStacks() { library.openAllStacks(false) }
 
     /// The saved looks, as they are when the menu opens.
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -219,7 +233,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc private func typeTag() { library.typeTag() }
     @objc private func makeFavorite() { library.makeFavorite() }
     @objc private func removePhotos() { library.removeSelected() }
-    /// With what the licenses ask for: who made the film data, the lens data and the model for objects, and the terms.
+    /// With what the licenses ask for: who made the film data, the lens data, the names of places and the model for objects, and the terms.
     @objc private func showAbout() {
         let text = NSMutableAttributedString(), style = NSMutableParagraphStyle()
         style.alignment = .center
@@ -227,7 +241,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                               ("spektrafilm by Andrea Volpato", "https://github.com/andreavolpato/spektrafilm"), ("\n", nil),
                               ("Licensed CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/"), ("\n\nLens data: ", nil),
                               ("Lensfun", "https://lensfun.github.io"), ("\n", nil),
-                              ("Licensed CC BY-SA 3.0", "https://creativecommons.org/licenses/by-sa/3.0/"), ("\n\nObjects: ", nil),
+                              ("Licensed CC BY-SA 3.0", "https://creativecommons.org/licenses/by-sa/3.0/"), ("\n\nNames of places: ", nil),
+                              ("GeoNames", "https://www.geonames.org"), ("\n", nil),
+                              ("Licensed CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/"), ("\n\nObjects: ", nil),
                               ("Segment Anything 2.1 by Meta", "https://github.com/facebookresearch/sam2"), ("\n", nil),
                               ("Licensed Apache 2.0", "https://www.apache.org/licenses/LICENSE-2.0")] as [(String, String?)] {
             var look: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor, .paragraphStyle: style]
@@ -239,7 +255,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     @objc private func setMode(_ item: NSMenuItem) { library.show(Library.Mode.allCases[item.tag]) }
     @objc private func toggleZoom() { if library.isEditing { library.editor.toggleZoom() } else { library.zoom.toggle() } }
-    @objc private func toggleOriginal() { library.editor.setOriginal(!library.editor.showsOriginal) }
+    @objc private func toggleOriginal() {
+        if library.isEditing { library.editor.setOriginal(!library.editor.showsOriginal) } else { library.showsOriginal.toggle() }
+    }
     @objc private func toggleCrop() { library.editor.setCropping(!library.editor.isCropping) }
     @objc private func toggleStrip() { library.editor.showsStrip.toggle() }
     @objc private func togglePeaking() { library.showsPeaking.toggle() }
@@ -280,7 +298,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case #selector(setStars):
             item.state = marks?.stars == item.tag ? .on : .off
             return culling && !library.selection.isEmpty
+        case #selector(stackPhotos): return culling && library.canStack
+        case #selector(stackSimilar): return culling && library.counts.shown > 0 && !library.isRenaming
+        case #selector(toggleStack):
+            item.title = library.stackPlace?.isOpen ?? false ? "Close the stack" : "Open the stack"
+            return culling && library.stackPlace != nil && (library.mode == .grid || library.mode == .single && library.scope == nil)
+        case #selector(putOnTop): return culling && library.canPutOnTop
+        case #selector(takeOut): return culling && library.canTakeOut
+        case #selector(unstack): return culling && library.canUnstack
+        case #selector(openStacks): return culling && library.mode == .grid && library.hasClosedStacks
+        case #selector(closeStacks): return culling && library.mode == .grid && library.hasOpenStacks
         case #selector(setLabel):
+            item.title = Photo.Label(rawValue: item.tag).map(library.words) ?? ""
             item.state = marks?.label.rawValue == item.tag ? .on : .off
             return culling && !library.selection.isEmpty
         case #selector(reject):
@@ -294,6 +323,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case #selector(setMode):
             item.state = library.mode == Library.Mode.allCases[item.tag] ? .on : .off
             return culling && library.counts.shown > 0
+        case #selector(toggleOriginal) where culling:
+            item.state = library.showsOriginal ? .on : .off
+            return library.mode != .grid
         case #selector(toggleOriginal):
             item.state = editor.showsOriginal && adjusting ? .on : .off
             return adjusting && editor.opened != nil

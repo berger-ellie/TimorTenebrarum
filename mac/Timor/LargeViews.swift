@@ -45,6 +45,8 @@ private struct PictureBar<Extra: View>: View {
         Button("Focus peaking") { library.showsPeaking.toggle() }
             .buttonStyle(SmallButton(isOn: library.showsPeaking)).help("Paint green what is sharp (P)").padding(.leading, 8)
         ClippingSwitch(clipping: library.editor.clipping)
+        Button("Show original") { library.showsOriginal.toggle() }
+            .buttonStyle(SmallButton(isOn: library.showsOriginal)).help("The photo as the camera made it, without your changes (O)")
     }
 }
 
@@ -78,7 +80,7 @@ private struct Caption: View {
                 .accessibilityLabel(stars == 1 ? "1 star" : "\(stars) stars")
             }
             if photo.marks.label != .none {
-                Image(nsImage: photo.marks.label.picture).accessibilityLabel("\(photo.marks.label.name) label").padding(.leading, 3)
+                Image(nsImage: photo.marks.label.picture).accessibilityLabel(library.words(for: photo.marks.label)).help(library.words(for: photo.marks.label)).padding(.leading, 3)
             }
             if photo.marks.rejected { Text("Rejected").foregroundStyle(Color.secondaryText).padding(.leading, 3) }
         }

@@ -482,6 +482,7 @@ typedef struct tt_marks {
   bool removed;            // from the library; the file is still there
   const char *tags;        // one on each line, in order; valid until the program ends
   const char *version;     // what the user calls this version of the photo, or ""; valid as long
+  int32_t stack;           // the id of the photo on top of its stack, or 0; see tt_stack()
 } tt_marks;
 
 /* A photo in the library. Numbers the file does not tell are 0. */
@@ -501,6 +502,8 @@ typedef struct tt_item {
   bool exported;
   int64_t imported;        // UTC, seconds since 1970; the same for a whole import
   int32_t version;         // 0 for the first of its file, see tt_new_versions()
+  const char *place;       // the nearest town, or where on the globe if there is none; "" if not known
+  const char *region, *country; // the state in the USA, else ""; two letters as in ISO 3166, or ""
 } tt_item;
 
 /* One step of an import. item is set if a photo was added, problem if the file
@@ -764,6 +767,12 @@ tt_marks *tt_tag(tt_engine *engine, const int32_t *ids, int32_t count, const cha
 tt_marks *tt_remove(tt_engine *engine, const int32_t *ids, int32_t count, int32_t *changed);
 tt_marks *tt_undo(tt_engine *engine, int32_t *changed);
 tt_marks *tt_redo(tt_engine *engine, int32_t *changed);
+
+/* Put photos on stacks, take them off, or change which one is on top. stacks has one for each
+ * photo: the id of the one on top, which has its own, or 0 for no stack. All are one step for
+ * tt_undo(). If the one on top is removed from the library, the others keep its id, and it
+ * still means the same stack. */
+tt_marks *tt_stack(tt_engine *engine, const int32_t *ids, const int32_t *stacks, int32_t count, int32_t *changed);
 
 /* ---- versions: photos in the library with the same file. Each has its own adjustments,
  * areas, spots, marks and tags; only the file and its name belong to all of them. */
