@@ -99,9 +99,9 @@ final class PictureView: NSView {
 
     func show(_ photo: Photo, isActive: Bool) {
         self.isActive = isActive
+        setAccessibilityLabel(photo.fullName)
         guard photo.id != self.photo?.id || photo.marks.rejected != self.photo?.marks.rejected else { return }
         self.photo = photo
-        setAccessibilityLabel(photo.name)
         refresh()
     }
 

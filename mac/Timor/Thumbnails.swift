@@ -74,6 +74,13 @@ final class Thumbnails {
         }
         onStale()
     }
+    /// A new version of a photo looks like that one until it is changed.
+    func copy(_ id: Int32, to new: Int32) {
+        guard let entry = entries[id], case .image = entry.picture else { return }
+        let isOld = stale.contains(id) || rendering.contains(id)
+        keep(new, entry.picture)
+        if isOld { stale.insert(new) }
+    }
     /// Pictures that show the photo as it was, and what changed while the engine made one.
     private var stale: Set<Int32> = [], late: [Int32: Photo] = [:]
     /// Somebody has to ask again for what is on screen.
