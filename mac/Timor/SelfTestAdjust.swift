@@ -15,16 +15,16 @@ import TimorBridge
 
 /// The Adjust tab, driven with the mouse and the keys like a person does.
 extension SelfTest {
-    private var editor: Editor { library.editor }
+    var editor: Editor { library.editor }
 
-    private func all<V: NSView>(_ type: V.Type, in view: NSView? = nil) -> [V] {
+    func all<V: NSView>(_ type: V.Type, in view: NSView? = nil) -> [V] {
         guard let view = view ?? window.contentView else { return [] }
         return (view as? V).map { [$0] } ?? view.subviews.flatMap { all(type, in: $0) }
     }
-    private func track(_ name: String) -> Track? { all(Track.self).first { $0.accessibilityLabel() == name } }
+    func track(_ name: String) -> Track? { all(Track.self).first { $0.accessibilityLabel() == name } }
     private func disc(_ wheel: Wheel) -> Disc? { all(Disc.self).first { $0.accessibilityLabel() == wheel.rawValue + ": color" } }
 
-    private func mouse(_ type: NSEvent.EventType, _ place: NSPoint, _ modifiers: NSEvent.ModifierFlags = [], clicks: Int = 1) {
+    func mouse(_ type: NSEvent.EventType, _ place: NSPoint, _ modifiers: NSEvent.ModifierFlags = [], clicks: Int = 1) {
         if let event = NSEvent.mouseEvent(with: type, location: place, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
                                           windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: clicks, pressure: 1) {
             NSApp.postEvent(event, atStart: false)
@@ -32,7 +32,7 @@ extension SelfTest {
     }
 
     /// One drag along these places in the window.
-    private func drag(_ places: [NSPoint], every seconds: Double = 0.016, _ modifiers: NSEvent.ModifierFlags = []) async {
+    func drag(_ places: [NSPoint], every seconds: Double = 0.016, _ modifiers: NSEvent.ModifierFlags = []) async {
         guard let first = places.first, let last = places.last else { return }
         mouse(.leftMouseDown, first, modifiers)
         for place in places.dropFirst() { await pause(seconds); mouse(.leftMouseDragged, place, modifiers) }
@@ -41,7 +41,7 @@ extension SelfTest {
         await pause(0.05)
     }
 
-    private func drag(_ track: Track, to value: Float, steps: Int = 12) async {
+    func drag(_ track: Track, to value: Float, steps: Int = 12) async {
         track.scrollToVisible(track.bounds)
         await settle()
         let from = track.place(of: track.value), to = track.place(of: value)
@@ -49,12 +49,12 @@ extension SelfTest {
     }
 
     /// Open, and as sharp as it gets with the latest change.
-    private func ready(_ seconds: Double = 25) async -> Bool {
+    func ready(_ seconds: Double = 25) async -> Bool {
         await wait(seconds) { editor.opened != nil && editor.view?.isSharp ?? false && upToDate }
     }
-    private var upToDate: Bool { (editor.view?.picture?.info.change ?? 0) >= editor.lastChange }
+    var upToDate: Bool { (editor.view?.picture?.info.change ?? 0) >= editor.lastChange }
 
-    private func go(_ tab: Library.Tab) async { library.tab = tab; await pause(0.15) }
+    func go(_ tab: Library.Tab) async { library.tab = tab; await pause(0.15) }
 
     /// What the photo's view has drawn, as a picture.
     func drawnPhoto() async -> CGImage? {
@@ -74,7 +74,7 @@ extension SelfTest {
     }
 
     /// How bright the photo is on screen, on average, in linear light.
-    private func brightness() async -> Double {
+    func brightness() async -> Double {
         guard let image = await drawnPhoto(), let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return 0 }
         return bytes.withMemoryRebound(to: Float16.self, capacity: image.width * image.height * 4) { p in
             var sum = 0.0, n = 0.0
@@ -85,7 +85,7 @@ extension SelfTest {
 
     // MARK: what it does
 
-    private static let sliders: [(name: String, control: tt_control, to: Float)] = [
+    static let sliders: [(name: String, control: tt_control, to: Float)] = [
         ("Temperature", TT_TEMPERATURE, 3400), ("Tint", TT_TINT, 40), ("Exposure", TT_EXPOSURE, 1.2), ("Contrast", TT_CONTRAST, 45),
         ("Highlights", TT_HIGHLIGHTS, -60), ("Shadows", TT_SHADOWS, 55), ("Whites", TT_WHITES, 40), ("Blacks", TT_BLACKS, -35),
         ("Shadows: brightness", TT_SHADOWS_BRIGHTNESS, 30), ("Mids: brightness", TT_MIDS_BRIGHTNESS, -25),
@@ -93,7 +93,7 @@ extension SelfTest {
         ("Vibrance", TT_VIBRANCE, 50), ("Saturation", TT_SATURATION, -30), ("Middle", TT_MIDDLE, 1),
         ("Reach of the shadows", TT_SHADOWS_REACH, 40), ("Reach of the highlights", TT_HIGHS_REACH, -40)]
 
-    private func openEverything() async {
+    func openEverything() async {
         editor.openPanels = Set(Editor.Panel.allCases)
         editor.showsRanges = true
         editor.showsStrip = true
@@ -260,7 +260,7 @@ extension SelfTest {
         editor.findWhite()
         let guessed = await wait(8) { editor.light != "Flash" }
         check("Auto: \(editor.adjust[TT_TEMPERATURE]) K, tint \(editor.adjust[TT_TINT])", guessed)
-        editor.setPicking(true); await settle()
+        editor.pick(.white); await settle()
         check("picking a neutral tells what to do", editor.notice != nil && view.onPick != nil)
         if let place = view.point(of: CGPoint(x: 0.5, y: 0.6)) {
             let old = editor.adjust, at = view.convert(place, to: nil)
@@ -268,7 +268,7 @@ extension SelfTest {
             _ = await wait(8) { editor.adjust != old || editor.notice?.hasPrefix("This place") ?? false }
             say("  picked: \(editor.adjust != old ? "\(editor.adjust[TT_TEMPERATURE]) K, tint \(editor.adjust[TT_TINT])" : editor.notice ?? "nothing")")
         }
-        editor.setPicking(false)
+        editor.stopPicking()
 
         // the view
         _ = await ready(8)
@@ -379,7 +379,7 @@ extension SelfTest {
         check("no mark was changed by all this", marks() == before || next.marks.stars != 0)
     }
 
-    private func isGray() async -> Bool {
+    func isGray() async -> Bool {
         guard let image = await drawnPhoto(), let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return false }
         return bytes.withMemoryRebound(to: Float16.self, capacity: image.width * image.height * 4) { p in
             stride(from: 0, to: image.width * image.height, by: 101).allSatisfy { k in
@@ -462,7 +462,7 @@ extension SelfTest {
     // MARK: speed
 
     /// From the mouse event to the time the screen shows it.
-    private func latency(_ act: () async -> Void) async -> (times: [Double], scopes: [Double], missing: Int) {
+    func latency(_ act: () async -> Void) async -> (times: [Double], scopes: [Double], missing: Int) {
         var waiting: [(change: UInt64, start: Double)] = [], times: [Double] = []
         var forScopes: [(change: UInt64, start: Double)] = [], scopes: [Double] = []
         editor.onChange = { change in
@@ -639,13 +639,13 @@ extension SelfTest {
     }
 
     /// The photo without what is around it, smaller.
-    private func cropped() async -> CGImage? {
+    func cropped() async -> CGImage? {
         guard let image = await drawnPhoto(), let view = editor.view, let a = view.point(of: .zero), let b = view.point(of: CGPoint(x: 1, y: 1)) else { return nil }
         let scale = window.backingScaleFactor
         return image.cropping(to: CGRect(x: a.x * scale, y: a.y * scale, width: (b.x - a.x) * scale, height: (b.y - a.y) * scale).integral)
     }
 
-    private func sheet(_ name: String, _ pictures: [(String, CGImage?)]) {
+    func sheet(_ name: String, _ pictures: [(String, CGImage?)]) {
         guard let first = pictures.first?.1 else { return }
         let columns = pictures.count > 4 ? 3 : pictures.count == 4 ? 2 : pictures.count, rows = (pictures.count + columns - 1) / columns
         let w = 640, h = w * first.height / first.width, line = 22
@@ -686,6 +686,7 @@ extension SelfTest {
             for name in ["Exposure", "Shadows", "Vibrance"] {
                 if let track = track(name) { await drag(track, to: name == "Exposure" ? Float(k % 5) * 0.4 - 0.8 : Float(k % 7) * 12 - 30, steps: 6) }
             }
+            if k % 2 == 0 { await someCurves(k) }
             if k % 5 == 2 { press("z"); _ = await ready(8); press("z") }
             if (k + 1) % 10 == 0 { say("  after \(k + 1) photos: \(memory())") }
         }
@@ -711,8 +712,13 @@ extension SelfTest {
         say("\(lines.count) edited photos written down")
     }
 
-    private func line() -> String {
+    func line() -> String {
         (library.current?.name ?? "") + " " + (0..<Int(TT_CONTROLS.rawValue)).map { "\(editor.adjust[tt_control(UInt32($0))])" }.joined(separator: " ")
+            + Curve.allCases.map { curve in " " + editor.adjust[curve.raw].map { "\($0.x),\($0.y)" }.joined(separator: ";") }.joined()
+            + (0..<Adjust.mostColors).map { k in
+                let p = editor.adjust[point: k]
+                return " \(p.state),\(p.hue),\(p.chroma),\(p.lightness),\(p.turn),\(p.saturation),\(p.light),\(p.range)"
+            }.joined()
     }
 
     func afterRestart(_ file: String) async {
@@ -738,10 +744,12 @@ extension SelfTest {
             await go(.adjust); _ = await ready()
             await openEverything()
             for (name, _, to) in [Self.sliders[k - 2], Self.sliders[k]] { if let track = track(name) { await drag(track, to: to) } }
+            await someCurves(k)
         }
         await writeEdits()
         library.select(library.photo(at: 5).id); _ = await ready()
         if let track = track("Saturation") { await drag(track, to: 77) }
+        if let graph = graph(.rgb) { await drag([graph.place(of: .init(0.3, 0.3)), graph.place(of: .init(0.3, 0.2))]) }
         await pause(0.25)
         // the last one is written down now, and stored by itself
         if let old = try? String(contentsOfFile: out + "/edits.txt", encoding: .utf8) {

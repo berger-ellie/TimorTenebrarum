@@ -238,6 +238,8 @@ final class SelfTest: NSObject {
         if let file = options["--adjusted"] { await afterRestart(file) }
         if options["--adjust"] != nil { await adjusting() }
         if options["--adjust-files"] != nil { await odd() }
+        if options["--curves"] != nil { await curving() }
+        if options["--curves-speed"] != nil { await curveSpeed() }
         if options["--adjust-speed"] != nil { await adjustSpeed() }
         if let names = options["--adjust-looks"] { await looks(names) }
         if let n = options["--adjust-many"].flatMap({ Int($0) }) { await many(n) }
