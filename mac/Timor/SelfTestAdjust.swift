@@ -88,6 +88,18 @@ extension SelfTest {
         }
     }
 
+    /// How bright each color is: saturation can change without the brightness.
+    func brightnessOfColors() async -> SIMD3<Double> {
+        guard let image = await drawnPhoto(), let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return .zero }
+        return bytes.withMemoryRebound(to: Float16.self, capacity: image.width * image.height * 4) { p in
+            var sum = SIMD3<Double>.zero, n = 0.0
+            for k in stride(from: 0, to: image.width * image.height, by: 7) {
+                sum += SIMD3(Double(p[4 * k]), Double(p[4 * k + 1]), Double(p[4 * k + 2])); n += 1
+            }
+            return sum / n
+        }
+    }
+
     // MARK: what it does
 
     static let sliders: [(name: String, control: tt_control, to: Float)] = [
@@ -227,13 +239,15 @@ extension SelfTest {
         for panel in Editor.Panel.allCases {
             let old = editor.adjust
             _ = await ready(5)
-            let with = await brightness()
+            let with = await brightnessOfColors()
             editor.turn(panel, on: false); await settle(); _ = await ready(5)
-            let without = await brightness(), kept = panel.controls.allSatisfy { editor.adjust[$0] == old[$0] }
+            let without = await brightnessOfColors(), kept = panel.controls.allSatisfy { editor.adjust[$0] == old[$0] }
             editor.turn(panel, on: true); await settle(); _ = await ready(5)
-            let again = await brightness()
-            check("\(panel.rawValue) off and on: \(text(with, 4)), \(text(without, 4)), \(text(again, 4)), the numbers stay",
-                  kept && abs(with - again) < 0.002 && editor.adjust == old && abs(with - without) > 0.0005)
+            let again = await brightnessOfColors()
+            let change = (with - without) / with, back = (with - again) / with
+            let most = max(abs(change.x), abs(change.y), abs(change.z)) * 100, left = max(abs(back.x), abs(back.y), abs(back.z)) * 100
+            check("\(panel.rawValue) off and on: changes a color by \(text(most, 1)) %, then \(text(left, 2)) % are left, the numbers stay",
+                  kept && left < 0.1 && editor.adjust == old && most > 1)
             editor.reset(panel); await settle()
             check("\(panel.rawValue): Reset leaves nothing changed", !editor.isChanged(panel))
             press("z", .command); await settle()
@@ -754,7 +768,16 @@ extension SelfTest {
             // an earlier version knew fewer settings: they come first, and the others are as in a new photo
             let old = wanted.split(separator: " "), new = line().split(separator: " ")
             let isNew = old.count > Int(TT_CONTROLS.rawValue)
-            let same = isNew ? line() == wanted : new.starts(with: old) && Curve.allCases.allSatisfy { editor.adjust[$0.raw].isEmpty }
+            // the first version with curves had only one way to preserve color. A photo with no
+            // RGB curve, for which it means nothing, gets today's; all others must still have theirs
+            var now = line()
+            let preserve = Int(TT_PRESERVE_COLOR.rawValue) + 1
+            if isNew, old[preserve] == "1.0", new[preserve] == "2.0", editor.adjust[TT_CURVE_RGB].isEmpty {
+                var parts = now.split(separator: " ", omittingEmptySubsequences: false)
+                parts[preserve] = "1.0"
+                now = parts.joined(separator: " ")
+            }
+            let same = isNew ? now == wanted : new.starts(with: old) && Curve.allCases.allSatisfy { editor.adjust[$0.raw].isEmpty }
                 && editor.colors.isEmpty && editor.adjust[TT_GRAY_LAST] == 0
             if photo.edited, same { good += 1 } else { say("  other than before: \(line()) instead of \(wanted)") }
         }
