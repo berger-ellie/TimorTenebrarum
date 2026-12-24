@@ -47,6 +47,8 @@ struct Photo: Identifiable {
         var tags: [String] = []
         /// What the user calls this version of the photo.
         var version = ""
+        /// The number of the photo on top of its stack, or 0. See Stacks.swift.
+        var stack: Int32 = 0
     }
 
     enum Label: Int, CaseIterable {
@@ -68,6 +70,8 @@ struct Photo: Identifiable {
     /// The first name, if the photo was renamed.
     var original: String
     let title: String, text: String
+    /// Where it was taken, or "": country, state and town with "/" between them. See Filter.Field.town.
+    var place = ""
     var edited: Bool
     var exported: Bool
     let imported: Date
@@ -105,6 +109,7 @@ extension Photo {
         original = String(cString: item.original)
         title = String(cString: item.title)
         text = String(cString: item.description)
+        if item.place.pointee != 0 { place = [item.country, item.region, item.place].map { String(cString: $0) }.joined(separator: "/") }
         edited = item.edited
         exported = item.exported
         imported = Date(timeIntervalSince1970: Double(item.imported))
@@ -118,7 +123,7 @@ extension Photo.Marks {
         self.init(stars: Int(marks.stars), label: Photo.Label(rawValue: Int(marks.label)) ?? .none,
                   rejected: marks.rejected, removed: marks.removed,
                   tags: marks.tags.map { String(cString: $0).split(separator: "\n").map(String.init) } ?? [],
-                  version: marks.version.map { String(cString: $0) } ?? "")
+                  version: marks.version.map { String(cString: $0) } ?? "", stack: marks.stack)
     }
 }
 
@@ -658,6 +663,11 @@ final class Engine {
     func setRejected(_ rejected: Bool, of photos: [Int32]) -> Changes { mark(photos, TT_REJECTED, rejected ? 1 : 0) }
     func setTag(_ tag: String, _ on: Bool, of photos: [Int32]) -> Changes {
         changes { tt_tag($0, photos, Int32(photos.count), tag, on, $1) }
+    }
+    /// The stack that each photo goes to, see Stacks.swift.
+    func setStacks(_ stacks: [Int32: Int32]) -> Changes {
+        let photos = stacks.keys.sorted()
+        return changes { tt_stack($0, photos, photos.map { stacks[$0]! }, Int32(photos.count), $1) }
     }
     /// From the library only, never from the disk.
     func remove(_ photos: [Int32]) -> Changes { changes { tt_remove($0, photos, Int32(photos.count), $1) } }

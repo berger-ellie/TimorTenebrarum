@@ -10,7 +10,7 @@
 
 import Foundation
 
-// Checks the filters without a window and without the engine.
+// Checks the filters, and what belongs on a stack, without a window and without the engine.
 
 var failures = 0
 func check(_ what: String, _ ok: Bool) {
@@ -22,6 +22,8 @@ let start = Date(timeIntervalSince1970: 1_760_000_000) // 9 October 2025, 08:53
 let cameras = ["Canon EOS R6", "Nikon Z 7II", ""], lenses = ["RF 24-70mm F2.8", "Z 50mm f/1.8 S", ""]
 let shutters = [1.0 / 250, 1.0 / 60, 2.5, 0], tags = [[], ["Family"], ["Family", "Café Øst"], ["portrait"]]
 
+let towns = ["NO//Bergen", "CH//Biel/Bienne", "US/Ohio/Dayton", ""]
+
 func photo(_ k: Int) -> Photo {
     let isJune = k < 120, folder = isJune ? "/photos/june" : "/photos/july", name = "IMG_\(k).cr3"
     let marks = Photo.Marks(stars: k % 6, label: Photo.Label(rawValue: k % 6)!, rejected: k % 12 == 11, removed: k == 239, tags: tags[k % 4])
@@ -31,7 +33,7 @@ func photo(_ k: Int) -> Photo {
                  width: 6000, height: k % 40 == 1 ? 6000 : 4000, taken: taken, exposure: shutters[k % 4], aperture: aperture, iso: iso,
                  focalLength: length, camera: cameras[k % 3], lens: lenses[k % 3], maker: "", original: "",
                  title: k == 7 ? "The old harbor" : "",
-                 text: k == 8 ? "Boats at the harbor" : "", edited: k % 10 == 0, exported: k % 20 == 0,
+                 text: k == 8 ? "Boats at the harbor" : "", place: towns[k % 4], edited: k % 10 == 0, exported: k % 20 == 0,
                  imported: start.addingTimeInterval(isJune ? 0 : 5000), marks: marks)
 }
 let photos: [Photo] = (0..<240).map(photo)
@@ -71,6 +73,8 @@ expect("an ISO", { $0.toggle("6400", .iso) }) { $0.iso == 6400 }
 expect("portrait, also when the camera was turned", { $0.toggle("Portrait", .orientation) }) { $0.orientation == 6 && $0.height == 4000 }
 expect("square", { $0.toggle("Square", .orientation) }) { $0.height == 6000 }
 expect("a folder", { $0.toggle("/photos/july", .folder) }) { $0.id > 120 }
+expect("a place", { $0.toggle("NO//Bergen", .town) }) { $0.place.hasSuffix("Bergen") }
+expect("photos that don't know their place", { $0.toggle(Filter.unknown, .town) }) { $0.place.isEmpty }
 expect("an import", { $0.toggle("1760000000", .imported) }) { $0.id <= 120 }
 expect("everything at once", {
     $0.stars = 1; $0.edited = false; $0.text = "family"; $0.toggle("/photos/june", .folder); $0.toggle("800", .iso)
@@ -90,6 +94,9 @@ for field in Filter.Field.allCases {
 check("shutter speeds from short to long, unknown last", filter.choices(.shutter, photos).map(\.value) == ["1/250 s", "1/60 s", "2.5 s", Filter.unknown])
 check("ISO by number", filter.choices(.iso, photos).map(\.value) == ["100", "800", "6400"])
 check("the newest day first", filter.choices(.date, photos).map(\.value).prefix(3) == ["2025-10-11", "2025-10-10", "2025-10-09"])
+let shownTowns = filter.choices(.town, photos).map { Filter.Field.town.shown($0.value) }
+check("places by name, with the country: \(shownTowns.joined(separator: "; "))",
+      shownTowns == ["Bergen, Norway", "Biel/Bienne, Switzerland", "Dayton, Ohio, United States", Filter.unknown])
 filter.toggle("Canon EOS R6", .camera)
 check("a chosen camera leaves the other cameras in the list", filter.choices(.camera, photos).count == 3)
 check("and narrows the lenses", filter.choices(.lens, photos).map(\.value) == ["RF 24-70mm F2.8"])
@@ -102,7 +109,7 @@ filter.labels = [2, 5]
 filter.showsRejected = true
 filter.edited = false
 filter.toggle("Nikon Z 7II", .camera)
-let parts = filter.parts { ["", "Red", "Yellow", "Green", "Blue", "Purple"][$0] }
+let parts = filter.parts { ["No color label", "Red label", "To the client (yellow)", "Green label", "Blue label", "Purple label"][$0] }
 check("eight labels: \(parts.map(\.words).joined(separator: ", "))", parts.count == 8 && Set(parts.map(\.id)).count == 8)
 var rest = filter
 while let part = rest.parts({ "\($0)" }).first {
@@ -125,6 +132,8 @@ check("a deleted one stays away", SmartAlbums(file).names == ["a second one"])
 try! Data("{ not an album".utf8).write(to: file)
 check("a broken file gives no albums and no crash", SmartAlbums(file).names.isEmpty)
 
+stacks()
+
 // speed, with many more photos
 let many = (0..<50_000).map { photos[$0 % photos.count] }
 func time(_ what: String, _ work: () -> Void) {
@@ -139,6 +148,13 @@ time("camera") { _ = many.filter(Filter(values: [.camera: ["Canon EOS R6"]]).mat
 time("date") { _ = many.filter(Filter(values: [.date: ["2025-10-10"]]).matcher()).count }
 time("the list of days") { _ = Filter().choices(.date, many) }
 time("the list of shutter speeds") { _ = Filter().choices(.shutter, many) }
+time("no stacks") { _ = Stacks.arrange(Array(many.indices), of: many, open: []) }
+var bursts = many
+for k in bursts.indices { bursts[k] = numbered(bursts[k], k + 1); bursts[k].marks.stack = Int32(k / 5 * 5 + 1) }
+time("10,000 stacks") { _ = Stacks.arrange(Array(bursts.indices), of: bursts, open: []) }
+time("a stack more") { _ = Stacks.join([7, 20_000, 40_000], in: bursts) }
+let single = bursts.map { var p = $0; p.marks.stack = 0; return p }
+time("shots and series") { _ = Stacks.series(Stacks.shots(of: single, in: single), within: 10) }
 
 print(failures == 0 ? "ALL TESTS PASSED" : "\(failures) TESTS FAILED")
 exit(failures == 0 ? 0 : 1)

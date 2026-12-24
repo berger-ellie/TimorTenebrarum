@@ -21,6 +21,7 @@ import QuartzCore
 ///                             [--adjust-many N] [--adjusted FILE] [--adjust-files]
 ///                             [--finish] [--finish-speed] [--frame] [--frame-speed] [--lens] [--looks] [--looks-many N]
 ///                             [--saved-looks] [--versions]
+///                             [--stacks] [--stacked FILE] [--similar] [--import-rename FOLDER]
 ///                             [--camera-speed] [--shoot] [--edit]
 ///                             [--export] [--export-leave N] [--exported N]
 ///
@@ -28,8 +29,8 @@ import QuartzCore
 /// macOS. OUT_DIR gets report.txt, marks.txt with all marks at the end, and
 /// pictures of the window's content. --compare checks the marks at the start
 /// against such a file. --kill ends the app the hard way right after the last
-/// changes, without giving it a chance to store anything. --rename and --stage
-/// give files new names: only for copies.
+/// changes, without giving it a chance to store anything. --rename, --stage and
+/// --import-rename give files new names: only for copies.
 @MainActor
 final class SelfTest: NSObject {
     /// What the last measured drag took in the engine, and how late the app was for each event.
@@ -266,6 +267,10 @@ final class SelfTest: NSObject {
         if options["--looks"] != nil { await pastingLooks() }
         if options["--saved-looks"] != nil { await savingLooks() }
         if options["--versions"] != nil { await versioning() }
+        if options["--stacks"] != nil { await stacking() }
+        if let file = options["--stacked"] { await stackAfterRestart(file) }
+        if options["--similar"] != nil { await findingSimilar() }
+        if let folder = options["--import-rename"] { await renamingImport(folder) }
         if let n = options["--looks-many"].flatMap({ Int($0) }) { await pastingToMany(n) }
         if options["--finish-speed"] != nil { await finishSpeed() }
         if options["--edit"] != nil { await editing() }

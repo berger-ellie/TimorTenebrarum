@@ -21,6 +21,7 @@
 #include "looks.h"
 #include "lut.h"
 #include "objects.h"
+#include "places.h"
 #include "spots.h"
 #include "upright.h"
 
@@ -2251,6 +2252,7 @@ tt_engine *tt_start(const tt_config *config, const tt_callbacks *callbacks, void
   // darktable would look for the films' data in the user's own folder
   char *data = g_build_filename(config->engine_dir, "share", "timor-data", NULL);
   film_folder(data);
+  places_folder(data);
   g_free(data);
 
   deliver_profiles(config->config_dir);

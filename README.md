@@ -3,8 +3,8 @@
 A photo editor for the Mac with darktable's engine and an interface of its own.
 
 So far it can do Culling: import a folder; look at the photos in a grid, one by
-one, two side by side, or several at once; mark them with stars, color labels,
-tags and Reject; filter them; and rename them. And it can do Adjust: crop, straighten, perspective and lens
+one, two side by side, or several at once; put similar shots into stacks; mark them with stars, color labels,
+tags and Reject; filter them, also by where they were taken; and rename them, already during the import if you like. And it can do Adjust: crop, straighten, perspective and lens
 correction, white balance, light, presence, curves, color, black and white, noise, sharpness, film looks, LUTs, grain,
 a vignette, scopes, and the look of one photo for many others. Edit does the same for a part of the photo, and removes what
 should not be there. One photo can have several versions, and a look can be saved under a name. And it can export, with recipes and a queue that works in the background. A
@@ -25,6 +25,7 @@ written.
 | `mac/Shared/` | used by both: the engine for Swift, and the photo view, drawn with Metal |
 | `film-data.sh` | fetches the data for the film looks, once, before the app is built |
 | `object-data.sh` | fetches the model that finds objects, in the same way |
+| `place-data.sh` | fetches the names of towns for the filter Place, in the same way |
 
 ## Culling
 
@@ -37,8 +38,9 @@ written.
 
 Keys in all views: 0 to 5 for stars, X to reject, Delete to remove from the
 library (never from the disk), Cmd+T to add a tag, Cmd+F to search, Cmd+Z to
-undo. In the large views also Z or a click for 100 %, P for focus peaking and J for
-"Show clipping"; in Compare, F makes the challenger the favorite.
+undo. In the large views also Z or a click for 100 %, P for focus peaking, J for
+"Show clipping" and O for "Show original", which is the photo without its adjustments, as the camera
+made it; in Compare, F makes the challenger the favorite.
 
 With several photos selected in the grid, Single and Compare go through those
 only. Zoom and position are the same for all photos on screen, and stay when
@@ -48,6 +50,44 @@ Filters under one heading and under different ones all have to match; several
 values of the same kind, such as two cameras, mean either of them. A set of
 filters can be saved as a smart album. Albums are in `smart-albums.json` in the
 data folder.
+
+"Name the colors…" gives the five color labels names, such as "To the client" for Red. The name is then used wherever the
+label is: "To the client (red)". The names go for the whole library and are in `app.json` in the data folder.
+
+### Stacks
+
+A stack is a group of photos that takes one place in the grid, for example a burst, or ten tries at one portrait. Select them and
+press Cmd+G.
+
+| Key in the grid | What it does |
+| --- | --- |
+| Cmd+G | makes one stack of the selected photos. A stack that is already among them grows, and keeps its top |
+| S | opens or closes the stack. A click on its label does the same |
+| T | puts the selected photo on top |
+| Shift+Cmd+G | unstacks |
+
+- The top is the photo that is shown when the stack is closed. A new stack takes the one with the most stars, and of a raw file and its
+  JPEG the raw file. If the top is rejected while the filters hide rejected photos, or if it is removed, the next one is there instead.
+- A closed stack counts as its top: stars, labels, tags, a pasted look and an export are for that one only. The bar says
+  how many photos are inside stacks, and Export offers to take all of them. Rename always takes all.
+- Filters look at every photo. A stack shows only those that match, and one that is alone then looks like any other photo.
+- Compare and Survey on one closed stack show what is in it.
+- A stack stays where its first photo is. All stacks are closed after a restart.
+- Making and changing stacks are steps to undo.
+
+"Stack similar shots…" finds them: photos of one camera that were taken at most 1 second to 5 minutes apart and, if you like, look
+alike. The grid shows them on a lighter ground, and the bar says how many stacks that would be, before anything changes. A raw file, its JPEG and their versions count as one
+shot. macOS compares the pictures (the Vision framework), on the Mac itself.
+
+`Stacks.swift` has the rules, without a window or an engine. The library keeps the stacks in the table `main.timor_stacks`, and not in
+darktable's own groups, which darktable also uses for a raw file with its JPEG and for duplicates.
+
+### Place names
+
+The filter Place knows the nearest town for photos that know where they were taken, for example "Bergen, Norway", and "Dayton, Ohio, United States".
+Farther than 100 km from any town it only says about where on the globe that was: "79° N, 12° E". The app asks nobody on the internet:
+the names are in a file that `place-data.sh` puts next to the engine once (see Building), and without it there are only
+such numbers. A photo in a quarter of a large city belongs to the city.
 
 ### Versions
 
@@ -71,7 +111,7 @@ transaction, and not darktable's own function: that one looks for `.xmp` files i
 ## Renaming
 
 Rename… (Cmd+R) is about the selected photos, or about all that are shown if only
-one is selected. A new name is made of blocks with text between them: capture
+one is selected, with everything that is inside their stacks. A new name is made of blocks with text between them: capture
 date and time, camera, lens, original name, sequence number, job name and stars.
 Patterns can be saved; they are in `name-patterns.json` in the data folder.
 
@@ -92,6 +132,10 @@ Patterns can be saved; they are in `name-patterns.json` in the data folder.
   (`renames/` in the data folder). If the app or the Mac stops halfway, the next
   start finishes the rename, or goes back if that is not possible, and says what
   happened. The last ten renames can be undone, also after a restart.
+
+Import has a checkbox for it: "Give the new photos other names". The same window then opens while the import runs. The names can be
+chosen meanwhile, and the files change after the last photo is there. Photos that were in the library before keep their names. Without
+the checkbox an import changes no file.
 
 `NamePattern.swift` makes names, `RenamePlan.swift` finds what stands in their way,
 and `Renamer.swift` is the only code that changes anything in a photo folder.
@@ -534,7 +578,16 @@ DOWNLOADS=$WORK/object-data ./object-data.sh
 It downloads 170 MB from [darktable-org/darktable-ai](https://github.com/darktable-org/darktable-ai), release 5.8.0, and
 checks it against the checksum that is in the script. The app never downloads it by itself.
 
-**6. The bridge and the app**
+**6. Place names** (optional; without them the filter Place only knows degrees)
+
+```sh
+DOWNLOADS=$WORK/place-data ./place-data.sh
+```
+
+It downloads 35 MB, the release 3.0.2 of [geonamescache](https://pypi.org/project/geonamescache/), checks it against the
+checksum that is in the script, and makes a list of 228,000 towns from it (8 MB).
+
+**7. The bridge and the app**
 
 ```sh
 bridge/build.sh
@@ -546,7 +599,7 @@ This app finds the engine and the libraries where they were built, so it needs
 these folders. Its settings, cache and library stay in `DATA_DIR`; it does
 not touch an installed darktable.
 
-**7. An app that runs on its own** (optional)
+**8. An app that runs on its own** (optional)
 
 ```sh
 RELEASE=1 mac/build.sh   # "Timor.app" and not "Timor dev.app", see there
@@ -569,10 +622,19 @@ folder with a few raw files, which it copies, and a new folder to work in.
 WORK_DIR=$WORK/library-test bridge/test/library-test.sh raw-files
 ```
 
-The filters and smart albums, without a window and without the engine:
+The filters, smart albums and the rules for stacks, without a window and without the engine:
 
 ```sh
 WORK_DIR=$WORK/filter-test mac/Tests/filter-test.sh
+```
+
+Stacks and places in the library, without a window: undo, versions, removal, a restart, and the nearest town. It makes its own
+pictures, in a new folder. The second run checks what the first one left, and the third needs the place names:
+
+```sh
+$BUILD_DIR/stacks_test $ENGINE_PREFIX $WORK/stacks-test first
+$BUILD_DIR/stacks_test $ENGINE_PREFIX $WORK/stacks-test again
+$BUILD_DIR/stacks_test $ENGINE_PREFIX $WORK/places-test places
 ```
 
 Versions, without a window: that a copy has everything its photo has and then goes its own way, names, undo, renaming, import and a
@@ -678,7 +740,10 @@ $BUILD_DIR/clipping_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder photo.n
 In the app, `--clipping` tries it in Adjust and Edit, and measures a drag with and without it.
 In the app, `--frame` crops, turns and straightens with the mouse, `--frame-speed` measures that, `--lens` chooses lenses, `--looks` copies and pastes, and
 `--looks-many 500` does it with 500 photos and watches the window meanwhile. `--saved-looks` saves, applies and replaces looks
-with a name, and `--versions` makes, names, shows and removes versions, in Culling and Adjust. It leaves one, so that a
+with a name, `--stacks` makes, opens, changes and undoes stacks, names the color labels, and tries Show original if a photo is edited
+(such as after `--adjust-many 3`), `--stacked stack.txt` checks after a
+restart what that one left, `--similar` looks for similar shots and lists how different the pictures are, and `--import-rename FOLDER` imports
+a folder with new names, which changes its files: only for copies. `--versions` makes, names, shows and removes versions, in Culling and Adjust. It leaves one, so that a
 second start with `--compare` can see if it is still there.
 
 Export, without a window: sizes, colors, borders, watermarks, HDR and metadata of all kinds of files, that the pixels are those of the
@@ -758,7 +823,8 @@ events that only the app gets, writes a report, and closes.
 
 ## Known limits
 
-- A raw file and a JPEG of the same photo appear as two photos.
+- A raw file and a JPEG of the same photo appear as two photos. "Stack similar shots…" can put them into one stack.
+- An import leaves the photos where they are. It doesn't copy them from a memory card.
 - An import includes subfolders. If the end of a raw file is missing, the import
   says so. This can't be told for Panasonic's `.rw2` files.
 - Photos can't be searched for after a move yet, or after another program renamed
@@ -851,6 +917,9 @@ is not repackaged as a paid product and not used to train commercial AI models.
 The model for objects is not part of this repository either: [Segment Anything 2.1](https://github.com/facebookresearch/sam2)
 (Hiera Small) by Meta, licensed Apache 2.0, as packed for darktable in
 [darktable-ai](https://github.com/darktable-org/darktable-ai). It is used unmodified.
+The place names are not part of this repository either: they come from [GeoNames](https://www.geonames.org), licensed
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), as packed in [geonamescache](https://github.com/yaph/geonamescache).
+`place-data.sh` leaves out quarters of large cities and everything but names and positions. The app names GeoNames under About.
 The lens database is not part of this repository either: it comes with [Lensfun](https://lensfun.github.io) 0.3.4 and is licensed
 [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). It is used unmodified, and the app names it under About.
 Auto uses LSD, a line segment detector by Rafael Grompone von Gioi and others, from darktable's source; its license, the

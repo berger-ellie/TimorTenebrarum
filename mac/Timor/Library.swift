@@ -33,8 +33,8 @@ final class Library: ObservableObject {
     @Published private(set) var problem: String?
     @Published var tab = Tab.culling { didSet { if tab != oldValue { tabChanged() } } }
     @Published private(set) var mode = Mode.grid
-    /// How many photos there are, are shown, and are selected.
-    @Published private(set) var counts = (all: 0, shown: 0, selected: 0, rejected: 0)
+    /// How many photos there are, are shown, are selected, are rejected, and are inside closed stacks.
+    @Published private(set) var counts = (all: 0, shown: 0, selected: 0, rejected: 0, inside: 0)
     /// The photo in the sidebar, where the arrow keys start.
     @Published private(set) var current: Photo?
     @Published private(set) var large: CGImage?
@@ -43,11 +43,22 @@ final class Library: ObservableObject {
     @Published private(set) var favorite: Photo?
     @Published private(set) var challenger: Photo?
     @Published private(set) var survey: [Photo] = []
-    @Published var showsPeaking = false { didSet { pictures.marks.peaking = showsPeaking; refreshPictures() } }
+    @Published var showsPeaking = false { didSet { for all in [pictures, originals] { all.marks.peaking = showsPeaking }; refreshPictures() } }
+    /// Single, Compare and Survey show the photos as the camera made them, without the changes from Adjust and Edit.
+    @Published var showsOriginal = false { didSet { if showsOriginal != oldValue { showPictures(); refreshPictures() } } }
+    /// Never the engine's pictures, which have the changes.
+    private let originals = Pictures()
+    var visiblePictures: Pictures { showsOriginal ? originals : pictures }
     @Published var movesOn = true { didSet { if movesOn != oldValue { save() } } }
 
     @Published var filter = Filter() { didSet { if filter != oldValue { filterChanged() } } }
     @Published private(set) var albums = SmartAlbums()
+    /// What the user calls the color labels, by their numbers.
+    @Published private(set) var labelNames: [Int: String] = [:]
+    /// Which of folders, places and imports the filter bar shows.
+    @Published var openLocation = Filter.Field.folder
+    /// The colors are getting names, in the sidebar.
+    @Published var isNamingLabels = false
     /// All tags with how many photos have them, and the ones used last.
     @Published private(set) var tags: [String: Int] = [:]
     @Published private(set) var recentTags: [String] = []
@@ -88,7 +99,17 @@ final class Library: ObservableObject {
     var onMarked: () -> Void = {} // for the measurements
 
     private(set) var photos: [Photo] = []     // by folder and name
-    private(set) var shown: [Int] = []        // the ones that match the filter, as places in photos
+    /// The ones that match the filter, as places in photos. Of a closed stack only one.
+    private(set) var shown: [Int] = []
+    /// Where a photo that is shown is in its stack, and what is inside closed stacks, with the photo that is shown instead.
+    private(set) var stackPlaces: [Int32: Stacks.Place] = [:], inside: [Int32: Int32] = [:]
+    private var openStacks: Set<Int32> = []
+    /// The one that Compare or Survey has opened.
+    private var openedStack: Int32?
+    /// Looks for shots that could be stacks, while its strip is there.
+    @Published private(set) var finder: StackFinder?
+    /// What it has found, for the grid: which photos would be one stack.
+    private(set) var found: [Int32: Stacks.Place] = [:]
     private(set) var selection: Set<Int32> = []
     /// If several photos were selected in the grid, the other views stay with them.
     @Published private(set) var scope: [Int32]?
@@ -122,6 +143,8 @@ final class Library: ObservableObject {
            let settings = try? JSONDecoder().decode(Settings.self, from: saved) {
             movesOn = settings.movesOn
             recentTags = settings.recentTags
+            labelNames = settings.labelNames ?? [:]
+            renamesImports = settings.renamesImports ?? false
             filter = settings.filter
             if let panels = settings.panels {
                 editor.openPanels = Set(panels.compactMap(Editor.Panel.init) + (settings.knowsFrame == nil ? [.frame] : []))
@@ -132,6 +155,7 @@ final class Library: ObservableObject {
         editor.onSettings = { [weak self] in self?.save() }
         editor.clipping.onChange.append { [weak self] in
             self?.pictures.marks.clipping = $0
+            self?.originals.marks.clipping = $0
             self?.refreshPictures()
         }
         editor.scopes.onSettings = { [weak self] in self?.save() }
@@ -164,12 +188,12 @@ final class Library: ObservableObject {
             guard let self, let place = places[id] else { return }
             problem = "The marks of \(photos[place].fullName) could not be stored. Is the disk full?"
         }
-        zoom.onChange = { [weak self] in self?.pictures.isZoomed = $0 }
+        zoom.onChange = { [weak self] in self?.pictures.isZoomed = $0; self?.originals.isZoomed = $0 }
         pictures.renderFull = { [weak self] in self?.engine.renderFull($0) }
-        pictures.onChange = { [weak self] id in
-            for view in self?.zoom.all ?? [] where view.photo?.id == id { view.refresh() }
+        for all in [pictures, originals] {
+            all.onChange = { [weak self] id in for view in self?.zoom.all ?? [] where view.photo?.id == id { view.refresh() } }
         }
-        for path in [\Library.thumbnails.isUpToDate, \Library.pictures.isUpToDate] { self[keyPath: path] = { [weak self] in self?.isUpToDate($0) ?? true } }
+        for path in [\Library.thumbnails.isUpToDate, \Library.pictures.isUpToDate, \Library.originals.isUpToDate] { self[keyPath: path] = { [weak self] in self?.isUpToDate($0) ?? true } }
         thumbnails.onStale = { [weak self] in self?.askForThumbnails() }
         thumbnails.render = { [weak self] in self?.engine.renderThumbnail($0, atLeast: $1) }
         thumbnails.onLoaded = { [weak self] ids in
@@ -210,13 +234,15 @@ final class Library: ObservableObject {
         var panels: [String]?, scopes: [String]?, showsStrip: Bool?
         /// Written since there is a Frame. It begins open.
         var knowsFrame: Bool?
+        var labelNames: [Int: String]?, renamesImports: Bool?
     }
 
     private func save() {
         guard let data else { return }
         try? JSONEncoder().encode(Settings(movesOn: movesOn, recentTags: recentTags, filter: filter,
                                            panels: Editor.Panel.allCases.filter(editor.openPanels.contains).map(\.rawValue),
-                                           scopes: editor.scopes.shown.map(\.rawValue), showsStrip: editor.showsStrip, knowsFrame: true))
+                                           scopes: editor.scopes.shown.map(\.rawValue), showsStrip: editor.showsStrip, knowsFrame: true,
+                                           labelNames: labelNames, renamesImports: renamesImports))
             .write(to: data.appendingPathComponent("app.json"), options: .atomic)
     }
 
@@ -268,6 +294,7 @@ final class Library: ObservableObject {
         matches = filter.matcher()
         save()
         arrange()
+        if finder?.isPart == false { startStacking() } // among what is shown now
     }
 
     /// The photos that arrow keys go through, in order.
@@ -276,10 +303,12 @@ final class Library: ObservableObject {
         return shown.map { photos[$0].id }
     }
 
-    /// Apply the filter, and go on with a neighbor if the current photo is gone.
+    /// Apply the filter, put the stacks together, and go on with a neighbor if the current photo is gone.
     private func arrange() {
-        let before = lane
-        shown = photos.indices.filter { matches(photos[$0]) || staying.contains(photos[$0].id) && !photos[$0].marks.removed }
+        let before = lane, stacksBefore = stackPlaces
+        let matching = photos.indices.filter { matches(photos[$0]) || staying.contains(photos[$0].id) && !photos[$0].marks.removed }
+        let arranged = Stacks.arrange(matching, of: photos, open: openStacks)
+        (shown, stackPlaces, inside) = (arranged.shown, arranged.places, arranged.inside)
         shownPlaces = Dictionary(uniqueKeysWithValues: shown.indices.map { (photos[shown[$0]].id, $0) })
         func near(_ id: Int32, except other: Int32? = nil) -> Int32? {
             let at = before.firstIndex(of: id) ?? 0
@@ -294,11 +323,17 @@ final class Library: ObservableObject {
             }
             if let old = challenger, shownPlaces[old.id] == nil { challenger = near(old.id, except: favorite?.id).map(photo) }
         }
-        let left = selection.filter { shownPlaces[$0] != nil }
+        /// If it was on top of a closed stack: the photo that is there now.
+        func successor(_ id: Int32) -> Int32? {
+            guard let place = stacksBefore[id], !place.isOpen else { return nil }
+            return shown.first { photos[$0].marks.stack == place.stack }.map { photos[$0].id }
+        }
+        let left = Set(selection.compactMap(standIn))
         if let old = current, shownPlaces[old.id] == nil {
-            // another version of it, if this one was removed
-            let next = mode == .compare ? (challenger ?? favorite)?.id : otherVersion(of: old.id) ?? near(old.id) ?? lane.first
-            selection = next.map { [$0] } ?? []
+            // its stack was closed; or another version of it, if this one was removed
+            let next = mode == .compare ? (challenger ?? favorite)?.id
+                : inside[old.id] ?? otherVersion(of: old.id) ?? successor(old.id) ?? near(old.id) ?? lane.first
+            selection = next.map { inside[old.id] != nil ? left.union([$0]) : [$0] } ?? []
             anchor = next
             setCurrent(next)
             grid?.reload()
@@ -315,7 +350,7 @@ final class Library: ObservableObject {
 
     private func count() {
         let there = photos.lazy.filter { !$0.marks.removed }
-        let new = (all: there.count, shown: shown.count, selected: selection.count, rejected: there.filter(\.marks.rejected).count)
+        let new = (all: there.count, shown: shown.count, selected: selection.count, rejected: there.filter(\.marks.rejected).count, inside: inside.count)
         if new != counts { counts = new }
     }
 
@@ -348,7 +383,17 @@ final class Library: ObservableObject {
     func show(_ new: Mode) {
         guard new != mode, isReady else { return }
         let old = mode
-        if old == .grid, selection.count > 1 { scope = shown.map { photos[$0].id }.filter(selection.contains) }
+        if old == .grid {
+            if new == .compare || new == .survey, selection.count == 1, let place = selection.first.flatMap({ stackPlaces[$0] }), !place.isOpen {
+                // a closed stack: its photos
+                openedStack = place.stack
+                openStacks.insert(place.stack)
+                arrange()
+                scope = shown.map { photos[$0].id }.filter { stackPlaces[$0]?.stack == place.stack }
+            } else if selection.count > 1 {
+                scope = shown.map { photos[$0].id }.filter(selection.contains)
+            }
+        }
         if new == .grid {
             if let scope { selection = Set(scope.filter { shownPlaces[$0] != nil }) }
             scope = nil
@@ -370,7 +415,12 @@ final class Library: ObservableObject {
         } else {
             favorite = nil
             challenger = nil
-            grid?.selectionChanged(reveal: active)
+            if let stack = openedStack {
+                openedStack = nil
+                openStacks.remove(stack)
+                arrange()
+            }
+            grid?.selectionChanged(reveal: active.flatMap(standIn))
             count()
         }
         if old == .grid { zoom.set(nil) }
@@ -414,7 +464,11 @@ final class Library: ObservableObject {
     /// Which large pictures are on screen, and which come next.
     private func showPictures() {
         revision += 1
-        if tab != .culling { return pictures.forgetAll() } // nobody sees them, and Adjust needs the graphics processor
+        if tab != .culling || mode == .grid { // nobody sees them, and Adjust needs the graphics processor
+            if showsOriginal { showsOriginal = false }
+            originals.forgetAll()
+        }
+        if tab != .culling { return pictures.forgetAll() }
         switch mode {
         case .grid: pictures.forgetAll()
         case .single:
@@ -427,6 +481,13 @@ final class Library: ObservableObject {
             pictures.want(survey, ahead: [])
         }
         if mode != .survey, !survey.isEmpty { survey = [] }
+        guard mode != .grid else { return }
+        if showsOriginal {
+            let now = mode == .survey ? survey : mode == .compare ? [favorite, challenger].compactMap { $0 } : current.map { [$0] } ?? []
+            originals.want(now.map { var photo = $0; photo.edited = false; return photo }, ahead: [])
+        } else {
+            originals.forgetAll()
+        }
     }
 
     private func neighbors(_ id: Int32?, _ steps: [Int]) -> [Photo] {
@@ -508,6 +569,7 @@ final class Library: ObservableObject {
         let photo = id.flatMap { places[$0] }.map { photos[$0] }
         let isOther = photo?.id != current?.id
         if isOther {
+            if showsOriginal, mode == .single { showsOriginal = false } // as in Adjust
             loadLarge(photo)
             isCutOff = photo.map { $0.isRaw && Engine.isCutOff($0.path) } ?? false
         }
@@ -600,7 +662,7 @@ final class Library: ObservableObject {
             photos[place].edited = isEdited
             for path in [\Library.current, \.favorite, \.challenger] where self[keyPath: path]?.id == id { self[keyPath: path] = photos[place] }
             revision += 1
-            if isEditing { staying.insert(id) } else if matches(photos[place]) != (shownPlaces[id] != nil) { arrange() }
+            if isEditing { staying.insert(id) } else if matches(photos[place]) != (standIn(id) != nil) { arrange() }
         }
         thumbnails.renew(photos[place])
         pictures.forget(id)
@@ -788,7 +850,7 @@ final class Library: ObservableObject {
         for (id, place, isEdited) in all where photos[place].edited != isEdited {
             photos[place].edited = isEdited
             for path in [\Library.current, \.favorite, \.challenger] where self[keyPath: path]?.id == id { self[keyPath: path] = photos[place] }
-            if isEditing { staying.insert(id) } else { moved = moved || matches(photos[place]) != (shownPlaces[id] != nil) }
+            if isEditing { staying.insert(id) } else { moved = moved || matches(photos[place]) != (standIn(id) != nil) }
         }
         revision += 1
         if moved { arrange() }
@@ -831,7 +893,7 @@ final class Library: ObservableObject {
         photos[place].exported = true
         for path in [\Library.current, \.favorite, \.challenger] where self[keyPath: path]?.id == id { self[keyPath: path] = photos[place] }
         revision += 1
-        if tab == .culling { if matches(photos[place]) != (shownPlaces[id] != nil) { arrange() } } else { staying.insert(id) }
+        if tab == .culling { if matches(photos[place]) != (standIn(id) != nil) { arrange() } } else { staying.insert(id) }
     }
 
     /// Undos that were asked for while the last one waited for its photo, or while a new version was made.
@@ -847,6 +909,7 @@ final class Library: ObservableObject {
         let right: Tab = edits.areas != old.areas || edits.retouch != old.retouch ? .edit : .adjust
         if tab != right { tab = right }
         editor.restore(edits, of: id)
+        if inside[id] != nil { open([photo(id).marks.stack]) }
         if current?.id != id {
             if stripPhotos.contains(id) { goTo(id) } else { select(id) }
         }
@@ -1002,6 +1065,8 @@ final class Library: ObservableObject {
         push(.versions(of: old.map(\.id)))
         // the filters may be about what a new version does not have yet, such as an exported file
         for photo in new where !matches(photo) { staying.insert(photo.id) }
+        // and it would not be seen inside the closed stack of its photo
+        openStacks.formUnion(new.map(\.marks.stack).filter { $0 != 0 })
         add(new)
         addToScope(new)
         choose(new.map(\.id), first: new.first { $0.path == current?.path }?.id)
@@ -1035,6 +1100,7 @@ final class Library: ObservableObject {
         guard let photo = self.photo(with: id), !photo.marks.removed, id != current?.id else { return }
         if shownPlaces[id] == nil {
             staying.insert(id)
+            if photo.marks.stack != 0 { openStacks.insert(photo.marks.stack) }
             arrange()
         }
         addToScope([photo])
@@ -1067,8 +1133,8 @@ final class Library: ObservableObject {
     private func returnTo(_ changes: Engine.Changes, orTo others: [Int32]) {
         closeNotice()
         take(changes)
-        let there = changes.map(\.id).filter { shownPlaces[$0] != nil }
-        let ids = there.isEmpty ? others.filter { shownPlaces[$0] != nil } : there
+        let there = Array(Set(changes.map(\.id).compactMap(standIn)))
+        let ids = there.isEmpty ? Array(Set(others.compactMap(standIn))) : there
         if ids.count != 1 || ids[0] != current?.id { choose(ids) }
     }
 
@@ -1129,8 +1195,16 @@ final class Library: ObservableObject {
 
     // MARK: renaming
 
-    /// The selected photos, or all that are shown if only one is selected.
-    var toRename: [Photo] { selection.count > 1 ? selected.filter { !$0.marks.removed } : lane.map(photo) }
+    /// The box in the window for importing: ask for new names too.
+    private(set) var renamesImports = false
+    /// Folders that were asked for and are not finished.
+    private var importsLeft = 0
+
+    /// The selected photos, or all that are shown if only one is selected. With those inside stacks, in the order of the list.
+    var toRename: [Photo] {
+        let asked = selection.count > 1 ? selected.filter { !$0.marks.removed } : lane.map(photo)
+        return stackPlaces.isEmpty ? asked : whole(asked.map(\.id)).sorted { places[$0]! < places[$1]! }.map(photo)
+    }
     var canRename: Bool { isReady && !isRenaming && !isMaking && renaming == nil && counts.shown > 0 && importing?.finished ?? true }
     /// The last rename that is still in effect, also from before a restart.
     @Published private(set) var lastRename: (id: Int, date: Date, photos: Int)?
@@ -1179,6 +1253,27 @@ final class Library: ObservableObject {
         guard !isRenaming else { return }
         renaming = nil
         takeKeys()
+    }
+
+    /// New names for what is being imported. The window is there at once, and fills up.
+    func renameImport() {
+        guard isReady, !isRenaming, renaming == nil, importsLeft > 0 else { return }
+        closeNotice()
+        editor.close()
+        let model = RenameModel([], known: [:], patterns, isImport: true)
+        model.onReady = { [weak self, weak model] in if let self, let model { rename(model) } }
+        renaming = model
+    }
+
+    /// More photos have arrived, in the order that the list has them.
+    private func tellRenaming(_ news: ImportNews) {
+        guard let model = renaming, model.isImport else { return }
+        if !news.photos.isEmpty {
+            let ids = Set(model.photos.map(\.id)).union(news.photos.map(\.id)), all = photos.filter { ids.contains($0.id) }
+            model.add(all, known: self.ids(in: Set(all.map(\.folder))))
+        }
+        if importsLeft > 0 { return model.progress = (news.done, news.total) }
+        if model.photos.isEmpty { closeRenaming() } else { model.isComplete = true } // else the notice says that there was nothing new
     }
 
     func setPattern(_ name: String, _ pattern: NamePattern?) {
@@ -1241,6 +1336,7 @@ final class Library: ObservableObject {
         // the scope keeps its order, as the arrow keys do
         thumbnails.forgetProblems()
         pictures.forgetProblems()
+        originals.forgetProblems()
         if importing?.finished == true, troubles.isEmpty { closeImport() } // one notice is enough
         arrange()
         if mode == .grid { grid?.selectionChanged(reveal: current?.id) }
@@ -1252,7 +1348,7 @@ final class Library: ObservableObject {
     private func returnTo(_ changes: Engine.Changes) {
         closeNotice()
         take(changes)
-        let ids = changes.map(\.id).filter { shownPlaces[$0] != nil }
+        let ids = Set(changes.map(\.id).compactMap(standIn))
         guard let first = ids.min(by: { shownPlaces[$0]! < shownPlaces[$1]! }) else { return }
         if let scope, mode != .grid, !scope.contains(first) {
             if mode == .survey { return } // it is not among these
@@ -1273,8 +1369,9 @@ final class Library: ObservableObject {
             guard let place = places[id] else { continue }
             removed = removed || photos[place].marks.removed != marks.removed
             tagged = tagged || removed || photos[place].marks.tags != marks.tags
+            let restacked = photos[place].marks.stack != marks.stack
             photos[place].marks = marks
-            moved = moved || matches(photos[place]) != (shownPlaces[id] != nil)
+            moved = moved || restacked || matches(photos[place]) != (standIn(id) != nil)
             if current?.id == id { current = photos[place] }
             if favorite?.id == id { favorite = photos[place] }
             if challenger?.id == id { challenger = photos[place] }
@@ -1288,6 +1385,152 @@ final class Library: ObservableObject {
             count()
             showPictures()
         }
+    }
+
+    // MARK: stacks
+
+    /// The photo itself if it is shown, or the one that is shown for its closed stack.
+    private func standIn(_ id: Int32) -> Int32? { shownPlaces[id] != nil ? id : inside[id] }
+
+    /// These, and what is inside if they stand for closed stacks.
+    private func whole(_ ids: some Sequence<Int32>) -> Set<Int32> {
+        let ids = Set(ids)
+        return ids.union(inside.lazy.filter { ids.contains($0.value) }.map(\.key))
+    }
+
+    /// Where the current photo is in its stack.
+    var stackPlace: Stacks.Place? { current.flatMap { stackPlaces[$0.id] } }
+    private var selectedStacks: Set<Int32> { Set(selection.compactMap { stackPlaces[$0]?.stack }) }
+    private var canRestack: Bool { isReady && !selection.isEmpty && !isRenaming && !isMaking }
+
+    /// Several photos, and not just all of one stack.
+    var canStack: Bool {
+        guard canRestack, selection.count > 1 else { return false }
+        let some = selection.map { stackPlaces[$0] }
+        return !some.allSatisfy { $0 != nil && $0!.stack == some[0]?.stack && $0!.count == some.count }
+    }
+    var canPutOnTop: Bool { canRestack && selection.count == 1 && stackPlace.map { $0.stack != current?.id } ?? false }
+    var canTakeOut: Bool { canRestack && selection.contains { stackPlaces[$0]?.isOpen ?? false } }
+    var canUnstack: Bool { canRestack && !selectedStacks.isEmpty }
+
+    /// The selected photos become one stack, which is closed.
+    func stackSelected() {
+        guard canStack else { return }
+        let plan = Stacks.join(whole(selection), in: photos)
+        openStacks.subtract(plan.values)
+        restack(plan)
+    }
+
+    func putOnTop() { if canPutOnTop, let current { restack(Stacks.putOnTop(current.id, in: photos), staysOpen: true) } }
+    /// Only from open stacks. Of a closed one nobody sees which photo it would be.
+    func takeOut() {
+        if canTakeOut { restack(Stacks.takeOut(selection.filter { stackPlaces[$0]?.isOpen ?? false }, in: photos), staysOpen: true) }
+    }
+    func unstack() { if canUnstack { restack(Stacks.dissolve(selectedStacks, in: photos)) } }
+
+    private func restack(_ plan: Stacks.Plan, staysOpen: Bool = false) {
+        if staysOpen {
+            for (id, stack) in plan where stack != 0 {
+                let old = photo(id).marks.stack
+                if openStacks.contains(old) { openStacks.insert(stack) }
+                if openedStack == old { openedStack = stack }
+            }
+        }
+        let changes = engine.setStacks(plan)
+        step(changes)
+        take(changes)
+        if mode == .grid { grid?.selectionChanged(reveal: current?.id) }
+        takeKeys()
+    }
+
+    /// Open the stack of this photo, or close it. Without one it is about the selected photos.
+    func toggleStacks(of id: Int32? = nil) {
+        let asked = id.map { [$0] } ?? Array(selection), some = asked.compactMap { stackPlaces[$0] }
+        guard !some.isEmpty, mode == .grid || mode == .single && scope == nil else { return }
+        open(Set(some.map(\.stack)), some.contains { !$0.isOpen })
+    }
+
+    var hasClosedStacks: Bool { !inside.isEmpty }
+    var hasOpenStacks: Bool { stackPlaces.values.contains(where: \.isOpen) }
+    func openAllStacks(_ isOpen: Bool) { open(Set(stackPlaces.values.map(\.stack)), isOpen) }
+
+    private func open(_ stacks: Set<Int32>, _ isOpen: Bool = true) {
+        if isOpen { openStacks.formUnion(stacks) } else { openStacks.subtract(stacks) }
+        arrange()
+        if mode == .grid { grid?.selectionChanged(reveal: current?.id) }
+    }
+
+    /// How many photos are inside the closed stacks among the selected photos, or among all that are shown.
+    func countInside(selected: Bool) -> Int { selected ? whole(selection).count - selection.count : inside.count }
+
+    /// Open them, so that these photos are shown and selected too.
+    func bringOut(selected: Bool) {
+        let all = whole(selection)
+        open(Set((selected ? Array(selection) : Array(stackPlaces.keys)).compactMap { stackPlaces[$0]?.stack }))
+        if selected {
+            selection = all
+            grid?.selectionChanged(reveal: nil)
+            count()
+        }
+    }
+
+    /// Look for similar shots among the selected photos, or among all that are shown.
+    func startStacking() {
+        guard isReady, !isRenaming, renaming == nil, counts.shown > 0 else { return }
+        closeNotice()
+        if importing?.finished == true, troubles.isEmpty { closeImport() } // one notice is enough
+        if mode != .grid { show(.grid) }
+        finder?.stop()
+        finder = StackFinder(selection.count > 1 ? selected : allShown, isPart: selection.count > 1, in: photos)
+        finder?.onFound = { [weak self] in self?.showFound() }
+        showFound()
+    }
+
+    private func showFound() {
+        let old = found
+        found = [:]
+        for group in finder?.found ?? [] {
+            let ids = group.flatMap(\.photos).map(\.id).filter { shownPlaces[$0] != nil }.sorted { shownPlaces[$0]! < shownPlaces[$1]! }
+            for (k, id) in ids.enumerated() { found[id] = Stacks.Place(stack: 0, number: k + 1, count: ids.count, isTop: false, isOpen: true) }
+        }
+        if found != old { grid?.refresh(Array(Set(old.keys).union(found.keys))) }
+    }
+
+    func closeStacking() {
+        finder?.stop()
+        finder = nil
+        showFound()
+        takeKeys()
+    }
+
+    func stackFound() {
+        guard let finder, !finder.isLooking else { return }
+        let groups = finder.found.map { $0.flatMap(\.photos).filter { places[$0.id].map { !photos[$0].marks.removed } ?? false } }
+        closeStacking()
+        let plan = Stacks.join(groups, in: photos)
+        openStacks.subtract(plan.values)
+        restack(plan)
+        // everybody wants to see them, not only the first one
+        if let current { select(current.id) }
+    }
+
+    // MARK: color labels
+
+    /// What the user calls it, or its color.
+    func name(of label: Photo.Label) -> String { labelNames[label.rawValue] ?? label.name }
+
+    /// For menus and filters: "Red label", or "To the client (red)".
+    func words(for label: Photo.Label) -> String {
+        if label == .none { return "No color label" }
+        return labelNames[label.rawValue].map { "\($0) (\(label.name.lowercased()))" } ?? "\(label.name) label"
+    }
+
+    func setLabelNames(_ names: [Int: String]) {
+        let new = names.mapValues { String(Self.cleaned($0).prefix(40)) }.filter { $0.key > 0 && !$0.value.isEmpty }
+        guard new != labelNames else { return }
+        labelNames = new
+        save()
+        grid?.refresh(shown.map { photos[$0].id })
     }
 
     // MARK: smart albums
@@ -1313,8 +1556,20 @@ final class Library: ObservableObject {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = true
         panel.prompt = "Import"
-        panel.message = "Choose a folder. Its photos are added where they are: nothing is copied or changed."
-        if panel.runModal() == .OK { panel.urls.forEach { importFolder($0.path) } }
+        panel.message = "Choose a folder. Its photos are added where they are, and nothing is copied."
+        let box = NSButton(checkboxWithTitle: "Give the new photos other names", target: nil, action: nil)
+        box.toolTip = "You choose the names while the photos are imported. Without this nothing in the folder changes."
+        box.state = renamesImports ? .on : .off
+        box.sizeToFit()
+        let area = NSView(frame: NSRect(x: 0, y: 0, width: box.frame.width + 40, height: 44))
+        box.setFrameOrigin(NSPoint(x: 20, y: 13))
+        area.addSubview(box)
+        panel.accessoryView = area
+        panel.isAccessoryViewDisclosed = true
+        guard panel.runModal() == .OK else { return }
+        if renamesImports != (box.state == .on) { renamesImports = box.state == .on; save() }
+        panel.urls.forEach { importFolder($0.path) }
+        if renamesImports { renameImport() }
     }
 
     func importFolder(_ path: String) {
@@ -1322,16 +1577,23 @@ final class Library: ObservableObject {
         if importing?.finished ?? true {
             importing = ImportNews(folder: path)
             troubles = []
+            importsLeft = 0
         }
+        importsLeft += 1
         engine.importFolder(path)
     }
 
-    func stopImport() { engine.stopImport() }
+    func stopImport() {
+        importsLeft = min(importsLeft, 1) // the other folders are never heard of again
+        engine.stopImport()
+    }
     func closeImport() { importing = nil; troubles = [] }
 
     private func imported(_ news: ImportNews) {
         add(news.photos)
         troubles += news.problems
+        if news.finished { importsLeft = max(0, importsLeft - 1) }
+        tellRenaming(news)
         var news = news
         news.photos = []
         importing = news

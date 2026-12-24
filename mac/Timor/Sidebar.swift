@@ -42,6 +42,7 @@ struct Sidebar: View {
                     }
                     marks(photo)
                     Rectangle().fill(Color.border).frame(height: 1)
+                    StackButtons(library: library)
                     Tags(library: library)
                     Rectangle().fill(Color.border).frame(height: 1)
                     LookButtons(library: library, isActive: library.tab == .culling)
@@ -90,22 +91,31 @@ struct Sidebar: View {
             }
         }
         VStack(alignment: .leading, spacing: 7) {
-            title("Color label", photo.marks.label.name)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
-                ForEach([.red, .yellow, .green, .blue, .purple, .none] as [Photo.Label], id: \.self) { label in
-                    Button { library.mark(.label(label), clicked: photo.id) } label: {
-                        HStack(spacing: 6) {
-                            Image(nsImage: label.picture)
-                            Text(label.name)
-                            Spacer(minLength: 0)
+            title("Color label", library.name(of: photo.marks.label))
+            if library.isNamingLabels {
+                LabelNames(library: library)
+            } else {
+                // words of one's own need more room than "Yellow"
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: library.labelNames.isEmpty ? 3 : 2), spacing: 6) {
+                    ForEach([.red, .yellow, .green, .blue, .purple, .none] as [Photo.Label], id: \.self) { label in
+                        Button { library.mark(.label(label), clicked: photo.id) } label: {
+                            HStack(spacing: 6) {
+                                Image(nsImage: label.picture)
+                                Text(library.name(of: label))
+                                Spacer(minLength: 0)
+                            }
                         }
+                        .buttonStyle(SmallButton()).focusable(false)
+                        .overlay {
+                            if photo.marks.label == label { RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primaryText, lineWidth: 1.5) }
+                        }
+                        .help(library.words(for: label)).accessibilityLabel(library.words(for: label))
+                        .accessibilityAddTraits(photo.marks.label == label ? .isSelected : [])
                     }
-                    .buttonStyle(SmallButton()).focusable(false)
-                    .overlay {
-                        if photo.marks.label == label { RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primaryText, lineWidth: 1.5) }
-                    }
-                    .accessibilityAddTraits(photo.marks.label == label ? .isSelected : [])
                 }
+                Button("Name the colors…") { library.isNamingLabels = true }.buttonStyle(.plain).focusable(false)
+                    .foregroundStyle(Color.secondaryText).underline()
+                    .help("Say what each color means to you, such as To the client")
             }
         }
     }
@@ -138,6 +148,7 @@ struct Sidebar: View {
         let turned = p.orientation >= 5
         return [("Title", p.title), ("Description", p.text),
                 ("Taken", p.taken.map(Self.date.string) ?? ""),
+                ("Place", p.place.isEmpty ? "" : Filter.Field.town.shown(p.place)),
                 ("Camera", p.camera),
                 ("Lens", p.lens),
                 ("Shutter", p.exposure > 0 ? Filter.Field.time(p.exposure) : ""),
