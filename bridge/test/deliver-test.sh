@@ -57,7 +57,9 @@ run deliver $second $edits $work/files/scaled.tif "type=tiff bits=16 color=srgb 
 mkdir -p $work/cli/{config,cache}
 $ENGINE_PREFIX/bin/darktable-cli $second $edits $work/files/cli.tif --width 1500 --height 1500 --hq true --icc-type SRGB \
   --core --configdir $work/cli/config --cachedir $work/cli/cache --library :memory: --conf plugins/imageio/format/tiff/bpp=16 >> $work/log 2>&1
-same "pixels unlike those of darktable-cli, 1500 on the long edge" "$(both $work/files/scaled.tif $work/files/cli.tif)" "0"
+# on a Mac the two differ in the last bits at any size; an error in the size moves edges, which is hundreds of times more
+d=$($DEPS_PREFIX/bin/magick compare -metric PAE $work/files/scaled.tif $work/files/cli.tif null: 2>&1 | sed 's/.*(\(.*\)).*/\1/')
+same "1500 on the long edge as darktable-cli makes it, no pixel more than a thousandth away ($d)" $(( d < 0.001 )) 1
 
 echo "- colors"
 for c in srgb p3 adobe prophoto; do

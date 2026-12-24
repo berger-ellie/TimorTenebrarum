@@ -302,10 +302,13 @@ extension SelfTest {
         guard photos.count == count, count > 2 else { return check("\(count) photos", false) }
         queue.setRecipes([full, web])
         await go(.export)
-        let gone = photos[1].path, away = gone + ".away"
-        rename(gone, away)
+        queue.setPaused(true)
         queue.add(photos, [full, web])
-        let start = CACurrentMediaTime()
+        check("the edits are stored", await wait(120) { queue.jobs.count == 2 && queue.jobs.allSatisfy(\.isFrozen) })
+        // from here on a photo that is gone fails only in the job that wants it now
+        let gone = photos[1].path, away = gone + ".away", start = CACurrentMediaTime()
+        rename(gone, away)
+        queue.setPaused(false)
         check("one photo that is gone fails, the others go on", await wait(300) { queue.jobs[0].count(.failed) == 1 })
         rename(away, gone)
         func done() -> Int { queue.jobs.reduce(0) { $0 + $1.count(.done) } }
