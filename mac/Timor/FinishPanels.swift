@@ -51,6 +51,10 @@ struct FinishPanel: View {
             ControlSlider(editor: editor, name: "Leave out weak edges", control: TT_SHARP_THRESHOLD,
                           help: "Further to the right only strong edges are sharpened, and smooth areas and noise stay as they are.")
         }
+        if !editor.films.isEmpty || !editor.adjust.film.isEmpty {
+            line
+            FilmPart(editor: editor)
+        }
         line
         LUTPart(editor: editor)
         line
@@ -69,6 +73,62 @@ struct FinishPanel: View {
     private var line: some View { Rectangle().fill(Color.border).frame(height: 1).padding(.vertical, 4) }
     private func title(_ text: String) -> some View {
         Text(text).font(.system(size: 13, weight: .semibold)).opacity(editor.opened == nil ? 0.45 : 1)
+    }
+}
+
+/// The photo as if it had been taken on this film.
+private struct FilmPart: View {
+    @ObservedObject var editor: Editor
+
+    var body: some View {
+        let isReady = editor.opened != nil, film = editor.film, isMissing = !editor.adjust.film.isEmpty && film == nil
+        HStack {
+            Text("Film look").font(.system(size: 13, weight: .semibold)).opacity(isReady ? 1 : 0.45)
+                .help("How the photo would look on this film. It takes the place of Tone mapping and Contrast.")
+            Spacer()
+            Pick(title: film?.name ?? "None", items: [("None", { editor.useFilm(nil) })] + groups).frame(width: 180)
+        }
+        .disabled(!isReady)
+        if isMissing { note("The data for this photo’s film is not there, so the photo shows without it.") }
+        if let film {
+            if editor.isHDR { note("Films are SDR only: this one brings highlights down to the white of paper.") }
+            Deeper(editor: editor, detail: .film, title: film.isSlide ? "Film settings" : "Paper and film settings") {
+                if film.isSlide {
+                    note("This is a slide film. It is seen as it is, without paper.")
+                } else {
+                    HStack {
+                        Text("Print paper").opacity(isReady ? 1 : 0.45)
+                        Spacer()
+                        Pick(title: paperTitle, items: papers).frame(width: 180)
+                    }
+                    .disabled(!isReady)
+                    ControlSlider(editor: editor, name: "Print brightness", control: TT_PRINT_BRIGHTNESS, help: "To the right the print gets brighter.")
+                    ControlSlider(editor: editor, name: "Print contrast", control: TT_PRINT_CONTRAST, help: "The difference between dark and bright on the paper.")
+                    ControlSlider(editor: editor, name: "Print warmth", control: TT_PRINT_WARMTH, help: "To the right the print gets more yellow, to the left more blue.")
+                    ControlSlider(editor: editor, name: "Print tint", control: TT_PRINT_TINT, help: "To the right the print gets more magenta, to the left more green.")
+                }
+                ControlSlider(editor: editor, name: "Light on the film", control: TT_FILM_EXPOSURE, help: "As if the film had been exposed for longer or shorter.")
+                ControlSlider(editor: editor, name: "Development", control: TT_FILM_PUSH,
+                              help: "To the right the film is developed for longer, known as push: more contrast. To the left shorter, known as pull.")
+                ControlSlider(editor: editor, name: "Glow around lights", control: TT_FILM_GLOW, help: "100 is as this film has it.")
+                ControlSlider(editor: editor, name: "Grain of the film", control: TT_FILM_GRAIN, help: "100 is as this film has it.")
+            }
+        }
+    }
+
+    private typealias Items = [(name: String, action: () -> Void)?]
+
+    /// Films for prints, slides, and black and white, with a line between them.
+    private var groups: Items {
+        let films = editor.films
+        return [films.filter { !$0.isSlide && !$0.isGray }, films.filter { $0.isSlide && !$0.isGray }, films.filter(\.isGray)]
+            .filter { !$0.isEmpty }.flatMap { group -> Items in [nil] + group.map { film in (film.name, { editor.useFilm(film) }) } }
+    }
+
+    private var usual: String { "Usual: \(editor.usualPaper?.name ?? "")" }
+    private var paperTitle: String { editor.papers.first { $0.id == editor.adjust.paper }?.name ?? usual }
+    private var papers: Items {
+        [(usual, { editor.usePaper(nil) }), nil] + editor.papers.map { paper in (paper.name, { editor.usePaper(paper) }) }
     }
 }
 

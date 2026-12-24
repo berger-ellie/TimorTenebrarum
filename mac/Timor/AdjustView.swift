@@ -327,20 +327,24 @@ private struct LightPanel: View {
 
     var body: some View {
         let isReady = editor.opened != nil, isRaw = editor.opened?.isRaw ?? true
+        // a film has a tone mapping of its own
+        let isFilm = editor.hasFilmTone, hasNone = isReady && (isFilm || tone == Self.inFile)
         let names = (isRaw ? [] : [(value: TT_AS_IN_FILE, name: Self.inFile)]) + Self.tones
         HStack {
-            Text("Tone mapping").opacity(isReady ? 1 : 0.45).help("How the light in the scene is fitted into what a screen or paper can show")
+            Text("Tone mapping").opacity(isReady && !isFilm ? 1 : 0.45).help("How the light in the scene is fitted into what a screen or paper can show")
             Spacer()
             Pick(title: isReady ? tone : "Smooth", items: names.map { tone in
                 (tone.name, { editor.set(editor.toneControl, to: Float(tone.value.rawValue)) })
             })
             .frame(width: 150)
         }
-        .disabled(!isReady)
-        if isReady, tone == Self.inFile { note("This picture was finished before, so it has no tone mapping of ours, and Contrast has nothing to work on. Choose one to use it.") }
+        .disabled(!isReady || isFilm)
+        if isReady, isFilm {
+            note("The film look “\(editor.film?.name ?? "")” takes the place of Tone mapping and Contrast. They come back as they were when you choose None under Detail and finish.")
+        } else if isReady, tone == Self.inFile { note("This picture was finished before, so it has no tone mapping of ours, and Contrast has nothing to work on. Choose one to use it.") }
         ControlSlider(editor: editor, name: "Exposure", control: TT_EXPOSURE, help: "The brightness of everything. One stop is twice or half the light.")
         ControlSlider(editor: editor, name: "Contrast", control: editor.contrastControl, help: "The difference between dark and bright.")
-            .disabled(isReady && tone == Self.inFile).opacity(isReady && tone == Self.inFile ? 0.45 : 1)
+            .disabled(hasNone).opacity(hasNone ? 0.45 : 1)
         ControlSlider(editor: editor, name: "Highlights", control: TT_HIGHLIGHTS, help: "Bright parts, like a sky.")
         ControlSlider(editor: editor, name: "Shadows", control: TT_SHADOWS, help: "Dark parts that still have detail.")
         ControlSlider(editor: editor, name: "Whites", control: TT_WHITES, help: "The very brightest parts.")

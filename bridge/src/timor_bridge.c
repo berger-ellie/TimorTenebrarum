@@ -11,6 +11,7 @@
 #include "timor_bridge.h"
 #include "adjust.h"
 #include "curves.h"
+#include "film.h"
 #include "live_scopes.h"
 #include "library.h"
 #include "lut.h"
@@ -1148,6 +1149,7 @@ static const char *_start_darktable(tt_engine *e)
     darktable.lib = g_malloc0(sizeof(dt_lib_t));
     darktable.lib->proxy.histogram.process = _scopes_picture;
   }
+  film_begin();
   return library_begin(e->library);
 }
 
@@ -1308,6 +1310,11 @@ tt_engine *tt_start(const tt_config *config, const tt_callbacks *callbacks, void
   pthread_cond_init(&e->idle, NULL);
   e->busy = TRUE; // until it has started
 
+  // darktable would look for the films' data in the user's own folder
+  char *data = g_build_filename(config->engine_dir, "share", "timor-data", NULL);
+  film_folder(data);
+  g_free(data);
+
   GPtrArray *a = e->arguments = g_ptr_array_new_with_free_func(g_free);
   _add(a, "timor");
   _add_folder(a, "--datadir", config->engine_dir, "share/darktable");
@@ -1432,6 +1439,8 @@ static gboolean _same(const tt_adjust *a, const tt_adjust *b, const int part)
 {
   if(part < TT_CONTROLS) return a->values[part] == b->values[part];
   if(part == TT_PART_LUT) return !strcmp(a->lut, b->lut);
+  if(part == TT_PART_FILM) return !strcmp(a->film, b->film);
+  if(part == TT_PART_PAPER) return !strcmp(a->paper, b->paper);
   if(part >= TT_PART_RANGE(0)) return a->points[part - TT_PART_RANGE(0)].range == b->points[part - TT_PART_RANGE(0)].range;
   if(part >= TT_PART_POINT(0))
   {
@@ -1447,6 +1456,17 @@ static gboolean _same(const tt_adjust *a, const tt_adjust *b, const int part)
 const char *tt_add_lut(tt_engine *e, const char *path, char name[TT_NAME])
 {
   return lut_add(e->luts, path, name);
+}
+
+const tt_stock *tt_film(tt_engine *e, const int number)
+{
+  return e ? film_at(number) : NULL;
+}
+
+const tt_stock *tt_film_paper(tt_engine *e, const char *film)
+{
+  const tt_stock *s = e ? film_find(film, FALSE) : NULL;
+  return s && !s->slide ? film_paper(s) : NULL;
 }
 
 bool tt_has_lut(tt_engine *e, const char *name)

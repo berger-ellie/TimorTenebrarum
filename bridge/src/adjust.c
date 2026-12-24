@@ -27,6 +27,7 @@
 #include "adjust.h"
 #include "curves.h"
 #include "library.h"
+#include "film.h"
 #include "lut.h"
 
 #include "common/chromatic_adaptation.h"
@@ -104,6 +105,14 @@ static const struct { const char *name; float low, high, start; } CONTROLS[TT_CO
   [TT_VIGNETTE] = { "vignette", -100, 100, 0 },
   [TT_VIGNETTE_SIZE] = { "vignette-size", 0, 100, 50 },
   [TT_VIGNETTE_SOFTNESS] = { "vignette-softness", 0, 100, 50 },
+  [TT_FILM_EXPOSURE] = { "film-exposure", -3, 3, 0 },
+  [TT_FILM_PUSH] = { "film-push", -2, 2, 0 },
+  [TT_FILM_GLOW] = { "film-glow", 0, 200, 100 },
+  [TT_FILM_GRAIN] = { "film-grain", 0, 200, 100 },
+  [TT_PRINT_BRIGHTNESS] = { "print-brightness", -100, 100, 0 },
+  [TT_PRINT_CONTRAST] = { "print-contrast", -100, 100, 0 },
+  [TT_PRINT_WARMTH] = { "print-warmth", -100, 100, 0 },
+  [TT_PRINT_TINT] = { "print-tint", -100, 100, 0 },
 };
 
 static const char *CURVES[TT_CURVES] = {
@@ -113,6 +122,8 @@ static const char *CURVES[TT_CURVES] = {
   [TT_SAT_LUM] = "sat-lum" };
 #define POINT "point-" // and its number from 1
 #define LUT_NAME "lut"
+#define FILM_NAME "film"
+#define PAPER_NAME "paper"
 
 /* darktable's own modules, and then the copies in the order they work in. Those
  * from CHROMA on follow after color balance rgb, those from DARKER on after the tone
@@ -120,7 +131,7 @@ static const char *CURVES[TT_CURVES] = {
 typedef enum _which_t
 {
   EXPOSURE, TONES, WHITE, COLORS, FILMIC, SIGMOID, AGX, LUM_SAT,
-  NOISE, HAZE, DETAILS, SHARPEN, GRAINS, LUT, VIGNETTE,
+  NOISE, HAZE, DETAILS, SHARPEN, GRAINS, LUT, VIGNETTE, FILM,
   CHROMA, HUES, SATURATIONS, SELECT, POINTS = SELECT + TT_POINTS, SHOW = POINTS + TT_POINTS, LAST_GRAY,
   DARKER, CURVE, CHANNELS, BRIGHTER,
   MODULES
@@ -134,6 +145,7 @@ static const struct { const char *op, *name; } NAMES[MODULES] = {
   [LUM_SAT] = { "colorzones" },
   [NOISE] = { "denoiseprofile" }, [HAZE] = { "hazeremoval" }, [DETAILS] = { "contrastntexture" },
   [SHARPEN] = { "sharpen" }, [GRAINS] = { "grain" }, [LUT] = { "lut3d" }, [VIGNETTE] = { "vignette" },
+  [FILM] = { "spektrafilm" },
   [CHROMA] = { "satcurvergb", "chroma" },
   [HUES] = { "colorzones", "hue curves" },
   [SATURATIONS] = { "satcurvergb", "saturation curves" },
@@ -208,8 +220,8 @@ static dt_iop_module_t *_before(const adjust_t *a, const _which_t which)
   const _which_t first = which >= DARKER ? DARKER : CHROMA;
   for(int k = which - 1; k >= (int)first; k--)
     if(a->original[k].module) return a->original[k].module;
-  // filmic is the last of the tone mappings, also when another one is used
-  return a->original[first == DARKER ? FILMIC : COLORS].module;
+  // the last of the tone mappings, also when another one is used
+  return a->original[first == DARKER ? (a->original[FILM].module ? FILM : FILMIC) : COLORS].module;
 }
 
 static void _remember(adjust_t *a, const _which_t which, dt_iop_module_t *m)
@@ -556,12 +568,21 @@ static void _valid_point(tt_point *p)
   p->range = isfinite(p->range) ? CLAMP(p->range, 0.0f, 100.0f) : 50.0f;
 }
 
+/* one that there is no data for here may be there again later, so it stays */
+static void _valid_stock(char id[TT_STOCK])
+{
+  id[TT_STOCK - 1] = '\0';
+  if(strpbrk(id, " =,")) id[0] = '\0';
+}
+
 void adjust_valid(tt_adjust *v)
 {
   for(int c = 0; c < TT_CONTROLS; c++) v->values[c] = _valid(c, v->values[c]);
   for(int c = 0; c < TT_CURVES; c++) curves_valid(c, &v->curves[c]);
   for(int p = 0; p < TT_POINTS; p++) _valid_point(&v->points[p]);
   lut_valid(v->lut);
+  _valid_stock(v->film);
+  _valid_stock(v->paper);
 }
 
 /* What there is to do: panels that are switched off do nothing, and neither do curves
@@ -577,7 +598,7 @@ static void _effective(const adjust_t *a, const tt_adjust *from, tt_adjust *to)
                                           { TT_COLOR, TT_GRAY_RED, TT_GRAY_BLUE },
                                           { TT_COLOR, TT_GRAY_LAST, TT_GRAY_LAST },
                                           { TT_PRESENCE, TT_TEXTURE, TT_DEHAZE },
-                                          { TT_FINISH, TT_NOISE, TT_VIGNETTE_SOFTNESS } };
+                                          { TT_FINISH, TT_NOISE, TT_PRINT_TINT } };
   for(size_t p = 0; p < G_N_ELEMENTS(panels); p++)
     for(int c = panels[p][1]; v[panels[p][0]] == 0.0f && c <= (int)panels[p][2]; c++)
       v[c] = a->start.values[c];
@@ -591,6 +612,7 @@ static void _effective(const adjust_t *a, const tt_adjust *from, tt_adjust *to)
   if(a->raw && v[TT_TONE] == TT_AS_IN_FILE) v[TT_TONE] = TT_SMOOTH; // exactly one is on
 
   if(v[TT_FINISH] == 0.0f || v[TT_LUT_STRENGTH] == 0.0f) to->lut[0] = '\0';
+  if(v[TT_FINISH] == 0.0f || !film_find(to->film, FALSE)) to->film[0] = '\0';
 
   const gboolean gray = v[TT_BLACK_AND_WHITE] != 0.0f;
   for(int c = 0; c < TT_CURVES; c++)
@@ -774,6 +796,46 @@ static gboolean _put_vignette(dt_iop_module_t *m, void *params, const float *v)
   _put(m, params, "falloff_scale", 5.0f + 115.0f * soft);
   _put(m, params, "autoratio", TRUE); // as wide and as high as the photo
   _put(m, params, "unbound", TRUE);
+  return TRUE;
+}
+
+/* A film, developed and then printed on paper or, if it is a slide, seen as it is.
+ * It starts with the light in front of the camera and ends with a finished picture,
+ * as the tone mappings do. */
+static gboolean _put_film(dt_iop_module_t *m, void *params, const tt_adjust *all)
+{
+  const tt_stock *film = film_find(all->film, FALSE);
+  if(!film) return FALSE;
+  const float *v = all->values;
+  const tt_stock *paper = film->slide ? NULL : film_find(all->paper, TRUE);
+  if(!film->slide && !paper) paper = film_paper(film);
+  uint32_t pack, table;
+  film_data(&pack, &table);
+  _put(m, params, "pack_hash", pack);
+  _put(m, params, "lut_hash", table);
+  _put(m, params, "film_hash", film_number(film));
+  _put(m, params, "development_min", film_minutes(film));
+  _put(m, params, "scan_film", !paper);
+  // darkest and brightest as the slide has them, not as a scanner would
+  _put(m, params, "scan_black_correction", !paper);
+  _put(m, params, "scan_white_correction", !paper);
+  _put(m, params, "paper_hash", paper ? film_number(paper) : 0);
+  _put(m, params, "print_development_min", paper ? film_minutes(paper) : 0.0f);
+
+  _put(m, params, "exposure_ev", v[TT_FILM_EXPOSURE]);
+  _put(m, params, "push_pull_stops", v[TT_FILM_PUSH]);
+  _put(m, params, "halation_amount", v[TT_FILM_GLOW] / 100.0f);
+  _put(m, params, "grain_on", v[TT_FILM_GRAIN] != 0.0f);
+  _put(m, params, "grain_amount", v[TT_FILM_GRAIN] / 100.0f);
+  if(paper)
+  {
+    // more light on the paper makes it darker
+    _put(m, params, "print_exposure_ev", -v[TT_PRINT_BRIGHTNESS] / 100.0f);
+    _put(m, params, "print_contrast", exp2f(v[TT_PRINT_CONTRAST] / 100.0f));
+    // and a filter in that light gives the print the opposite color
+    _put(m, params, "filter_y", -v[TT_PRINT_WARMTH] * 0.3f);
+    _put(m, params, "filter_m", -v[TT_PRINT_TINT] * 0.3f);
+  }
   return TRUE;
 }
 
@@ -1092,8 +1154,11 @@ static gboolean _settings(const adjust_t *a, const _which_t which, const tt_adju
       return TRUE;
     }
 
+    case FILM: return _put_film(m, params, all);
+
     default: // one of the tone mappings
     {
+      if(all->film[0]) return FALSE;
       const int tone = v[TT_TONE];
       if(tone == TT_AS_IN_FILE || TONES_OF[tone].which != which) return FALSE;
       if(v[TT_CONTRAST] != 0.0f)
@@ -1193,6 +1258,7 @@ static _which_t _which(const adjust_t *a, const tt_adjust *values, const int par
 {
   tt_adjust v;
   if(part == TT_PART_LUT) return LUT;
+  if(part == TT_PART_FILM || part == TT_PART_PAPER) return FILM;
   if(part >= TT_PART_RANGE(0))
   {
     // most point colors find their range themselves, see _blending()
@@ -1219,6 +1285,7 @@ static _which_t _which(const adjust_t *a, const tt_adjust *values, const int par
     case TT_TONE: case TT_CONTRAST: case TT_GRAY_TONE: case TT_GRAY_CONTRAST:
     {
       const int tone = v.values[TT_TONE];
+      if(v.film[0]) return FILM;
       return tone == TT_AS_IN_FILE ? SIGMOID : TONES_OF[tone].which;
     }
     case TT_GRAY_RED: case TT_GRAY_GREEN: case TT_GRAY_BLUE:
@@ -1236,6 +1303,8 @@ static _which_t _which(const adjust_t *a, const tt_adjust *values, const int par
     case TT_LUT_STRENGTH: return LUT;
     case TT_GRAIN: case TT_GRAIN_SIZE: return GRAINS;
     case TT_VIGNETTE: case TT_VIGNETTE_SIZE: case TT_VIGNETTE_SOFTNESS: return VIGNETTE;
+    case TT_FILM_EXPOSURE: case TT_FILM_PUSH: case TT_FILM_GLOW: case TT_FILM_GRAIN:
+    case TT_PRINT_BRIGHTNESS: case TT_PRINT_CONTRAST: case TT_PRINT_WARMTH: case TT_PRINT_TINT: return FILM;
     default: return COLORS;
   }
 }
@@ -1354,6 +1423,8 @@ static char *_as_text(const adjust_t *a, const tt_adjust *values)
     g_string_append_printf(text, "%s" LUT_NAME "=%s", text->len ? " " : "", name);
     g_free(name);
   }
+  if(values->film[0]) g_string_append_printf(text, "%s" FILM_NAME "=%s", text->len ? " " : "", values->film);
+  if(values->paper[0]) g_string_append_printf(text, "%s" PAPER_NAME "=%s", text->len ? " " : "", values->paper);
   for(int p = 0; p < TT_POINTS; p++)
   {
     const tt_point *q = &values->points[p];
@@ -1415,6 +1486,12 @@ static void _from_text(const char *text, tt_adjust *values)
       g_strlcpy(values->lut, name ? name : "", TT_NAME);
       lut_valid(values->lut);
       g_free(name);
+    }
+    char *stock = !strcmp(*p, FILM_NAME) ? values->film : !strcmp(*p, PAPER_NAME) ? values->paper : NULL;
+    if(stock)
+    {
+      g_strlcpy(stock, number, TT_STOCK);
+      _valid_stock(stock);
     }
     const int point = g_str_has_prefix(*p, POINT) ? atoi(*p + strlen(POINT)) : 0;
     if(point >= 1 && point <= TT_POINTS) _point_from_text(number, &values->points[point - 1]);
