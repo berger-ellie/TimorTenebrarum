@@ -19,7 +19,7 @@ import QuartzCore
 ///                             [--pictures] [--compare FILE] [--kill]
 ///                             [--adjust] [--adjust-speed] [--adjust-looks PHOTOS [--edges X/Y,X/Y]]
 ///                             [--adjust-many N] [--adjusted FILE] [--adjust-files]
-///                             [--finish] [--finish-speed]
+///                             [--finish] [--finish-speed] [--edit]
 ///                             [--export] [--export-leave N] [--exported N]
 ///
 /// Keys are events that only this app gets, so it needs no permission from
@@ -255,6 +255,7 @@ final class SelfTest: NSObject {
         if options["--curves-speed"] != nil { await curveSpeed() }
         if options["--finish"] != nil { await finishing() }
         if options["--finish-speed"] != nil { await finishSpeed() }
+        if options["--edit"] != nil { await editing() }
         if options["--adjust-speed"] != nil { await adjustSpeed() }
         if options["--export"] != nil { await exporting() }
         if let n = options["--export-leave"].flatMap({ Int($0) }) { await leaveExporting(n) }
@@ -481,8 +482,14 @@ final class SelfTest: NSObject {
             context.concatenate(context.ctm.inverted())
             let place = photo.convert(photo.bounds, to: nil), base = view.convert(view.bounds, to: nil)
             if let drawn = await drawnPhoto() {
-                context.draw(drawn, in: CGRect(x: (place.minX - base.minX) * scale, y: (place.minY - base.minY) * scale,
-                                               width: place.width * scale, height: place.height * scale))
+                let area = CGRect(x: (place.minX - base.minX) * scale, y: (place.minY - base.minY) * scale,
+                                  width: place.width * scale, height: place.height * scale)
+                context.draw(drawn, in: area)
+                if let tool = photo.tool?.layer { // on top of it
+                    context.translateBy(x: area.minX, y: area.maxY)
+                    context.scaleBy(x: scale, y: -scale)
+                    tool.render(in: context)
+                }
             }
         }
         guard let image = context.makeImage(),

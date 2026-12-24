@@ -509,6 +509,9 @@ $BUILD_DIR/areas_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder \
   masks ranges same photo.nef stored 1 photo.nef places photo.nef retouch spots photo.nef objects speed photo.nef
 ```
 
+In the app, `--edit` makes areas and spots with the mouse and the keys, in the first photo of an import. It needs a second photo
+to open in between.
+
 Export, without a window: sizes, colors and metadata of all kinds of files, that the pixels are those of the
 engine's own export, and what is said when something is wrong:
 
