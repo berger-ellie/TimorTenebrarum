@@ -1696,7 +1696,10 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
 
   const double start = _now_ms(), began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
   _prepare_haze(e, &view, dragged || prepare);
+  const gboolean large = view.zoom > 0.0f && part == 1; // with what is needed around it
+  if(large) bridge_large_picture(1);
   tt_frame *frame = _render(e, &view, whole, focus, part);
+  if(large) bridge_large_picture(-1);
   const double end = _now_ms(), ms = end - start;
   if(start - e->busy_until > WAKE_MS) e->busy_since = start;
   e->busy_until = end;
@@ -1723,10 +1726,12 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
     }
     if(adjust_uses_masks(e->adjust)) memset(e->ready, 0, sizeof(e->ready)); // the other sizes are gone
     if(is_step) e->ready[part] = TRUE;
-    if(dragged) e->usual_part = part;
     // a photo with a lot of work on it: the first drag of it should not have to find
     // out. If that was too careful, trying the size tells
-    else if(is_step && changed && part == 1 && ms > SLOW_PHOTO * e->budget_ms) e->usual_part = SMALLEST;
+    if(is_step && changed && part == 1 && ms > SLOW_PHOTO * e->budget_ms) e->usual_part = SMALLEST;
+    else if(dragged) e->usual_part = part;
+    // half the size has a fourth of the pixels: nor does it help if the full size takes that long
+    if(e->step_ms[1] > SLOW_PHOTO * e->budget_ms && e->step_ms[1] < TOO_SLOW && e->step_ms[2] == 0.0) e->step_ms[2] = TOO_SLOW;
     _allow_larger(e);
     g_strlcpy(e->kept, focus, sizeof(e->kept));
     if(part > 1)
@@ -2048,14 +2053,26 @@ static void _paste_next(tt_engine *e)
   _pasting_free(p);
 }
 
+/* darktable's own option not to wait for the GPU after every module: with many modules
+ * most of a small picture's time is waiting. But then the buffers of all modules can be
+ * there at once, and for a large picture that is more memory than there is. Exports
+ * always wait, and what else is large says so here: 1 before it, -1 after it. */
+void bridge_large_picture(const int more)
+{
+  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  static int count = 0;
+  dt_opencl_t *cl = darktable.opencl;
+  pthread_mutex_lock(&lock);
+  count += more;
+  for(int i = 0; cl && cl->inited && i < cl->num_devs; i++) cl->dev[i].asyncmode = count == 0;
+  pthread_mutex_unlock(&lock);
+}
+
 static const char *_start_darktable(tt_engine *e)
 {
   if(dt_init(e->arguments->len - 1, (char **)e->arguments->pdata, FALSE, TRUE, NULL))
     return "The part that develops photos could not start.";
-  // darktable's own option not to wait for the GPU after every module: with many
-  // modules most of a small picture's time is waiting. Exports always wait.
-  dt_opencl_t *cl = darktable.opencl;
-  for(int i = 0; cl && cl->inited && i < cl->num_devs; i++) cl->dev[i].asyncmode = TRUE;
+  bridge_large_picture(0);
   e->own_dev = darktable.develop;
   the_engine = e;
   _set_display(e, 1.0f);
@@ -2161,7 +2178,8 @@ static void *_run(void *data)
       _write_history(e);
       pthread_mutex_lock(&e->lock);
     }
-    else if(e->scopes_due && e->scopes_kinds && !e->dragging && e->dev)
+    // after a drag the sharp photo comes before the exact scopes
+    else if(e->scopes_due && e->scopes_kinds && !e->dragging && e->dev && reason != _SETTLE)
       _render_scopes(e);
     else if(e->find_color && e->dev)
     {

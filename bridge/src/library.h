@@ -42,6 +42,9 @@ void library_rest(library_t *library);
 void library_lock_database(void);
 void library_unlock_database(void);
 
+/* Around a picture so large that the graphics memory of all its steps would not fit: 1 before it, -1 after it. */
+void bridge_large_picture(int more);
+
 /* The photo's id. If it is not in the library yet it is added, without marks.
  * Photos with the same time belong to one import; 0 stands for now. */
 dt_imgid_t library_add(library_t *library, const char *path, GTimeSpan time, gboolean *added,
