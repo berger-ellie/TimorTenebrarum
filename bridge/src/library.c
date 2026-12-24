@@ -1064,6 +1064,7 @@ const char *library_begin(library_t *l)
                NULL, NULL, NULL);
   looks_correct_unchanged();
   looks_correct_areas();
+  looks_correct_light();
   l->busy = l->running = TRUE;
   dt_pthread_create(&l->thread, _run, l);
   return NULL;

@@ -232,17 +232,29 @@ float curves_tone_scale(const tt_shape *shape)
   return exp2f(ceilf(log2f(fmaxf(most, 1.0f))));
 }
 
-void curves_tone_nodes(const tt_shape *shape, const float scale, nodes_t *n)
+/* a curve as it is drawn, and where it has corners; from the last one on everything
+ * gets brighter by the same factor */
+typedef struct drawn_t
+{
+  void (*values)(const void *of, const float *x, int count, float *y);
+  const void *of;
+  int count;
+  float corners[4];
+} drawn_t;
+
+static void _nodes_of(const drawn_t *d, const float scale, nodes_t *n)
 {
   // even steps as the eye sees them, and light for darktable
   float at[PLACES], value[PLACES], x[PLACES], y[PLACES], counts[PLACES];
   // it can't go above scale, so it ends where it gets there
-  const float last = tt_curve_to_light(shape->x[shape->count - 1]);
-  const float more = tt_curve_to_light(shape->y[shape->count - 1]) / fmaxf(last, 1e-6f);
+  float at_last;
+  d->values(d->of, &d->corners[d->count - 1], 1, &at_last);
+  const float last = tt_curve_to_light(d->corners[d->count - 1]);
+  const float more = tt_curve_to_light(at_last) / fmaxf(last, 1e-6f);
   const float end = scale > 1.0f ? scale / fmaxf(more, 1.0f) : 1.0f;
   const float top = tt_curve_from_light(end);
   for(int k = 0; k < PLACES; k++) at[k] = top * k / (PLACES - 1);
-  _tone(shape, at, PLACES, value);
+  d->values(d->of, at, PLACES, value);
   for(int k = 0; k < PLACES; k++)
   {
     x[k] = tt_curve_to_light(at[k]) / scale;
@@ -253,14 +265,13 @@ void curves_tone_nodes(const tt_shape *shape, const float scale, nodes_t *n)
   }
   x[PLACES - 1] = end / scale;
   *n = (nodes_t){ .count = 2, .x = { 0.0f, x[PLACES - 1] }, .y = { y[0], y[PLACES - 1] } };
-  // where the curve has a corner it needs a point: its first and its last
-  const float corners[2] = { shape->x[0], shape->x[shape->count - 1] };
-  for(int c = 0; c < 2; c++)
+  // where the curve has a corner it needs a point
+  for(int c = 0; c < d->count; c++)
   {
-    const float l = tt_curve_to_light(corners[c]) / scale;
+    const float l = tt_curve_to_light(d->corners[c]) / scale;
     if(l <= n->x[n->count - 2] + 1e-5f || l >= n->x[n->count - 1] - 1e-5f) continue;
     float v;
-    _tone(shape, &corners[c], 1, &v);
+    d->values(d->of, &d->corners[c], 1, &v);
     n->x[n->count] = n->x[n->count - 1];
     n->y[n->count] = n->y[n->count - 1];
     n->x[n->count - 1] = l;
@@ -268,6 +279,84 @@ void curves_tone_nodes(const tt_shape *shape, const float scale, nodes_t *n)
     n->count++;
   }
   _fit(n, FALSE, x, y, counts, PLACES, 0.0002f);
+}
+
+static void _tone_values(const void *of, const float *x, const int count, float *y)
+{
+  _tone(of, x, count, y);
+}
+
+void curves_tone_nodes(const tt_shape *shape, const float scale, nodes_t *n)
+{
+  _nodes_of(&(drawn_t){ _tone_values, shape, 2, { shape->x[0], shape->x[shape->count - 1] } }, scale, n);
+}
+
+/* ------------------------------------------------------ whites and blacks */
+
+/* Both move an end of the finished picture, from 0 for black to 1 for white in even
+ * steps as the eye sees them, and leave middle gray alone:
+ *
+ *   Whites  from 0.5 on, and most at white. At 100 white is where 0.86 was, at
+ *           -100 white is a gray of 0.82. What is brighter than white in HDR gets
+ *           brighter or darker by the same factor as white.
+ *   Blacks  up to 0.5. At -100 all below 0.11 is black. At 100 the most is at
+ *           0.125, which becomes 0.265, but black stays black.
+ *
+ * In stops, as Highlights and Shadows are, the same change could hardly be seen:
+ * a tone mapping has already pressed the ends together. */
+#define MIDDLE 0.5f
+#define WHITER 0.22f
+#define LESS_WHITE 0.18f
+#define BLACKER 0.16f
+#define LESS_BLACK 0.14f
+
+static float _end_of(const float whites, const float blacks, const float x)
+{
+  const float dark = fmaxf(1.0f - x / MIDDLE, 0.0f), bright = CLAMP(x / MIDDLE - 1.0f, 0.0f, 1.0f);
+  // x * dark ^ 3 is largest at a quarter of the way
+  const float lifted = x * dark * dark * dark / (0.25f * MIDDLE * 0.421875f);
+  const float y = x + (blacks > 0.0f ? blacks * LESS_BLACK * lifted : blacks * BLACKER * dark * sqrtf(dark))
+    + whites * (whites > 0.0f ? WHITER : LESS_WHITE) * bright * sqrtf(bright);
+  return fmaxf(y, 0.0f);
+}
+
+static void _ends_values(const void *of, const float *x, const int count, float *y)
+{
+  const float whites = ((const float *)of)[0] / 100.0f, blacks = ((const float *)of)[1] / 100.0f;
+  const float more = tt_curve_to_light(_end_of(whites, blacks, 1.0f));
+  for(int k = 0; k < count; k++)
+    y[k] = x[k] > 1.0f ? tt_curve_from_light(more * tt_curve_to_light(x[k])) : _end_of(whites, blacks, x[k]);
+}
+
+float curves_ends_scale(const float whites, const float blacks)
+{
+  // see curves_tone_scale()
+  const float most = fmaxf(1.0f, tt_curve_to_light(_end_of(whites / 100.0f, blacks / 100.0f, 1.0f))) / 0.7f;
+  return exp2f(ceilf(log2f(most)));
+}
+
+void curves_ends_nodes(const float whites, const float blacks, const float scale, nodes_t *n)
+{
+  const float of[2] = { whites, blacks };
+  drawn_t d = { _ends_values, of, 0, { 0.0f } };
+  // where black ends, and where white begins without HDR
+  float low = 0.0f, high = 1.0f;
+  for(int k = 0; k < 20 && blacks < 0.0f; k++)
+  {
+    const float x = 0.5f * (low + high);
+    if(_end_of(0.0f, blacks / 100.0f, x) > 0.0f) high = x; else low = x;
+  }
+  if(blacks < 0.0f) d.corners[d.count++] = high;
+  low = MIDDLE;
+  high = 1.0f;
+  for(int k = 0; k < 20 && whites > 0.0f; k++)
+  {
+    const float x = 0.5f * (low + high);
+    if(_end_of(whites / 100.0f, 0.0f, x) < 1.0f) low = x; else high = x;
+  }
+  if(whites > 0.0f && scale <= 1.0f) d.corners[d.count++] = high;
+  d.corners[d.count++] = 1.0f;
+  _nodes_of(&d, scale, n);
 }
 
 /* what a value from -1 to 1 is for the module */

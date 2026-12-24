@@ -528,6 +528,9 @@ static void films(const char *path)
   snprintf(a.paper, sizeof(a.paper), "%s", tt_film(e, count)->id);
   set(&a);
   tt_frame *with = tt_frame_retain(last);
+  a.values[TT_GRAIN] = 60;
+  set(&a);
+  CHECK(difference(with, last, NULL) == 0, "Grain does nothing on top of a film's own");
   tt_close(e);
   tt_wait(e);
   open_photo(path);

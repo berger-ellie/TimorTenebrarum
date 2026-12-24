@@ -151,21 +151,34 @@ numbers. `lens.c` looks a lens up, and `looks.c` does the pasting.
 | Tone mapping | Smooth: sigmoid; Filmic: filmic rgb; AgX: agx. Exactly one is on |
 | Exposure | exposure, added to what darktable gives a raw photo |
 | Contrast | the contrast setting of the chosen tone mapping. At 100 it is 1.87 times (sigmoid), 1.72 times (filmic rgb) or 1.79 times (agx) its default, which makes the slope at middle gray 1.7 times as steep in all three. At -100 it is that much smaller, but filmic rgb has a least contrast, which is reached there |
-| Highlights, Shadows, Whites, Blacks | tone equalizer, all four together |
+| Highlights, Shadows | tone equalizer, both together |
+| Whites, Blacks | a `rgb curve` of its own, right after the tone mapping or the film |
 
-Each of the four is a curve in stops from middle gray, which itself never moves:
+Highlights and Shadows are curves in stops from middle gray, which hardly moves (a tenth of a stop at most):
 
 | Slider | begins at | all of it from | change at 100 |
 | --- | --- | --- | --- |
-| Highlights | 0 | +3.2 | 1.3 stops |
-| Shadows | 0 | -3.2, and up to 40 % less from there to -6.2 | 1.4 stops |
-| Whites | +0.7 | +3.2 | 0.9 stops |
-| Blacks | -1.5 | -4.8 | 1.0 stop |
+| Highlights | -0.3 | +3.3 | 1.9 stops |
+| Shadows | +0.3 | -3.3, and up to 40 % less from there to -6.3 | 1.9 stops |
 
-In between, the effect grows with a smooth step. Whites and Blacks come first, and
-Highlights and Shadows work on their result. Each curve rises everywhere, so every
-combination does: what is brighter stays brighter. The tone equalizer gets the
-result at its nine points and follows edges, so there are no halos.
+The tone equalizer can't do more than 2. It gets the result at its nine points and follows edges, so there are no halos.
+
+Whites and Blacks move the ends of the finished picture, here from 0 for black to 1 for white in even steps as
+the eye sees them. Middle gray, everything on the other side of it, and the colors stay as they are:
+
+| Slider | at -100 | at 100 |
+| --- | --- | --- |
+| Whites | white becomes 0.82 | 0.86 becomes white |
+| Blacks | everything below 0.11 becomes black | 0.125 becomes 0.265, but black stays black |
+
+In HDR what is brighter than white gets brighter or darker by the same factor as white.
+
+Each curve rises everywhere, so every combination does: what is brighter stays brighter, but for what
+Whites and Blacks turn all white or black.
+
+In the first version all four were in the tone equalizer and did much less, Whites and Blacks at most 8 and
+5 of 100 steps of brightness. Values from then are read as those that look the same now (`FIRST` in `adjust.c`), and at the first
+start the photos that have them are stored again.
 
 **White balance**
 
@@ -261,7 +274,7 @@ is open in Adjust, so the first drag of Dehaze has something to go by. During a 
 | Sharpening | sharpen; 100 is an amount of 1.5. Radius is in pixels of the photo |
 | Film look | spektrafilm, in place of the tone mapping and its contrast |
 | LUT | LUT 3D, after the tone mapping, for sRGB |
-| Grain | grain. Size 0 to 100 is ISO 200 to 6400 on darktable's slider |
+| Grain | grain. Size 0 to 100 is ISO 200 to 6400 on darktable's slider. Off with a film, which has its own |
 | Vignette | vignetting, as wide and as high as the photo. Above 0 it is darker |
 
 Noise and sharpness can only be judged at 100 %, and the panel says so. A LUT and a film only know

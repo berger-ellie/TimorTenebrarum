@@ -79,9 +79,7 @@ struct FinishPanel: View {
         line
         LUTPart(editor: editor)
         line
-        title("Grain")
-        ControlSlider(editor: editor, name: "Amount", control: TT_GRAIN, help: "Grain as on film.", spoken: "Grain: amount")
-        ControlSlider(editor: editor, name: "Size", control: TT_GRAIN_SIZE, help: "From fine to coarse.", spoken: "Grain: size")
+        grain
         line
         title("Vignette")
         ControlSlider(editor: editor, name: "Amount", control: TT_VIGNETTE, help: "To the right the edges of the photo get darker, to the left brighter.",
@@ -89,6 +87,20 @@ struct FinishPanel: View {
         ControlSlider(editor: editor, name: "Size", control: TT_VIGNETTE_SIZE, help: "How far it reaches from the corners into the photo.",
                       spoken: "Vignette: size")
         ControlSlider(editor: editor, name: "Softness", control: TT_VIGNETTE_SOFTNESS, help: "How gently it begins.", spoken: "Vignette: softness")
+    }
+
+    /// A film look has grain of its own, and one on top of the other would be too much.
+    @ViewBuilder private var grain: some View {
+        let isFilm = editor.hasFilmTone
+        title("Grain").opacity(isFilm ? 0.45 : 1)
+        Group {
+            ControlSlider(editor: editor, name: "Amount", control: TT_GRAIN, help: "Grain as on film.", spoken: "Grain: amount")
+            ControlSlider(editor: editor, name: "Size", control: TT_GRAIN_SIZE, help: "From fine to coarse.", spoken: "Grain: size")
+        }
+        .disabled(isFilm).opacity(isFilm ? 0.45 : 1)
+        if isFilm {
+            note("Off, as the film look has its own grain. Change that with Grain of the film, in the film’s settings above.")
+        }
     }
 
     private var line: some View { Rectangle().fill(Color.border).frame(height: 1).padding(.vertical, 4) }

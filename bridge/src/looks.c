@@ -225,6 +225,24 @@ void looks_correct_areas(void)
   _do("DROP TABLE IF EXISTS memory.mixed", 0, 0, 0);
 }
 
+void looks_correct_light(void)
+{
+  gboolean good = _do("SAVEPOINT timor_light", 0, 0, 0);
+  _do("INSERT OR IGNORE INTO main.timor_done VALUES ('light')", 0, 0, 0);
+  if(good && sqlite3_changes(_db()))
+  {
+    // the names of then, and film with the other grain on top: see adjust_from_text() and adjust_effective()
+#define OLD_LIGHT(text) "' ' || " text " LIKE '% highlights=%' OR ' ' || " text " LIKE '% shadows=%'" \
+                        " OR ' ' || " text " LIKE '% whites=%' OR ' ' || " text " LIKE '% blacks=%'"
+    good = _do("CREATE TABLE IF NOT EXISTS main.timor_again (imgid INTEGER PRIMARY KEY)", 0, 0, 0)
+      && _do("INSERT OR IGNORE INTO main.timor_again SELECT imgid FROM main.timor_edits WHERE " OLD_LIGHT("controls")
+             " OR (' ' || controls LIKE '% film=%' AND ' ' || controls LIKE '% grain=%')", 0, 0, 0)
+      && _do("INSERT OR IGNORE INTO main.timor_again SELECT imgid FROM main.timor_areas WHERE " OLD_LIGHT("areas"), 0, 0, 0);
+    if(!good) _do("ROLLBACK TO timor_light", 0, 0, 0); // and the next start tries again
+  }
+  _do("RELEASE timor_light", 0, 0, 0);
+}
+
 dt_imgid_t *looks_again(int *count)
 {
   GArray *all = g_array_new(FALSE, FALSE, sizeof(dt_imgid_t));

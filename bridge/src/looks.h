@@ -38,8 +38,12 @@ void looks_correct_unchanged(void);
 /* Once for each library: photos with areas or spots, but without anything changed in Adjust, had no
  * note of where the user's part of their history begins. Before any photo is loaded. */
 void looks_correct_areas(void);
-/* Those photos: they have to be stored again, as their history may have areas that were switched off
- * or taken away. g_free() them. */
+/* Once for each library, after that: photos whose Highlights, Shadows, Whites and Blacks are from the
+ * first version, and those with a film and the other grain. What is stored for darktable has to be as
+ * the view shows them now. */
+void looks_correct_light(void);
+/* All these photos: they have to be stored again, as their history may also have areas that were
+ * switched off or taken away. g_free() them. */
 dt_imgid_t *looks_again(int *count);
 void looks_stored_again(dt_imgid_t id);
 

@@ -52,10 +52,10 @@ static const struct { const char *name; float low, high, start; } CONTROLS[TT_CO
   [TT_TONE] = { "tone", TT_SMOOTH, TT_AS_IN_FILE, TT_SMOOTH },
   [TT_CONTRAST] = { "contrast", -100, 100, 0 },
   [TT_EXPOSURE] = { "exposure", -4, 4, 0 },
-  [TT_HIGHLIGHTS] = { "highlights", -100, 100, 0 },
-  [TT_SHADOWS] = { "shadows", -100, 100, 0 },
-  [TT_WHITES] = { "whites", -100, 100, 0 },
-  [TT_BLACKS] = { "blacks", -100, 100, 0 },
+  [TT_HIGHLIGHTS] = { "highlights-2", -100, 100, 0 }, // see FIRST
+  [TT_SHADOWS] = { "shadows-2", -100, 100, 0 },
+  [TT_WHITES] = { "whites-2", -100, 100, 0 },
+  [TT_BLACKS] = { "blacks-2", -100, 100, 0 },
   [TT_WHITE_BALANCE] = { "white-balance", 0, 1, 1 },
   [TT_WHITE_CHOSEN] = { "white-chosen", 0, 1, 0 },
   [TT_TEMPERATURE] = { "temperature", 2000, 20000, 5000 },
@@ -152,7 +152,7 @@ typedef enum _which_t
   NOISE, HAZE, DETAILS, SHARPEN, GRAINS, LUT, VIGNETTE, FILM,
   LENS, PERSPECTIVE, TURN, CROP,
   CHROMA, HUES, SATURATIONS, SELECT, POINTS = SELECT + TT_POINTS, SHOW = POINTS + TT_POINTS, LAST_GRAY,
-  DARKER, CURVE, CHANNELS, BRIGHTER,
+  DARKER, ENDS, CURVE, CHANNELS, BRIGHTER,
   MODULES
 } _which_t;
 #define COPIES CHROMA // the first one
@@ -175,6 +175,7 @@ static const struct { const char *op, *name; } NAMES[MODULES] = {
   [SHOW] = { "colorbalancergb", "show the range" },
   [LAST_GRAY] = { "channelmixerrgb", "black and white" },
   [DARKER] = { "exposure", "HDR to curve" },
+  [ENDS] = { "rgbcurve", "whites and blacks" },
   [CURVE] = { "rgbcurve", "tone curve" },
   [CHANNELS] = { "rgbcurve", "red, green, blue" },
   [BRIGHTER] = { "exposure", "HDR from curve" },
@@ -362,25 +363,25 @@ void adjust_commit(dt_develop_t *dev, dt_iop_module_t *m, const int basis)
 
 /* ----------------------------------------------------------------- light */
 
-/* Each of the four sliders is a curve of its own from brightness to brightness,
- * in stops from middle gray. Between the two edges its effect grows smoothly
- * from nothing to all of it:
+/* Highlights and Shadows are curves from brightness to brightness, in stops from
+ * middle gray. Between the two edges their effect grows from nothing to all of it:
  *
  *               begins at   all of it from    at 100     flattest part at 100
- *   Highlights      0           +3.2          1.3 stops        0.39
- *   Shadows         0           -3.2          1.4 stops        0.34
- *   Whites        +0.7          +3.2          0.9 stops        0.46
- *   Blacks        -1.5          -4.8          1.0 stop         0.55
+ *   Highlights    -0.3          +3.3         1.9 stops         0.26
+ *   Shadows       +0.3          -3.3         1.9 stops         0.20
  *
- * Shadows gets a little weaker again towards black, so that lifting them does not
- * make black gray. The curves go through each other, Whites and Blacks first.
- * Every one of them rises everywhere, so any combination does too: what is
- * brighter stays brighter. Middle gray never moves.
+ * So middle gray moves by about a tenth of a stop at most, and by nothing in a photo
+ * where one lifts and the other one lowers.
+ *
+ * Shadows gets weaker again towards black, so that lifting them does not make black
+ * gray. Both curves rise everywhere: what is brighter stays brighter.
  *
  * darktable's tone equalizer takes the result at nine brightnesses, one stop
  * apart, and joins them smoothly. It looks at the brightness of a whole area and
  * not of single pixels, and it follows edges. So details keep their contrast and
- * edges get no halo. */
+ * edges get no halo. It can't do more than 2 stops.
+ *
+ * Whites and Blacks come after the tone mapping: see curves_ends_nodes(). */
 #define GRAY 0.1845f
 
 static float _grow(const float x, const float from, const float to)
@@ -389,14 +390,30 @@ static float _grow(const float x, const float from, const float to)
   return t * t * (3.0f - 2.0f * t);
 }
 
-static float _light_curve(const float *v, const float brightness)
+/* The same with a straight part in the middle, which makes it less steep. */
+#define EASE_IN 0.25f
+#define EASE_OUT 0.15f
+static float _rise(const float x, const float from, const float to)
 {
-  float x = brightness;
-  x += 0.009f * v[TT_WHITES] * _grow(x, 0.7f, 3.2f) + 0.010f * v[TT_BLACKS] * _grow(x, -1.5f, -4.8f);
-  x += 0.013f * v[TT_HIGHLIGHTS] * _grow(x, 0.0f, 3.2f)
-    + 0.014f * v[TT_SHADOWS] * _grow(x, 0.0f, -3.2f) * (1.0f - 0.4f * _grow(x, -3.2f, -6.2f));
-  return x - brightness;
+  const float t = CLAMP((x - from) / (to - from), 0.0f, 1.0f), slope = 1.0f / (1.0f - 0.5f * (EASE_IN + EASE_OUT));
+  if(t < EASE_IN) return slope * t * t / (2.0f * EASE_IN);
+  if(t < 1.0f - EASE_OUT) return slope * (t - 0.5f * EASE_IN);
+  return 1.0f - slope * (1.0f - t) * (1.0f - t) / (2.0f * EASE_OUT);
 }
+
+static float _light_curve(const float *v, const float x)
+{
+  return 0.019f * v[TT_HIGHLIGHTS] * _rise(x, -0.3f, 3.3f)
+    + 0.019f * v[TT_SHADOWS] * _rise(x, 0.3f, -3.3f) * (1.0f - 0.4f * _grow(x, -3.3f, -6.3f));
+}
+
+/* In the first version all four worked in the tone equalizer and did much less. What
+ * these numbers of then are now, for below and above 0: on a photo without other
+ * changes it looks the same but for 3 of 100 steps of brightness at most. */
+static const struct { const char *name; tt_control control; float below, above; } FIRST[] = {
+  { "highlights", TT_HIGHLIGHTS, 0.69f, 0.65f }, { "shadows", TT_SHADOWS, 0.72f, 0.74f },
+  { "whites", TT_WHITES, 0.56f, 0.35f }, { "blacks", TT_BLACKS, 0.17f, 0.19f },
+};
 
 static const char *TONE_NODES[9] = { "noise", "ultra_deep_blacks", "deep_blacks", "blacks", "shadows",
                                      "midtones", "highlights", "whites", "speculars" };
@@ -688,6 +705,7 @@ void adjust_effective(const adjust_t *a, const tt_adjust *from, tt_adjust *to)
 
   if(v[TT_FINISH] == 0.0f || v[TT_LUT_STRENGTH] == 0.0f) to->lut[0] = '\0';
   if(v[TT_FINISH] == 0.0f || !film_find(to->film, FALSE)) to->film[0] = '\0';
+  if(to->film[0]) v[TT_GRAIN] = 0.0f; // it has its own
   if(v[TT_FRAME] == 0.0f) to->lens[0] = '\0';
 
   const gboolean gray = v[TT_BLACK_AND_WHITE] != 0.0f;
@@ -1196,6 +1214,20 @@ static gboolean _settings(const adjust_t *a, const _which_t which, const tt_adju
       _put_exposure(m, params, which == DARKER ? -log2f(scale) : log2f(scale));
       return TRUE;
 
+    case ENDS:
+    {
+      if(!v[TT_WHITES] && !v[TT_BLACKS]) return FALSE;
+      nodes_t n;
+      curves_ends_nodes(v[TT_WHITES], v[TT_BLACKS], scale, &n);
+      _put(m, params, "compensate_middle_grey", FALSE);
+      _put(m, params, "curve_autoscale", 0);
+      // colors stay the same, and none gets brighter than white
+      _put(m, params, "preserve_colors", DT_RGB_NORM_MAX);
+      _put_nodes(m, params, "curve_nodes[%d][%d].%c", "curve_num_nodes[%d]", 0, &n);
+      _put(m, params, "curve_type[0]", 2);
+      return TRUE;
+    }
+
     case CURVE:
     case CHANNELS:
     {
@@ -1224,7 +1256,7 @@ static gboolean _settings(const adjust_t *a, const _which_t which, const tt_adju
       return TRUE;
 
     case TONES:
-      if(!v[TT_HIGHLIGHTS] && !v[TT_SHADOWS] && !v[TT_WHITES] && !v[TT_BLACKS]) return on;
+      if(!v[TT_HIGHLIGHTS] && !v[TT_SHADOWS]) return on;
       for(int k = 0; k < 9; k++)
       {
         // the module takes the length of the RGB vector for the brightness
@@ -1401,6 +1433,8 @@ static float _scale_for(const tt_adjust *effective)
   float scale = 1.0f;
   for(int c = 0; c <= TT_CURVE_BLUE; c++)
     if(effective->curves[c].count) scale = fmaxf(scale, curves_tone_scale(&effective->curves[c]));
+  const float whites = effective->values[TT_WHITES], blacks = effective->values[TT_BLACKS];
+  if(whites || blacks) scale = fmaxf(scale, curves_ends_scale(whites, blacks));
   return scale;
 }
 
@@ -1518,7 +1552,8 @@ static _which_t _which(const adjust_t *a, const tt_adjust *values, const int par
   switch((tt_control)part)
   {
     case TT_LIGHT: case TT_EXPOSURE: return EXPOSURE;
-    case TT_HIGHLIGHTS: case TT_SHADOWS: case TT_WHITES: case TT_BLACKS: return TONES;
+    case TT_HIGHLIGHTS: case TT_SHADOWS: return TONES;
+    case TT_WHITES: case TT_BLACKS: return ENDS;
     case TT_TONE: case TT_CONTRAST: case TT_GRAY_TONE: case TT_GRAY_CONTRAST:
     {
       const int tone = v.values[TT_TONE];
@@ -1736,6 +1771,12 @@ void adjust_from_text(const char *text, tt_adjust *values)
     *number++ = '\0';
     for(int c = 0; c < TT_CONTROLS; c++)
       if(!strcmp(*p, CONTROLS[c].name)) values->values[c] = _valid(c, g_ascii_strtod(number, NULL));
+    for(size_t k = 0; k < G_N_ELEMENTS(FIRST); k++)
+    {
+      if(strcmp(*p, FIRST[k].name)) continue;
+      const float was = g_ascii_strtod(number, NULL);
+      values->values[FIRST[k].control] = _valid(FIRST[k].control, roundf(was * (was < 0.0f ? FIRST[k].below : FIRST[k].above)));
+    }
     for(int c = 0; c < TT_CURVES; c++)
       if(!strcmp(*p, CURVES[c])) _curve_from_text(number, c, &values->curves[c]);
     if(!strcmp(*p, LUT_NAME))
@@ -1785,6 +1826,8 @@ uint32_t tt_look_panels(const char *look)
     int panel = -1;
     for(int c = 0; c < TT_CONTROLS && panel < 0; c++)
       if(!strcmp(*p, CONTROLS[c].name)) panel = _panel_of(c);
+    for(size_t k = 0; k < G_N_ELEMENTS(FIRST); k++)
+      if(!strcmp(*p, FIRST[k].name)) panel = TT_PANEL_LIGHT;
     for(int c = 0; c < TT_CURVES; c++)
       if(!strcmp(*p, CURVES[c])) panel = c <= TT_CURVE_CHROMA ? TT_PANEL_TONE_CURVES : TT_PANEL_COLOR_CURVES;
     if(g_str_has_prefix(*p, POINT) && g_ascii_isdigit((*p)[strlen(POINT)])) panel = TT_PANEL_POINT_COLOR;
@@ -2107,7 +2150,7 @@ const char *adjust_store(adjust_t *a, const tt_adjust *values, const areas_list_
     dt_dev_history_item_t *item = l->data;
     const int which = _known(a, item->module);
     void *params = NULL;
-    if(which == CURVE || which == CHANNELS)
+    if(which == ENDS || which == CURVE || which == CHANNELS)
     {
       params = bridge_copy(a->original[which].params, item->module->params_size);
       _settings(a, which, &v, 1.0f, params);
