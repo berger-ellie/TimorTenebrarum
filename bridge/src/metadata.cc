@@ -21,6 +21,8 @@
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -68,8 +70,26 @@ template <typename Data, typename Wanted> bool keep(Data &data, const Wanted &wa
   return changed;
 }
 
+/* The words of the engine's own tags: the flat list of keywords has each of them by
+ * itself, such as "format" and "jpg" of darktable|format|jpg. */
+std::set<std::string> own_words(const Exiv2::XmpData &xmp)
+{
+  std::set<std::string> own, others;
+  const auto it = xmp.findKey(Exiv2::XmpKey("Xmp.lr.hierarchicalSubject"));
+  if(it == xmp.end()) return own;
+  for(long k = 0; k < (long)it->count(); k++)
+  {
+    const std::string tag = it->toString(k);
+    std::set<std::string> &to = begins(tag, "darktable") ? own : others;
+    std::istringstream words(tag);
+    for(std::string word; std::getline(words, word, '|');) to.insert(word);
+  }
+  for(const std::string &word : others) own.erase(word);
+  return own;
+}
+
 /* the engine's own tags are not for others */
-void drop_own_tags(Exiv2::XmpData &xmp, const char *key)
+void drop_own_tags(Exiv2::XmpData &xmp, const char *key, const std::set<std::string> &own)
 {
   const auto it = xmp.findKey(Exiv2::XmpKey(key));
   if(it == xmp.end()) return;
@@ -78,7 +98,7 @@ void drop_own_tags(Exiv2::XmpData &xmp, const char *key)
   for(long k = 0; k < count; k++)
   {
     const std::string tag = it->toString(k);
-    if(!begins(tag, "darktable")) left->read(tag);
+    if(!begins(tag, "darktable") && !own.count(tag)) left->read(tag);
   }
   if((long)left->count() == count) return;
   xmp.erase(it);
@@ -87,13 +107,14 @@ void drop_own_tags(Exiv2::XmpData &xmp, const char *key)
 
 void filter(Exiv2::XmpData &xmp, const tt_recipe *r)
 {
+  const std::set<std::string> own = own_words(xmp);
   keep(xmp, [r](const Exiv2::Xmpdatum &d) {
     const std::string key = d.key();
     if(r->metadata != TT_METADATA_ALL) return any(key, XMP_COPYRIGHT);
     return !begins(key, "Xmp.darktable.") && (r->location || !any(key, XMP_PLACE));
   });
-  drop_own_tags(xmp, "Xmp.dc.subject");
-  drop_own_tags(xmp, "Xmp.lr.hierarchicalSubject");
+  drop_own_tags(xmp, "Xmp.dc.subject", own);
+  drop_own_tags(xmp, "Xmp.lr.hierarchicalSubject", own);
 }
 
 /* AVIF, HEIF and JPEG XL: Exiv2 can't write these. Their XMP is plain text in the file, so
