@@ -20,9 +20,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* darktable drops what is left of a pixel, so a hundredth of one more makes sure that the
- * size is the one that was asked for */
-#define EXTRA 0.01
+/* darktable drops what is left of a pixel, and 2048 / width * width may be a hair less than
+ * 2048. So little more makes the size the one that was asked for, and changes no color. */
+#define EXTRA 1e-6
 #define WIDEST 10.0 // times as long as high
 
 static double _least(const double a, const double b) { return a < b ? a : b; }

@@ -53,6 +53,11 @@ sips -Z 600 $work/files/long.jpg --out $work/photos/small.jpg > /dev/null 2>&1
 run deliver $work/photos/small.jpg - $work/files/enlarged.jpg "type=jpeg long=1500 enlarge" deliver $work/photos/small.jpg - $work/files/small.jpg "type=jpeg long=1500"
 s=$(size $work/files/enlarged.jpg); same "enlarged" $(( ${s%x*} > ${s#*x} ? ${s%x*} : ${s#*x} )) 1500
 same "not enlarged" "$(size $work/files/small.jpg)" "$(size $work/photos/small.jpg)"
+run deliver $second $edits $work/files/scaled.tif "type=tiff bits=16 color=srgb long=1500" > /dev/null
+mkdir -p $work/cli/{config,cache}
+$ENGINE_PREFIX/bin/darktable-cli $second $edits $work/files/cli.tif --width 1500 --height 1500 --hq true --icc-type SRGB \
+  --core --configdir $work/cli/config --cachedir $work/cli/cache --library :memory: --conf plugins/imageio/format/tiff/bpp=16 >> $work/log 2>&1
+same "pixels unlike those of darktable-cli, 1500 on the long edge" "$(both $work/files/scaled.tif $work/files/cli.tif)" "0"
 
 echo "- colors"
 for c in srgb p3 adobe prophoto; do
