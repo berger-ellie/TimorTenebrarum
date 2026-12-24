@@ -580,12 +580,30 @@ static void _effective(const adjust_t *a, const tt_adjust *from, tt_adjust *to)
   }
 }
 
-/* the point colors that do something, and how many are before this one */
-static int _points_on(const tt_adjust *v, const int until)
+/* how far a point color reaches to each side of its hue, all hues being 1. See _reach() */
+#define HUES_ALL(range) ((4.0f + 26.0f * (range)) / 360.0f)
+#define HUES_SOFT(range) ((8.0f + 26.0f * (range)) / 360.0f)
+/* more than darktable moves a hue that is not turned but gets more or less colorful,
+ * or brighter */
+#define HUES_APART (10.0f / 360.0f)
+
+/* Whether another module has to find what this point color reaches, before the point
+ * colors ahead of it change that: see _blending(). It would find the same if none
+ * of them can reach these hues, neither where it begins nor where it turns them to. */
+static gboolean _needs_finder(const tt_adjust *v, const int point)
 {
-  int count = 0;
-  for(int p = 0; p < until; p++) count += v->points[p].state == TT_POINT_ON;
-  return count;
+  const tt_point *p = &v->points[point];
+  if(p->state != TT_POINT_ON) return FALSE;
+  const float own = HUES_ALL(p->range / 100.0f) + HUES_SOFT(p->range / 100.0f);
+  for(int k = 0; k < point; k++)
+  {
+    const tt_point *other = &v->points[k];
+    if(other->state != TT_POINT_ON) continue;
+    const float turn = other->turn / 360.0f;
+    const float reach = HUES_ALL(other->range / 100.0f) + HUES_SOFT(other->range / 100.0f) + 0.5f * fabsf(turn);
+    if(fabsf(remainderf(p->hue - other->hue - 0.5f * turn, 1.0f)) < own + reach + HUES_APART) return TRUE;
+  }
+  return FALSE;
 }
 
 static void _put(dt_iop_module_t *m, void *params, const char *name, const double value)
@@ -718,7 +736,7 @@ static void _reach(dt_develop_blend_params_t *b, const tt_point *p)
   // darktable would divide these two by 100 first, and then not make short ramps right
   b->blendif_boost_factors[DEVELOP_BLENDIF_Jz_in] = b->blendif_boost_factors[DEVELOP_BLENDIF_Cz_in] = 0.0f;
 
-  const float all = (4.0f + 26.0f * r) / 360.0f, soft = (8.0f + 26.0f * r) / 360.0f;
+  const float all = HUES_ALL(r), soft = HUES_SOFT(r);
   float low = p->hue - all, high = p->hue + all, from_low = low - soft, to_high = high + soft;
   // darktable's hues end at 0 and 1: no ramp can go over that, so it gets shorter
   if(from_low < 0.0f && low >= 0.0f) { if(low < 0.5f * soft) low = 0.0f; else from_low = 0.0f; }
@@ -760,8 +778,8 @@ static void _same_mask(const adjust_t *a, dt_develop_blend_params_t *b, const _w
  *
  * Several point colors: each has a module before all of them that only finds its
  * range, so that all go by the colors the photo had. What one does is never what
- * the next one looks for, and where ranges overlap everything adds up. The first one
- * needs no other module for this. */
+ * the next one looks for, and where ranges overlap everything adds up. One whose hues
+ * none before it can reach needs no other module for this. */
 static void _blending(const adjust_t *a, const _which_t which, const tt_adjust *v, dt_develop_blend_params_t *b)
 {
   if(which == HUES)
@@ -777,11 +795,11 @@ static void _blending(const adjust_t *a, const _which_t which, const tt_adjust *
     _reach(b, &v->points[which - SELECT]);
   else if(which >= POINTS && which < POINTS + TT_POINTS)
   {
-    if(_points_on(v, which - POINTS)) _same_mask(a, b, which - POINTS + SELECT, FALSE);
+    if(_needs_finder(v, which - POINTS)) _same_mask(a, b, which - POINTS + SELECT, FALSE);
     else _reach(b, &v->points[which - POINTS]);
   }
   else if(which == SHOW)
-    _same_mask(a, b, _points_on(v, a->shown) ? SELECT + a->shown : POINTS + a->shown, TRUE);
+    _same_mask(a, b, _needs_finder(v, a->shown) ? SELECT + a->shown : POINTS + a->shown, TRUE);
 }
 
 /* params holds what darktable chose for the photo and becomes what the module
@@ -798,7 +816,7 @@ static gboolean _settings(const adjust_t *a, const _which_t which, const tt_adju
 
   if(which >= SELECT && which < SELECT + TT_POINTS)
   {
-    if(all->points[which - SELECT].state != TT_POINT_ON || !_points_on(all, which - SELECT)) return FALSE;
+    if(!_needs_finder(all, which - SELECT)) return FALSE;
     _put_exposure(m, params, 0.0f); // only its mask counts
     return TRUE;
   }
@@ -1008,10 +1026,10 @@ static _which_t _which(const adjust_t *a, const tt_adjust *values, const int par
   tt_adjust v;
   if(part >= TT_PART_RANGE(0))
   {
-    // the first point color finds its range itself, see _blending()
+    // most point colors find their range themselves, see _blending()
     _effective(a, values, &v);
     const int p = part - TT_PART_RANGE(0);
-    return _points_on(&v, p) ? SELECT + p : POINTS + p;
+    return _needs_finder(&v, p) ? SELECT + p : POINTS + p;
   }
   if(part >= TT_PART_POINT(0)) return POINTS + part - TT_PART_POINT(0);
   if(part >= TT_CONTROLS)

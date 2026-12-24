@@ -591,6 +591,42 @@ static void points(void)
   }
   printf("  two that overlap, in the other order: %.2f apart at the most, %.2f for strong colors (Lab)\n", most, strong);
   CHECK(most < 2, "their order hardly matters");
+  // whether or not another module finds the range must not show. Five points around all
+  // hues, for a brightness that nothing has, change nothing, but those after them need one
+  int same = 0, changed = 0;
+  srand(5);
+  most = 0;
+  for(int round = 0; round < 60; round++)
+  {
+    tt_point three[3];
+    for(int p = 0; p < 3; p++)
+    {
+      three[p] = pick(5 * HUES + rand() % HUES);
+      three[p].range = rand() % 50;
+      three[p].turn = rand() % 121 - 60;
+      three[p].saturation = rand() % 201 - 100;
+      three[p].light = rand() % 201 - 100;
+    }
+    a = start;
+    for(int p = 0; p < 5; p++)
+      a.points[p] = (tt_point){ .state = TT_POINT_ON, .hue = p / 5.0f, .chroma = 0.01f, .lightness = 100, .range = 20, .turn = 10 };
+    set(&a);
+    all_fields(after);
+    changed += most_apart(after, before) > 0;
+    for(int p = 0; p < 3; p++) a.points[5 + p] = three[p];
+    set(&a);
+    all_fields(after);
+    a = start;
+    for(int p = 0; p < 3; p++) a.points[p] = three[p];
+    set(&a);
+    all_fields(other);
+    const double d = most_apart(after, other);
+    most = fmax(most, d);
+    same += d == 0;
+  }
+  printf("  three points, 60 times, with and without a module that finds their range: %d the same, %.4f of 255 apart at the most\n", same, most);
+  CHECK(!changed, "a point that reaches nothing changes nothing");
+  CHECK(most < 0.25, "who finds the range does not show");
   a = start;
   one.saturation = one.turn = 0; one.light = 30;
   a.points[0] = a.points[1] = one;
@@ -680,7 +716,7 @@ static void last_gray(void)
 
 /* ------------------------------------------------------------------ speed */
 
-#define MOVES 40
+static int MOVES = 40; // or as many as MOVES in the environment tells
 static int compare(const void *a, const void *b)
 {
   const double d = *(const double *)a - *(const double *)b;
@@ -688,6 +724,9 @@ static int compare(const void *a, const void *b)
 }
 
 /* one drag of a curve's point, or of a point color's slider */
+static volatile bool spinning;
+static void *spin(void *x) { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0); while(spinning) {} return NULL; }
+
 static void drag(const char *what, const tt_adjust *from, const int part)
 {
   tt_adjust a = *from;
@@ -704,6 +743,8 @@ static void drag(const char *what, const tt_adjust *from, const int part)
   // as the mouse does: a new value every so many ms, however long a step takes
   const char *pace = getenv("PACE");
   renders = 0;
+  pthread_t spinner; spinning = getenv("SPIN") != NULL;
+  if(spinning) pthread_create(&spinner, NULL, spin, NULL);
   for(int k = 0; k < MOVES; k++)
   {
     const float y = 0.2f + 0.3f * (k + 1) / MOVES;
@@ -718,6 +759,7 @@ static void drag(const char *what, const tt_adjust *from, const int part)
     took[k] = now_ms() - t;
     smaller += last && last->reduced;
   }
+  if(spinning) { spinning = false; pthread_join(spinner, NULL); }
   if(pace)
   {
     qsort(render_ms, renders, sizeof(double), compare);
@@ -762,6 +804,7 @@ static void histograms(const char *path)
 
 static void speed(const char *path)
 {
+  if(getenv("MOVES")) MOVES = atoi(getenv("MOVES"));
   const char *kinds = getenv("SCOPES"); // as many as the window shows: 1 + 2 + 4
   tt_set_view(e, &(tt_view){ 2400, 1600, 0, 0.5, 0.5 });
   tt_set_scopes(e, kinds ? atoi(kinds) : 0);
