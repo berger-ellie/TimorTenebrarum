@@ -29,7 +29,7 @@ import QuartzCore
 @MainActor
 final class SelfTest: NSObject {
     /// What the last measured drag took in the engine, and how late the app was for each event.
-    var rendering: [Double] = [], holding: [Double] = []
+    var rendering: [Double] = [], holding: [Double] = [], queued: [Double] = [], showing: [Double] = [], modules: [Double] = []
 
     let library: Library, grid: GridView, window: NSWindow
     let out: String
@@ -63,6 +63,12 @@ final class SelfTest: NSObject {
             k += value.isEmpty ? 1 : 2
         }
         super.init()
+    }
+
+    /// Whether `--only NAME,NAME` leaves this part in.
+    func wants(_ name: String) -> Bool {
+        guard let only = options["--only"]?.split(separator: ",").map(String.init) else { return true }
+        return only.contains(name)
     }
 
     func start() {

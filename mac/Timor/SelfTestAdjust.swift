@@ -490,6 +490,9 @@ extension SelfTest {
             guard time > 0 else { return }
             let change = frame.info.change
             self.rendering.append(frame.info.render_ms)
+            self.modules.append(frame.info.modules_ms)
+            self.showing.append((time - frame.info.began) * 1000 - frame.info.render_ms)
+            self.queued += waiting.filter { $0.change <= change }.map { (frame.info.began - $0.start) * 1000 }
             times += waiting.filter { $0.change <= change }.map { (time - $0.start) * 1000 }
             waiting.removeAll { $0.change <= change }
         }
@@ -498,8 +501,7 @@ extension SelfTest {
             scopes += forScopes.filter { $0.change <= change }.map { (now - $0.start) * 1000 }
             forScopes.removeAll { $0.change <= change }
         }
-        rendering = []
-        holding = []
+        rendering = []; holding = []; queued = []; showing = []; modules = []
         await act()
         _ = await wait(3) { waiting.isEmpty && forScopes.isEmpty }
         editor.onChange = nil

@@ -100,6 +100,7 @@ final class PhotoView: NSView {
         metal.wantsExtendedDynamicRangeContent = true
         metal.framebufferOnly = false // the self-test reads back what was drawn
         metal.isOpaque = true
+        metal.maximumDrawableCount = 2 // a third one only adds to the time until it is seen
         layer = metal
         wantsLayer = true
         standIn.contentsGravity = .resizeAspect
@@ -151,6 +152,10 @@ final class PhotoView: NSView {
     var size: (width: Int, height: Int) { reported }
 
     // MARK: pictures
+
+    /// During a drag a picture does not wait until the one before has been on the
+    /// screen for a full turn.
+    var isHurrying = false { didSet { metal.displaySyncEnabled = !isHurrying } }
 
     func show(_ frame: Frame) {
         let info = frame.info

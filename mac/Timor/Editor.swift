@@ -238,6 +238,7 @@ final class Editor: ObservableObject {
         guard opened != nil, before == nil else { return }
         prepare()
         before = adjust
+        view?.isHurrying = true
         engine.dragBegan()
     }
 
@@ -256,6 +257,7 @@ final class Editor: ObservableObject {
     func end() {
         guard let old = before else { return }
         before = nil
+        view?.isHurrying = false
         engine.dragEnded()
         remember(old)
         updateRange()

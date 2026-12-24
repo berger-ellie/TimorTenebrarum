@@ -264,6 +264,14 @@ extension SelfTest {
 
     // MARK: speed
 
+    /// What this program has used so far, in seconds.
+    static func processorTime() -> Double {
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        func seconds(_ time: timeval) -> Double { Double(time.tv_sec) + Double(time.tv_usec) / 1e6 }
+        return seconds(usage.ru_utime) + seconds(usage.ru_stime)
+    }
+
     func curveSpeed() async {
         library.filter = Filter()
         await go(.adjust)
@@ -271,7 +279,7 @@ extension SelfTest {
         await openEverything()
         editor.scopes.restore([.histogram, .waveform])
         let start = editor.opened!.start
-        for isHeavy in [false, true] {
+        for isHeavy in [false, true] where wants(isHeavy ? "all" : "one") {
             editor.change { $0 = start }
             _ = await ready()
             if isHeavy {
@@ -289,12 +297,15 @@ extension SelfTest {
             say(isHeavy ? "\nall curves, three point colors, every slider and Filmic in use:" : "\nonly the curve in use:")
             var every: [Double] = []
             func measure(_ name: String, _ places: [NSPoint]) async {
+                let before = Self.processorTime(), began = CACurrentMediaTime()
                 let (times, scopes, missing) = await latency { await drag(places, every: 0.016) }
+                let busy = (Self.processorTime() - before) / (CACurrentMediaTime() - began) * 100
                 every += times
-                say("  \(name): \(spread(times)); scopes \(spread(scopes)); engine \(spread(rendering)); app late by \(spread(holding))" + (missing > 0 ? ", \(missing) not shown" : ""))
+                say("  \(name): \(spread(times)); scopes \(spread(scopes))" + (missing > 0 ? ", \(missing) not shown" : ""))
+                say("      waits \(spread(queued)); engine \(spread(rendering)), modules \(spread(modules)); then to the screen \(spread(showing)); app late by \(spread(holding)); processor \(text(busy)) % of a core")
                 press("z", .command); await pause(0.1); _ = await ready(5)
             }
-            for curve in Curve.allCases {
+            for curve in Curve.allCases where wants(curve.rawValue) {
                 guard let graph = await show(curve) else { check("\(curve.rawValue) is there", false); continue }
                 editor.focus(.curve(curve.raw)); await pause(0.25) // as the mouse would
                 let middle: Float = curve.isDiagonal ? 0.5 : 0
@@ -303,7 +314,7 @@ extension SelfTest {
             if editor.colors.isEmpty { await pickColor(CGPoint(x: 0.5, y: 0.5)) }
             editor.selectColor(0); await pause(0.1)
             let name = editor.colors.first?.name ?? ""
-            for title in ["Hue", "Saturation", "Lightness", "Range"] {
+            for title in ["Hue", "Saturation", "Lightness", "Range"] where wants(title) {
                 guard let track = track("\(name): \(title)") else { check("slider \(title)", false); continue }
                 track.scrollToVisible(track.bounds); await pause(0.1)
                 editor.focus(title == "Range" ? .range(0) : .point(0)); await pause(0.25)
