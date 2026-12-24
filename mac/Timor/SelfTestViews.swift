@@ -62,7 +62,7 @@ extension SelfTest {
         await pause(0.1)
     }
 
-    func pictureIfAsked(_ name: String) async { if options["--pictures"] != nil { await picture(name) } }
+    func pictureIfAsked(_ name: String, of other: NSWindow? = nil) async { if options["--pictures"] != nil { await picture(name, of: other) } }
     private func ids(_ range: Range<Int>) -> [Int32] { range.map { library.photo(at: $0).id } }
 
     func prepare() async {

@@ -32,6 +32,11 @@ final class Scopes: ObservableObject {
 
     /// One or two, in the order they were chosen.
     @Published private(set) var shown: [Kind] = [.histogram]
+    /// All of them are in a window of their own, and none in the sidebar.
+    @Published private(set) var isApart = false
+    /// Where that window was.
+    var frame: NSRect? { didSet { if frame != oldValue { onSettings() } } }
+    var onApart: (Bool) -> Void = { _ in }
     /// Where the screen's normal white lies on the way from 0 to 1, and how many
     /// times brighter than that 1 is.
     @Published private(set) var scale = (white: 1.0, top: 1.0)
@@ -54,13 +59,24 @@ final class Scopes: ObservableObject {
         }
     }
 
+    private var visible: [Kind] { isApart ? Kind.allCases : shown }
+
     var kinds: Int {
-        shown.reduce(0) { all, kind in
+        visible.reduce(0) { all, kind in
             all | Int((kind == .histogram ? TT_HISTOGRAM : kind == .vectorscope ? TT_VECTORSCOPE : TT_WAVEFORM).rawValue)
         }
     }
 
     func restore(_ kinds: [Kind]) { if (1...2).contains(kinds.count) { shown = kinds; tell() } }
+    func restore(isApart: Bool, frame: NSRect?) { (self.frame, self.isApart) = (frame, isApart); tell() }
+
+    func setApart(_ apart: Bool) {
+        guard apart != isApart else { return }
+        isApart = apart
+        tell()
+        onApart(apart)
+        onSettings()
+    }
 
     /// Turn one on or off. A third one takes the place of the oldest; the last one stays.
     func toggle(_ kind: Kind) {
@@ -74,7 +90,7 @@ final class Scopes: ObservableObject {
     }
 
     private func tell() {
-        painter.kinds = Set(shown)
+        painter.kinds = Set(visible)
         engine.setScopes(kinds)
     }
 
@@ -278,39 +294,52 @@ struct ScopesView: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            HStack(spacing: 0) {
-                ForEach(Scopes.Kind.allCases, id: \.self) { kind in
-                    let isOn = scopes.shown.contains(kind)
-                    Button { scopes.toggle(kind) } label: {
-                        Text(kind.rawValue).font(.system(size: 12)).lineLimit(1).fixedSize()
-                            .foregroundStyle(isOn ? Color.window : .primaryText)
-                            .padding(.horizontal, 7).frame(height: 24)
-                            .background(RoundedRectangle(cornerRadius: 5).fill(isOn ? Color.secondaryText : .raised))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain).focusable(false)
-                    .accessibilityAddTraits(isOn ? .isSelected : [])
-                    .help("Show the \(kind.rawValue.lowercased()). Two can be on at a time.")
-                    if kind != .vectorscope { Spacer(minLength: 2) }
-                }
-            }
-            ForEach(Scopes.Kind.allCases.filter(scopes.shown.contains), id: \.self) { kind in
-                ScopeView(scopes: scopes, kind: kind)
-                    .frame(height: kind == .vectorscope ? height * 1.5 : height)
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
-                    .accessibilityElement(children: .ignore).accessibilityLabel(kind.rawValue)
-                note(kind.line).frame(maxWidth: .infinity, alignment: .leading)
-            }
-            HStack(spacing: 0) {
-                ClippingSwitch(clipping: clipping)
-                Spacer(minLength: 0)
+            if scopes.isApart {
+                note("The scopes are in their own window.").frame(maxWidth: .infinity, alignment: .leading)
+            } else { choice }
+            // the names of the two colors need the room
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { ClippingSwitch(clipping: clipping); Spacer(minLength: 0); apart }
+                VStack(alignment: .leading, spacing: 8) { ClippingSwitch(clipping: clipping); apart }.frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(14)
     }
+
+    private var apart: some View {
+        Button(scopes.isApart ? "Bring scopes back" : "Scopes in a window") { scopes.setApart(!scopes.isApart) }
+            .buttonStyle(SmallButton()).focusable(false).fixedSize()
+            .help(scopes.isApart ? "Close the window and show the scopes here again" : "Show all four in a window of their own, for example on a second screen")
+    }
+
+    @ViewBuilder private var choice: some View {
+        HStack(spacing: 0) {
+            ForEach(Scopes.Kind.allCases, id: \.self) { kind in
+                let isOn = scopes.shown.contains(kind)
+                Button { scopes.toggle(kind) } label: {
+                    Text(kind.rawValue).font(.system(size: 12)).lineLimit(1).fixedSize()
+                        .foregroundStyle(isOn ? Color.window : .primaryText)
+                        .padding(.horizontal, 7).frame(height: 24)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(isOn ? Color.secondaryText : .raised))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).focusable(false)
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+                .help("Show the \(kind.rawValue.lowercased()). Two can be on at a time.")
+                if kind != .vectorscope { Spacer(minLength: 2) }
+            }
+        }
+        ForEach(Scopes.Kind.allCases.filter(scopes.shown.contains), id: \.self) { kind in
+            ScopeView(scopes: scopes, kind: kind)
+                .frame(height: kind == .vectorscope ? height * 1.5 : height)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .accessibilityElement(children: .ignore).accessibilityLabel(kind.rawValue)
+            note(kind.line).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
 }
 
-private struct ScopeView: View {
+struct ScopeView: View {
     @ObservedObject var scopes: Scopes
     let kind: Scopes.Kind
 
@@ -339,7 +368,7 @@ private struct ScopeView: View {
                 super.layout()
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
-                content?.frame = bounds
+                if let content, content.superlayer === layer { content.frame = bounds } // it may be in the other window by now
                 CATransaction.commit()
             }
         }

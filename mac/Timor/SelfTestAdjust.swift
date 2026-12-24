@@ -105,6 +105,7 @@ extension SelfTest {
     static let sliders: [(name: String, control: tt_control, to: Float)] = [
         ("Temperature", TT_TEMPERATURE, 3400), ("Tint", TT_TINT, 40), ("Exposure", TT_EXPOSURE, 1.2), ("Contrast", TT_CONTRAST, 45),
         ("Highlights", TT_HIGHLIGHTS, -60), ("Shadows", TT_SHADOWS, 55), ("Whites", TT_WHITES, 40), ("Blacks", TT_BLACKS, -35),
+        ("Very dark", TT_STEP_3, 40), ("Brightest", TT_STEP_9, -50),
         ("Shadows: brightness", TT_SHADOWS_BRIGHTNESS, 30), ("Mids: brightness", TT_MIDS_BRIGHTNESS, -25),
         ("Highs: brightness", TT_HIGHS_BRIGHTNESS, 25), ("Overall: brightness", TT_OVERALL_BRIGHTNESS, 20),
         ("Vibrance", TT_VIBRANCE, 50), ("Saturation", TT_SATURATION, -30), ("Middle", TT_MIDDLE, 1),
@@ -117,7 +118,8 @@ extension SelfTest {
 
     func openEverything() async {
         editor.openPanels = Set(Editor.Panel.allCases)
-        editor.openDetails = [.ranges, .noise, .sharpness]
+        editor.openDetails = [.steps, .ranges, .noise, .sharpness]
+        editor.presenceTab = .all
         editor.showsStrip = true
         if editor.isGray { editor.setGray(false) }
         await pause(0.2)
@@ -161,6 +163,19 @@ extension SelfTest {
             check("\(name): a drag to \(to) gives \(new[control]), one undo brings it back, redo sets it again",
                   moved && back && same && editor.adjust == new)
         }
+        for tones in Tones.allCases.dropFirst() {
+            editor.presenceTab = tones; await settle()
+            for (name, control) in [("Texture", tones.texture), ("Clarity", tones.clarity)] {
+                guard let track = track("\(name): \(tones.rawValue.lowercased())") else { check("slider \(name) for \(tones.rawValue) is there", false); continue }
+                let old = editor.adjust
+                await drag(track, to: 60); _ = await ready(5)
+                var only = old
+                only[control] = editor.adjust[control]
+                check("\(name) for \(tones.rawValue): \(editor.adjust[control]), and nothing else changes", abs(editor.adjust[control] - 60) < 4 && editor.adjust == only)
+            }
+        }
+        await pictureIfAsked("presence-lows")
+        editor.presenceTab = .all; await settle()
         for wheel in Wheel.allCases {
             guard let disc = disc(wheel) else { check("wheel \(wheel.rawValue) is there", false); continue }
             disc.scrollToVisible(disc.bounds); await settle()
@@ -351,6 +366,20 @@ extension SelfTest {
         }
         for kind in editor.scopes.shown { editor.scopes.toggle(kind) }
         check("one stays on", editor.scopes.shown.count == 1)
+
+        // all of them in a window of their own
+        let one = editor.scopes.shown, kinds = editor.scopes.kinds
+        var apart: NSWindow? { NSApp.windows.first { $0.title == "Scopes" && $0.isVisible } }
+        editor.scopes.clear()
+        editor.scopes.setApart(true)
+        let areThere = await wait(5) { apart != nil && Scopes.Kind.allCases.allSatisfy { self.editor.scopes.latest[$0] != nil } }
+        check("a window with all four scopes opens", areThere)
+        check("the keys stay with the photo", apart?.isKeyWindow != true)
+        await pictureIfAsked("scopes-window", of: apart)
+        await pictureIfAsked("scopes-sidebar")
+        apart?.performClose(nil)
+        let isBack = await wait(5) { apart == nil && !self.editor.scopes.isApart }
+        check("closing it brings back the ones that were on", isBack && editor.scopes.shown == one && editor.scopes.kinds == kinds)
 
         // the other photos
         let next = library.photo(at: 3), mine = editor.adjust
