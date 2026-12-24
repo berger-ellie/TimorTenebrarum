@@ -754,7 +754,21 @@ static bool equal_areas(const tt_area *a, const tt_area *b)
   return true;
 }
 
-/* the mean of each of these parts of a picture */
+/* as an sRGB file has it, which knows no colors that are stronger than its own */
+static void clip(float rgb[3])
+{
+  static const float to[3][3] = { { 1.660491f, -0.587641f, -0.072850f }, { -0.124550f, 1.132900f, -0.008349f }, { -0.018151f, -0.100579f, 1.118730f } };
+  static const float back[3][3] = { { 0.627404f, 0.329283f, 0.043313f }, { 0.069097f, 0.919540f, 0.011362f }, { 0.016391f, 0.088013f, 0.895595f } };
+  float in[3] = { 0 }, out[3] = { 0 };
+  for(int c = 0; c < 3; c++)
+    for(int k = 0; k < 3; k++) in[c] += to[c][k] * rgb[k];
+  for(int c = 0; c < 3; c++)
+    for(int k = 0; k < 3; k++) out[c] += back[c][k] * fminf(fmaxf(in[k], 0), 1);
+  memcpy(rgb, out, sizeof(out));
+}
+
+/* The mean of each of these parts of a picture. A part with colors at the limit of
+   what the screen shows is -1: a file cuts them off in another way. */
 static void cells(grid means[3])
 {
   memset(means, 0, 3 * sizeof(grid));
@@ -763,23 +777,34 @@ static void cells(grid means[3])
     {
       float rgb[3];
       look((i + 0.5) / (5 * COLUMNS), (j + 0.5) / (5 * ROWS), rgb);
-      for(int c = 0; c < 3; c++) means[c][j / 5][i / 5] += rgb[c] / 25;
+      const bool limit = fmaxf(rgb[0], fmaxf(rgb[1], rgb[2])) > 0.999f || fminf(rgb[0], fminf(rgb[1], rgb[2])) < 0.001f;
+      clip(rgb);
+      for(int c = 0; c < 3; c++)
+      {
+        float *mean = &means[c][j / 5][i / 5];
+        *mean = limit || *mean < 0 ? -1 : *mean + rgb[c] / 25;
+      }
     }
 }
 
+/* the mean difference, where neither picture is at its limit */
 static double cells_differ(grid a[3], grid b[3], double *most)
 {
   double sum = 0;
+  int count = 0;
   *most = 0;
   for(int c = 0; c < 3; c++)
     for(int j = 0; j < ROWS; j++)
       for(int i = 0; i < COLUMNS; i++)
       {
+        if(a[c][j][i] < 0 || b[c][j][i] < 0) continue;
         const double d = fabs(a[c][j][i] - b[c][j][i]);
         sum += d;
         *most = fmax(*most, d);
+        count++;
       }
-  return sum / (3 * ROWS * COLUMNS);
+  CHECK(count / 3 > ROWS * COLUMNS / 4, "%d parts of the picture can be compared", count / 3);
+  return count ? sum / count : 1;
 }
 
 static double thumbnail_mean;
