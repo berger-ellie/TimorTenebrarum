@@ -726,6 +726,10 @@ extension SelfTest {
             for name in ["Exposure", "Shadows", "Vibrance"] {
                 if let track = track(name) { await drag(track, to: name == "Exposure" ? Float(k % 5) * 0.4 - 0.8 : Float(k % 7) * 12 - 30, steps: 6) }
             }
+            // and the heavier ones in turn
+            let heavy = ["Clarity", "Dehaze", "Noise reduction", "Sharpening", "Grain: amount"][k % 5]
+            if let track = track(heavy) { await drag(track, to: Float(20 + k % 6 * 10), steps: 6) }
+            if k % 4 == 1, let film = editor.films.dropFirst(k % max(editor.films.count, 1)).first { editor.useFilm(film) }
             if k % 2 == 0 { await someCurves(k) }
             if k % 5 == 2 { press("z"); _ = await ready(8); press("z") }
             if (k + 1) % 10 == 0 { say("  after \(k + 1) photos: \(memory())") }
@@ -808,6 +812,10 @@ extension SelfTest {
             await openEverything()
             for (name, _, to) in [Self.sliders[k - 2], Self.sliders[k], Self.sliders[k + 13], Self.sliders[k + 18]] { if let track = track(name) { await drag(track, to: to) } }
             await someCurves(k)
+            if k == 4, let film = editor.films.first(where: { !$0.isSlide }) {
+                editor.useFilm(film); editor.usePaper(editor.papers.last); await settle()
+                check("a film", editor.adjust.film == film.id && !editor.adjust.paper.isEmpty)
+            }
             if k == 5, let file = writeLUT("Written before the restart") {
                 editor.addLUT(file)
                 check("a LUT", await wait(5) { !editor.adjust.lut.isEmpty })

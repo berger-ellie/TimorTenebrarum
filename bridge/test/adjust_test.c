@@ -349,7 +349,7 @@ static void a_photo(const char *path)
     if(c == TT_SHARP_RADIUS || c == TT_SHARP_THRESHOLD) a.values[TT_SHARPNESS] = 100;
     if(c == TT_GRAIN_SIZE) a.values[TT_GRAIN] = 100;
     if(c == TT_VIGNETTE_SIZE || c == TT_VIGNETTE_SOFTNESS) a.values[TT_VIGNETTE] = 100;
-    if(c == TT_LUT_STRENGTH) continue; // see finish_test.c
+    if(c == TT_LUT_STRENGTH || (c >= TT_FILM_EXPOSURE && c <= TT_PRINT_TINT)) continue; // see finish_test.c
     if(c == TT_PRESENCE || c == TT_FINISH) a.values[TT_TEXTURE] = a.values[TT_DEHAZE] = a.values[TT_NOISE] = a.values[TT_GRAIN] = 50;
     if(high - low == 1 && start.values[c] == 1) a.values[TT_EXPOSURE] = a.values[TT_SATURATION] = 1, a.values[TT_WHITE_CHOSEN] = 1, a.values[TT_TEMPERATURE] = 9000;
     set(&a);

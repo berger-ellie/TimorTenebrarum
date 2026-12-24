@@ -552,6 +552,14 @@ static dt_iop_module_t *_module_of(tt_engine *e, const char *focus)
   return m;
 }
 
+/* The middle of the pixel at this place. darktable gets the place through the photo's
+ * geometry and back, a little off, and cuts off what is behind the point: without this a
+ * place right between two pixels could end up one pixel away from where the frame says it is. */
+static float _middle_of_pixel(const float at, const int whole)
+{
+  return whole > 0 ? (floor((double)at * whole) + 0.5) / whole : at;
+}
+
 /* one picture, or NULL if it was interrupted or failed */
 static tt_frame *_render(tt_engine *e, const tt_view *view, const char *focus,
                          const int part)
@@ -573,8 +581,10 @@ static tt_frame *_render(tt_engine *e, const tt_view *view, const char *focus,
   port->zoom_scale = view->zoom * scale;
   // darktable wants the center as a place in the file's picture, which may be
   // turned another way
-  float center[2] = { view->center_x * port->pipe->processed_width,
-                      view->center_y * port->pipe->processed_height };
+  const float middle_x = _middle_of_pixel(view->center_x, view->zoom * scale * port->pipe->processed_width),
+              middle_y = _middle_of_pixel(view->center_y, view->zoom * scale * port->pipe->processed_height);
+  float center[2] = { middle_x * port->pipe->processed_width,
+                      middle_y * port->pipe->processed_height };
   if(view->zoom > 0.0f)
     dt_dev_distort_backtransform_plus(dev, port->pipe, 0, DT_DEV_TRANSFORM_DIR_ALL_GEOMETRY, center, 1);
   port->zoom_x = center[0];
@@ -607,7 +617,7 @@ static tt_frame *_render(tt_engine *e, const tt_view *view, const char *focus,
   {
     // as dt_dev_process_image_job() places it. the picture's own zoom_pos cannot be
     // turned back: turned photos round it by the scale of the picture before
-    const float x = view->zoom > 0.0f ? view->center_x : 0.5f, y = view->zoom > 0.0f ? view->center_y : 0.5f;
+    const float x = view->zoom > 0.0f ? middle_x : 0.5f, y = view->zoom > 0.0f ? middle_y : 0.5f;
     const int whole_width = g->scale * port->pipe->processed_width, whole_height = g->scale * port->pipe->processed_height;
     const int width = MIN(most_width, g->width), height = MIN(most_height, g->height);
 #define FROM(whole, at, size) CLAMP((int)((whole) * (at) - (size) / 2), 0, MAX(0, (whole) - (int)(size)))

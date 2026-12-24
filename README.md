@@ -233,6 +233,14 @@ A film look starts with the light in front of the camera: the film is exposed an
 then printed on paper, or seen as it is if it is a slide. The tone mapping and Contrast are off
 meanwhile and keep their values. Without the film data (see Building) the app has no film menu.
 
+| Setting | What it is in spektrafilm |
+| --- | --- |
+| Print brightness, Print contrast | print exposure, the other way round, up to one stop; print contrast, up to twice or half |
+| Print warmth, Print tint | the yellow and the magenta filter |
+| Light on the film | film exposure. The print makes up for it ("auto print exposure"), so the look changes and the brightness does not. Slides have no print, and Exposure does the same for them |
+| Development | push/pull, without the stop less light that belongs to it in darktable: only more or less contrast. With the missing light, strong reds became flat patches |
+| Glow around lights, Grain of the film | halation and grain; 100 is what the film has |
+
 ### Scopes
 
 Histogram, waveform, parade and vectorscope are calculated by darktable's own source
@@ -467,16 +475,32 @@ events that only the app gets, writes a report, and closes.
   as much for some cameras as for others.
 - Noise reduction at 100 makes very fine foliage a little patchy. About 50 is better for it.
 - Editing takes 1 to 2 GB of memory, opening a 46 megapixel photo up to 3 GB
-  for a moment. An export with haze removal or noise reduction takes 5 to 7 GB
-  for a few seconds, nearly all of it darktable's own need for those steps.
+  for a moment. An export needs, for the half second to six seconds it takes:
+
+  | Highest memory of an export | 20 megapixels | 46 megapixels |
+  | --- | --- | --- |
+  | Without any of these | 1.4 GB | 2.8 GB |
+  | Texture, Clarity, Grain or Vignette | 1.4 GB | 2.9 GB |
+  | A film | 1.4 GB | 3.3 GB |
+  | Sharpening | 1.7 GB | 3.5 GB |
+  | Dehaze | 3.2 GB | 6.1 GB |
+  | Noise reduction | 3.8 GB | 5.4 GB |
+  | All of them | 3.5 GB | 6.1 GB |
+
+  The steps run one after the other, so they don't add up. Nearly all of it is
+  darktable's own need for these steps, and it varies from one export to the
+  next, usually by some hundred MB and once by nearly 2 GB.
 - Filmic can't become as flat as the other two: at -100 its contrast is 0.79 of
   the default, with Smooth 0.54 and with AgX 0.57.
 - In black and white, Red, Green and Blue mix the three channels of the photo. Most
   real greens also have a lot of red, so Green darkens grass less than one may expect.
   Hue vs Lum and Point color can darken it.
-- With every curve, three point colors and every slider in use, 99 % of the steps of a drag take
-  less than 100 ms from the mouse to the screen, half of them less than 55 (Apple M4, on battery). If
-  the point colors overlap, it is 96 to 98 %. The drag then shows a third of the size.
+- With one slider or curve in use, 99 % of the steps of a drag take less than 100 ms from the mouse to
+  the screen, also at 100 % (Apple M4). With every curve, three point colors and every
+  slider in use it is 95 %, and 82 % if the point colors overlap. Slowest are Noise reduction with everything else
+  in use and the print settings of a film at 100 %: about 95 ms on average. The drag then shows a third of the size.
+- At 100 % the scopes wait until the mouse rests, if a picture for them takes too long.
+- The first Dehaze at 100 % is exact about a second after the drag, once for each photo.
 - Lum vs Sat only knows SDR: everything brighter than white is treated like white.
 - A hue curve that darkens one color strongly leaves a lighter rim where that color fades
   into another, for example around treetops in front of the sky. Point color hardly does. A

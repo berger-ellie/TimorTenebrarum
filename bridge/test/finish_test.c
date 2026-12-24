@@ -156,8 +156,9 @@ static void screen_at(const char *text)
   if(!content || sscanf(content, "PF %d %d", &width, &height) != 2) { failures++; printf("  WRONG  no export\n"); return; }
   const float *file = (const float *)(content + size - (off_t)width * height * 12);
   float inside[2] = { 0, 0 }, rim = 0;
-  static const float places[][2] = { { 0.5, 0.5 }, { 0.2, 0.3 }, { 0.8, 0.75 } };
-  for(int k = 0; k < 3; k++)
+  // also the corners, and places right between two pixels
+  static const float places[][2] = { { 0.5, 0.5 }, { 0.2, 0.3 }, { 0.8, 0.75 }, { 0, 1 }, { 1, 0 }, { 0.3, 0.7 }, { 0.6, 0.4 } };
+  for(size_t k = 0; k < sizeof(places) / sizeof(*places); k++)
   {
     tt_set_view(e, &(tt_view){ 1500, 1000, 1, places[k][0], places[k][1] });
     tt_wait(e);
@@ -466,7 +467,8 @@ static void films(const char *path)
       const char *name = tt_control_name(moves[m].control, NULL, NULL);
       printf("  %s %s %+.0f: light %+.3f  spread %+.3f  red/blue %+.2f  magenta %+.2f\n", film->name, name, moves[m].to, change[0], change[1], change[2], change[3]);
       CHECK(difference(plain, last, NULL) > 0.002, "%s does something", name);
-      CHECK(moves[m].what == 0 || fabs(change[0]) < 0.03, "%s leaves the photo as bright as it was", name);
+      // contrast turns around middle gray, so a dark photo gets a little darker
+      CHECK(moves[m].what == 0 || fabs(change[0]) < (moves[m].control == TT_PRINT_CONTRAST ? 0.05 : 0.03), "%s leaves the photo as bright as it was", name);
       CHECK(moves[m].what < 0 || change[moves[m].what] > 0, "%s goes the way its name says", name);
       a.values[moves[m].control] = photo.start.values[moves[m].control];
     }

@@ -289,6 +289,8 @@ extension SelfTest {
                     $0[TT_TONE] = Float(TT_FILMIC.rawValue)
                     for (_, control, to) in Self.sliders { $0[control] = to }
                     $0[TT_WHITE_CHOSEN] = 1
+                    // to compare with versions that did not have them
+                    if options["--without-finish"] != nil { $0[TT_PRESENCE] = 0; $0[TT_FINISH] = 0 }
                     for curve in Curve.tones { $0[curve.raw] = [Point(0, 0), Point(0.3, 0.27), Point(0.7, 0.74), Point(1, 1)] }
                     for curve in Curve.colors { $0[curve.raw] = [Point(0.2, 0.1), Point(0.6, -0.15)] }
                     for k in 0..<3 { $0[point: k].turn = 20; $0[point: k].light = 10 }
