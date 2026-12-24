@@ -112,6 +112,31 @@ static void curves(void)
       printf("  %+5.2f  %+6.2f %+6.2f  %+6.2f %+6.2f  %6.3f  %+6.3f %+6.3f  %+6.3f %+6.3f\n", stops_of(k),
              alone[0][k], alone[1][k], alone[2][k], alone[3][k], seen(plain[k]), alone[4][k], alone[5][k], alone[6][k], alone[7][k]);
   }
+  // the nine steps: each does what it says at its own place, about two thirds of it one stop
+  // away, nothing further away, and nowhere the opposite. What is darker than the first
+  // changes like the first, and what is brighter than the last like the last
+  for(int k = 0; k < 18; k++)
+  {
+    const int step = k / 2, sign = k % 2 ? 1 : -1;
+    tt_adjust b = a;
+    b.values[TT_STEP_1 + step] = 100 * sign;
+    set(&b);
+    measure(now);
+    double before = -100;
+    if(verbose) printf("  step %d at %+d:", step + 1, 100 * sign);
+    for(int f = 0; f < FIELDS; f++)
+    {
+      const double x = stops_of(f), did = sign * (now[f] - plain[f]);
+      const double from = fabs(fmin(fmax(x, tt_step_stops(0)), tt_step_stops(8)) - tt_step_stops(step));
+      if(verbose && from < 3.2) printf(" %+.2f", did);
+      if(from < 0.18) CHECK(did > 1.35 && did < 1.62, "step %d changes %+.2f stops by %.2f", step + 1, x, did);
+      if(from > 0.9 && from < 1.1) CHECK(did > 0.7 && did < 1.2, "step %d changes %+.2f stops, one away, by %.2f", step + 1, x, did);
+      CHECK(did > -0.1 && (from < 2.5 || did < 0.12), "step %d changes %+.2f stops, %.1f away, by %.2f", step + 1, x, from, did);
+      CHECK(now[f] > before - 0.01, "step %d keeps the order of brightness at %+.2f", step + 1, x);
+      before = now[f];
+    }
+    if(verbose) printf("\n");
+  }
   // each in its own part of the range, and middle gray stays
   for(int k = 0; k < FIELDS; k++)
   {
