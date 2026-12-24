@@ -342,12 +342,17 @@ static double _most_that_fits(const _row_t sides[4], const double width, const d
 
 /* -------------------------------------------------------------- the crop */
 
+static double _not_too_long(const double aspect)
+{
+  return CLAMP(aspect, 1.0 / TT_LONGEST_SHAPE, (double)TT_LONGEST_SHAPE);
+}
+
 static double _aspect(const _way_t *way, const tt_adjust *a)
 {
   switch((int)a->values[TT_CROP_SHAPE])
   {
-    case TT_SHAPE_FREE: return a->values[TT_CROP_ASPECT];
-    case TT_SHAPE_FIXED: return (double)a->values[TT_SHAPE_WIDTH] / a->values[TT_SHAPE_HEIGHT];
+    case TT_SHAPE_FREE: return _not_too_long(a->values[TT_CROP_ASPECT]);
+    case TT_SHAPE_FIXED: return _not_too_long((double)a->values[TT_SHAPE_WIDTH] / a->values[TT_SHAPE_HEIGHT]);
     case TT_SHAPE_ORIGINAL_SWAPPED: return way->height / way->width;
     default: return way->width / way->height;
   }
@@ -363,7 +368,8 @@ static double _widest(const _way_t *way, const double aspect)
 static gboolean _exact(const tt_adjust *a, int *width, int *height)
 {
   const double w = a->values[TT_SHAPE_WIDTH], h = a->values[TT_SHAPE_HEIGHT];
-  if((int)a->values[TT_CROP_SHAPE] != TT_SHAPE_FIXED || w != round(w) || h != round(h) || w > 100.0 || h > 100.0) return FALSE;
+  if((int)a->values[TT_CROP_SHAPE] != TT_SHAPE_FIXED || w != round(w) || h != round(h) || w > 100.0 || h > 100.0
+     || fmax(w / h, h / w) > TT_LONGEST_SHAPE) return FALSE;
   int x = w, y = h;
   while(y) { const int rest = x % y; x = y; y = rest; }
   *width = w / x;
@@ -427,6 +433,8 @@ static _box_t _kept(const _way_t *way, const tt_adjust *a)
   const double aspect = _aspect(way, a);
   const _place_t at = { a->values[TT_CROP_X] * way->width, a->values[TT_CROP_Y] * way->height };
   double width = a->values[TT_CROP_SIZE] * _widest(way, aspect) * _scale_at(way, at), height = width / aspect;
+  const double larger = SMALLEST_CROP / fmin(width, height);
+  if(larger > 1.0) { width *= larger; height *= larger; }
   _row_t sides[4];
   _sides(way, sides);
   const _place_t middle = _to_whole(way, at);
@@ -535,6 +543,8 @@ void tt_drag_crop(const tt_sheet *sheet, const tt_adjust *from, const int32_t ha
       const double least_x = across ? least : box.width, least_y = down ? least : box.height;
       rows[count++] = (_row_t){ -1.0, 0.0, -least_x };
       rows[count++] = (_row_t){ 0.0, -1.0, -least_y };
+      rows[count++] = (_row_t){ 1.0, -TT_LONGEST_SHAPE, 0.0 };
+      rows[count++] = (_row_t){ -TT_LONGEST_SHAPE, 1.0, 0.0 };
       if(!across) rows[count++] = (_row_t){ 1.0, 0.0, box.width };
       if(!down) rows[count++] = (_row_t){ 0.0, 1.0, box.height };
       _closest(rows, count, &size);

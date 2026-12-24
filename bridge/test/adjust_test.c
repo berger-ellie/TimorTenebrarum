@@ -268,13 +268,16 @@ static void random_values(tt_adjust *a, const unsigned seed)
     tt_control_name(c, &low, &high);
     const float r = random() / (float)RAND_MAX;
     a->values[c] = low + r * (high - low);
-    if(high - low == 1) a->values[c] = 1; // panels on
+    if(high - low == 1 && c != TT_CROP_X && c != TT_CROP_Y) a->values[c] = 1; // panels on
   }
   a->values[TT_BLACK_AND_WHITE] = seed % 3 == 0;
   a->values[TT_HDR] = 0;
   a->values[TT_TONE] = 1 + seed % 3;
   a->values[TT_GRAY_TONE] = seed % 4;
   a->values[TT_GRAY_LAST] = seed % 2;
+  a->values[TT_TURN] = seed % 8;
+  a->values[TT_CROP_SHAPE] = seed % 4;
+  a->values[TT_LENS_FOCAL] = 0; // for a lens that was chosen
   a->values[TT_PRESERVE_COLOR] = seed / 2 % 3;
   a->values[TT_SOFTNESS] = seed % 4 ? 25 * (seed % 4) : 0;
   // about half of the curves, and some point colors
@@ -350,11 +353,15 @@ static void a_photo(const char *path)
     if(c == TT_GRAIN_SIZE) a.values[TT_GRAIN] = 100;
     if(c == TT_VIGNETTE_SIZE || c == TT_VIGNETTE_SOFTNESS) a.values[TT_VIGNETTE] = 100;
     if(c == TT_LUT_STRENGTH || (c >= TT_FILM_EXPOSURE && c <= TT_PRINT_TINT)) continue; // see finish_test.c
+    if(c == TT_LENS_FOCAL) continue; // only for a lens that was chosen: see frame_test.c
+    if(c == TT_FRAME) a.values[TT_STRAIGHTEN] = 5;
+    if(c == TT_SHAPE_WIDTH || c == TT_SHAPE_HEIGHT) a.values[TT_CROP_SHAPE] = TT_SHAPE_FIXED;
+    if(c >= TT_CROP_ASPECT && c <= TT_CROP_Y) { a.values[TT_CROP_SHAPE] = TT_SHAPE_FREE; a.values[TT_CROP_SIZE] = 0.5f; }
     if(c == TT_PRESENCE || c == TT_FINISH) a.values[TT_TEXTURE] = a.values[TT_DEHAZE] = a.values[TT_NOISE] = a.values[TT_GRAIN] = 50;
     if(high - low == 1 && start.values[c] == 1) a.values[TT_EXPOSURE] = a.values[TT_SATURATION] = 1, a.values[TT_WHITE_CHOSEN] = 1, a.values[TT_TEMPERATURE] = 9000;
     set(&a);
     tt_frame *without = tt_frame_retain(last);
-    a.values[c] = high - low == 1 ? 1 - start.values[c] : c == TT_PRESERVE_COLOR ? TT_EACH_COLOR : c == TT_NOISE_BRIGHTNESS || c == TT_NOISE_COLOR ? 0 : c == TT_TONE || c == TT_GRAY_TONE ? TT_AGX : low + 0.8f * (high - low);
+    a.values[c] = c == TT_CROP_X || c == TT_CROP_Y ? 0.8f : high - low == 1 ? 1 - start.values[c] : c == TT_PRESERVE_COLOR ? TT_EACH_COLOR : c == TT_NOISE_BRIGHTNESS || c == TT_NOISE_COLOR ? 0 : c == TT_TONE || c == TT_GRAY_TONE ? TT_AGX : low + 0.8f * (high - low);
     set(&a);
     CHECK(difference(without, last, &mean) > 0 && mean > 0.0001, "%s changes the picture: %.4f on average", control, mean);
     tt_frame_release(without);
@@ -369,11 +376,17 @@ static void a_photo(const char *path)
   {
     random_values(&a, seed);
     if(!photo.raw) a.values[TT_TONE] = TT_AS_IN_FILE;
+    // the original has the same crop and stands the same way
+    tt_adjust framed = start;
+    for(int c = TT_FRAME; c < TT_CONTROLS; c++) framed.values[c] = a.values[c];
+    set(&framed);
+    tt_frame *original = tt_frame_retain(last);
     set(&a);
     tt_frame *mine = tt_frame_retain(last);
     tt_show_original(e, true);
     tt_wait(e);
-    CHECK(difference(before, last, NULL) == 0 && last->original, "the original is shown");
+    CHECK(difference(original, last, NULL) == 0 && last->original, "the original is shown, with the crop: %g", difference(original, last, NULL));
+    tt_frame_release(original);
     tt_show_original(e, false);
     tt_wait(e);
     CHECK(difference(mine, last, NULL) == 0 && !last->original, "and the changes again");

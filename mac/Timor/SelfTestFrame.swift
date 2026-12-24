@@ -157,6 +157,12 @@ extension SelfTest {
         editor.use(.custom(2.39, 1)); await settle()
         check("2.39 to 1", editor.outline.map { abs($0.box.width / $0.box.height - 2.39) < 0.005 } ?? false)
         await pictureIfAsked("frame-custom")
+        editor.use(.custom(1000, 1)); await settle()
+        check("a width that is too long gives way", editor.shape == .custom(30, 1)
+              && editor.outline.map { abs($0.box.width / $0.box.height - 30) < 0.3 } ?? false)
+        editor.use(.custom(30, 0.1)); await settle()
+        check("and so does a height", editor.shape == .custom(30, 1))
+        editor.use(.custom(2.39, 1)); await settle()
         editor.uncrop(); await settle()
         check("the whole photo is still there", editor.outline == whole && editor.shape == .original)
 

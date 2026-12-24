@@ -103,7 +103,11 @@ static void look(const float x, const float y, float rgb[3])
 /* the same size and all pixels closer than this; returns the largest difference */
 static double difference(const tt_frame *a, const tt_frame *b, double *mean)
 {
-  if(a->width != b->width || a->height != b->height) return INFINITY;
+  if(a->width != b->width || a->height != b->height)
+  {
+    if(mean) *mean = INFINITY;
+    return INFINITY;
+  }
   double most = 0, sum = 0;
   for(int y = 0; y < a->height; y++)
   {

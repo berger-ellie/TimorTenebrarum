@@ -495,11 +495,11 @@ In the app, `--finish` tries the LUT files and `--finish-speed` measures these s
 them in use, and at 100 %.
 
 Frame, and the look of many photos, without a window. `numbers` needs no photo; `sizes` compares the engine's pictures with what
-`crop.c` says, `upright` tilts photos and lets Auto find it, and `paste` pastes, undoes, stops and resets:
+`crop.c` says, `upright` tilts photos and lets Auto find it, `thin` makes long strips in small windows, and `paste` pastes,
+undoes, stops and resets. One suite at a time, then its photos; `lens` and `choose` are the others:
 
 ```sh
-$BUILD_DIR/frame_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder \
-  numbers sizes photo.nef lens photo.nef choose photo.nef upright photo.nef paste photo.nef other.nef
+$BUILD_DIR/frame_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder paste photo.nef other.nef
 ```
 
 In the app, `--frame` crops, turns and straightens with the mouse, `--frame-speed` measures that, `--lens` chooses lenses, `--looks` copies and pastes, and
@@ -624,9 +624,11 @@ events that only the app gets, writes a report, and closes.
 - At 100 % the scopes wait until the mouse rests, if a picture for them takes too long.
 - If a crop begins at an odd column of the sensor, the finest detail in the export is not quite the same as in the
   whole photo: half of one of 256 steps on average, and more at single edges. darktable reads the sensor's color pattern from the
-  crop's corner, and its own exports do the same. Neither is better.
+  crop's corner, and its own exports do the same. Neither is better. With some lenses it is so without a crop too: once
+  corrected, the photo begins a few columns further in.
 - In a photo that is turned and fits the view, details can be up to two and a half pixels of the screen beside where they are in a
   smaller export. Exports of the same size are the same.
+- A crop can be at most 30 times as long as it is wide. In small pictures of longer strips, darktable never came to an end.
 - Lenses with an extender in their name can't be chosen, because the database can't find them by it.
 - The first Dehaze at 100 % is exact about a second after the drag, once for each photo.
 - Lum vs Sat only knows SDR: everything brighter than white is treated like white.

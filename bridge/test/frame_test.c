@@ -17,10 +17,13 @@
  *   upright PHOTO...  what Auto finds, and that it finds the same when the photo is tilted, and nothing
  *                 more to do in a photo that it has straightened.  LOOK=FOLDER: with pictures there,
  *                 ONCE=1: only the first of these
+ *   thin PHOTO    crops as long and thin as they can be, in small windows and drags: they come to an end
  *   paste PHOTO...  the look of the first one for the others, back, again, stopped, and reset
  */
 
 #include "helpers.h"
+
+#include <signal.h>
 
 static double any(const double low, const double high)
 {
@@ -442,11 +445,14 @@ static void upright(const char *path, const int number)
     if(!open_photo(file)) { failures++; return; }
     tt_find_upright(e);
     tt_wait(e);
-    printf("    made to lean by %.0f, %.0f: %s %.2f, %.0f, %.0f\n", more[k][0], more[k][1], lines.found ? "found" : "nothing", lines.x[0], lines.x[1], lines.x[2]);
-    CHECK(lines.found && fabsf(lines.x[0] + more[k][0]) < 0.6 && fabsf(lines.x[1] + more[k][1]) < 9, "it should be %.0f, %.0f", -more[k][0], -more[k][1]);
     tt_close(e);
     tt_wait(e);
     remove(file);
+    printf("    made to lean by %.0f, %.0f: %s %.2f, %.0f, %.0f\n", more[k][0], more[k][1], lines.found ? "found" : "nothing", lines.x[0], lines.x[1], lines.x[2]);
+    // a horizon alone can't tell how walls would lean, and few lines may be too few for a photo that leans more
+    const bool leans = first[1] || first[2];
+    if(!leans && !lines.found) continue;
+    CHECK(lines.found && fabsf(lines.x[0] + more[k][0]) < 0.6 && (!leans || fabsf(lines.x[1] + more[k][1]) < 9), "it should be %.0f, %.0f", -more[k][0], -more[k][1]);
   }
 }
 
@@ -611,6 +617,59 @@ static void paste(char **paths, const int count)
   free(look);
 }
 
+/* --------------------------------------------- long, thin crops in small windows */
+
+static void too_long(int signal)
+{
+  (void)signal;
+  static const char text[] = "  WRONG  it does not come to an end\n";
+  write(STDOUT_FILENO, text, sizeof(text) - 1);
+  _exit(1);
+}
+
+static void thin(const char *path)
+{
+  if(!open_photo(path)) { failures++; return; }
+  signal(SIGALRM, too_long);
+  static const float shapes[][2] = { { 1000, 1 }, { 1, 1000 }, { 100, 3 }, { 30, 1 }, { 0.1, 1000 } };
+  static const int views[][2] = { { 1600, 1000 }, { 320, 200 }, { 100, 60 }, { 40, 40 } };
+  tt_adjust a = photo.start;
+  a.values[TT_EXPOSURE] = 0.5f;
+  a.values[TT_CONTRAST] = a.values[TT_TEXTURE] = a.values[TT_CLARITY] = a.values[TT_DEHAZE] = a.values[TT_NOISE] = 40;
+  a.values[TT_SHARPNESS] = a.values[TT_GRAIN] = a.values[TT_VIGNETTE] = a.values[TT_HIGHLIGHTS] = a.values[TT_SHADOWS] = 40;
+  tt_focus_control(e, TT_EXPOSURE);
+  for(int k = 0; k < 10; k++)
+  {
+    tt_adjust b = a;
+    tt_shape_crop(&photo.sheet, &b, k < 5 ? TT_SHAPE_FIXED : TT_SHAPE_FREE, shapes[k % 5][0], shapes[k % 5][1]);
+    if(k >= 5) // the other way there: a free one, as small as its handle goes
+    {
+      const tt_adjust from = b;
+      tt_drag_crop(&photo.sheet, &from, k % 2 ? TT_TOP : TT_LEFT, k % 2 ? 0 : 20000, k % 2 ? 20000 : 0, &b);
+    }
+    tt_outline o;
+    tt_outline_of(&photo.sheet, &b, &o);
+    const double times = fmax((double)o.width / o.height, (double)o.height / o.width);
+    CHECK(times < TT_LONGEST_SHAPE + 1 && o.width >= 32 && o.height >= 32, "%d: " BOX_IS " is %.1f times as long as wide", k, BOX(o), times);
+    for(size_t v = 0; v < sizeof(views) / sizeof(*views); v++)
+    {
+      alarm(30);
+      tt_set_view(e, &(tt_view){ views[v][0], views[v][1], 0, 0.5, 0.5 });
+      set(&b);
+      tt_drag_began(e);
+      for(int s = 0; s < 6; s++)
+      {
+        b.values[TT_EXPOSURE] = 0.1f * s;
+        set(&b);
+      }
+      tt_drag_ended(e);
+      tt_wait(e);
+      CHECK(last->width > 0 && last->height > 0, "%d: no picture in %d x %d", k, views[v][0], views[v][1]);
+    }
+    alarm(0);
+  }
+}
+
 int main(int count, char **words)
 {
   if(count < 5) { printf("frame_test ENGINE_DIR DATA_DIR WORK_DIR [-v] suite..., see the source\n"); return 2; }
@@ -641,6 +700,7 @@ int main(int count, char **words)
       if(!strcmp(suite, "sizes")) { printf("%s\n", strrchr(words[k], '/') + 1); sizes(words[k]); }
       else if(!strcmp(suite, "lens")) lens(words[k]);
       else if(!strcmp(suite, "choose")) choose(words[k]);
+      else if(!strcmp(suite, "thin")) thin(words[k]);
       else if(!strcmp(suite, "upright")) upright(words[k], ++number);
       else { printf("what is %s?\n", suite); return 2; }
     }

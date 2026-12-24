@@ -706,6 +706,10 @@ final class Editor: ObservableObject {
         case .custom(let w, let h):
             let range = Adjust.range(TT_SHAPE_WIDTH)
             (width, height) = (min(max(w, range.lowerBound), range.upperBound), min(max(h, range.lowerBound), range.upperBound))
+            // the number that was typed gives way if that would be too long a strip
+            let longest = Float(TT_LONGEST_SHAPE)
+            if case .custom(w, _) = self.shape { height = min(max(height, width / longest), width * longest) }
+            else { width = min(max(width, height / longest), height * longest) }
         }
         if case .custom = shape { isCustomShape = true } else { isCustomShape = false }
         change {

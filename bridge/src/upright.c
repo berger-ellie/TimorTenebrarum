@@ -269,9 +269,14 @@ gboolean upright_find(const tt_sheet *sheet, const tt_adjust *values, const floa
     if(!good)
     {
       // or what is level, like a horizon
+      const double as_it_was = _straight(l, (double[3]){ 0 }, TRUE, &share[0], &lines[0]);
       _fit(l, FALSE, FALSE, 1.0, y);
-      const double sum = _straight(l, y, FALSE, &share[1], &lines[1]) + _straight(l, y, TRUE, &share[0], &lines[0]);
-      good = sum >= 0.3 && lines[0] + lines[1] >= 1 && fmax(share[0], share[1]) >= 0.4 && fabs(y[0]) <= MOST_TURNED;
+      const double flat = _straight(l, y, FALSE, &share[1], &lines[1]), tall = _straight(l, y, TRUE, &share[0], &lines[0]);
+      const double sum = flat + tall;
+      // the edges of a box seen from the side, or of a laptop, are not level. So turning far needs more
+      // to go by, and posts that stand upright have to stay so
+      good = sum >= 0.3 * fmax(1.0, fabs(y[0])) && as_it_was - tall <= 0.5 * flat && lines[0] + lines[1] >= 1
+        && fmax(share[0], share[1]) >= 0.4 && fabs(y[0]) <= MOST_TURNED;
       memcpy(x, y, sizeof(x));
     }
   }

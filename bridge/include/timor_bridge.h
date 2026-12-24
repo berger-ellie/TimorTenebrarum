@@ -252,6 +252,9 @@ typedef enum tt_crop_shape {
   TT_SHAPE_ORIGINAL, TT_SHAPE_ORIGINAL_SWAPPED, // as the photo, or that turned
   TT_SHAPE_FREE, TT_SHAPE_FIXED
 } tt_crop_shape;
+// how many times as long as wide a crop can be: in a small picture darktable never comes to
+// an end with less than one row of pixels
+enum { TT_LONGEST_SHAPE = 30 };
 
 /* The photo as it lies in its file; from tt_photo. */
 typedef struct tt_sheet {

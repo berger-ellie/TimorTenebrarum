@@ -193,6 +193,17 @@ static void screen_at(const char *text)
   }
   munmap((void *)content, size);
   unlink(path);
+  // straightening what a lens has bent can begin the whole photo's export at an odd column too
+  // (darktable-cli -d pipe tells), and correcting its dark corners makes the difference that
+  // noise reduction has there brighter. Without it the usual limits hold
+  if((inside[1] > most || inside[0] > half) && a.values[TT_LENS] == 1)
+  {
+    most = 25.0f;
+    half = 1.5f;
+    char without[400];
+    snprintf(without, sizeof(without), "%s%slens=0", text, text[0] ? " " : "");
+    screen_at(without);
+  }
   CHECK(inside[1] <= most && inside[0] <= half, "%s: %.2f steps away, half under %.2f", text, inside[1], inside[0]);
   printf("  %-50s half under %.2f, 999 of 1000 under %5.2f, at the rim %5.2f steps; export %4.1f s, memory %4.0f to %4.0f MB\n",
          text[0] ? text : "nothing", inside[0], inside[1], rim, took / 1000, before, highest);
