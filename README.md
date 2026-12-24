@@ -450,8 +450,8 @@ WORK_DIR=$WORK/deliver-test bridge/test/deliver-test.sh photo.nef
 ```
 
 In the app, `--export` tries recipes, borders, a watermark, HDR, names, pausing, trying again, edits that change meanwhile, a second process that
-is killed, and a photo whose file is gone, with the first photos of an import. `--export-leave 6 --kill` ends the app in the middle of
-a batch, and a start with `--exported 6` and the same report folder checks that every file is there once.
+is killed, and a photo whose file is gone, with the first photos of an import. `--export-leave 6 --kill` pauses a batch with one photo missing and ends the app in the
+middle, and a start with `--exported 6` and the same report folder checks that every file is there once.
 
 Editing, without a window: speed, memory, errors, exports. The program's own text lists
 its commands.

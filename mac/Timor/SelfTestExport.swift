@@ -255,32 +255,55 @@ extension SelfTest {
 
     // MARK: ends in the middle
 
-    /// Adds jobs for N photos and ends the app after a third of the files. Quits, or with
-    /// --kill ends the hard way. The next start with --exported N goes on.
+    /// Adds jobs for N photos, takes one of them away for a moment, pauses, and ends the app after a
+    /// third of the files. Quits, or with --kill ends the hard way. The next start with --exported N goes on.
     func leaveExporting(_ count: Int) async {
         library.filter = Filter()
-        let photos = Array(library.allShown.prefix(count)), full = recipe(.full, "Full quality", "Full"), web = recipe(.web, "Web", "Web")
-        check("\(count) photos", photos.count == count)
+        let photos = Array(library.allShown.prefix(count))
+        var full = recipe(.full, "Full quality", "Full"), web = recipe(.web, "Web with border", "Web")
+        web.border = .even
+        if count > 10 { full.fill(for: .print) } // as large, but forty TIFFs would need 10 GB
+        guard photos.count == count, count > 2 else { return check("\(count) photos", false) }
         queue.setRecipes([full, web])
         await go(.export)
+        let gone = photos[1].path, away = gone + ".away"
+        rename(gone, away)
         queue.add(photos, [full, web])
-        let enough = await wait(1200) { queue.jobs.reduce(0) { $0 + $1.count(.done) } >= count * 2 / 3 && queue.isBusy }
+        let start = CACurrentMediaTime()
+        check("one photo that is gone fails, the others go on", await wait(300) { queue.jobs[0].count(.failed) == 1 })
+        rename(away, gone)
+        func done() -> Int { queue.jobs.reduce(0) { $0 + $1.count(.done) } }
+        _ = await wait(1200) { done() >= count / 3 && queue.isBusy }
+        queue.setPaused(true)
+        let stopped = await wait(60) { !queue.isBusy }, before = done()
+        await pause(3)
+        check("a pause lets the photo that is being made end, and no other begins", stopped && done() == before && !queue.isBusy)
+        await pictureIfAsked("export-paused")
+        queue.setPaused(false)
+        let enough = await wait(1200) { done() >= count * 2 / 3 && queue.isBusy }
         check("a third is done, and one is being made", enough)
-        say("\(queue.jobs.reduce(0) { $0 + $1.count(.done) }) of \(count * 2) files when the app ends")
+        say("\(done()) of \(count * 2) files in \(text(CACurrentMediaTime() - start)) s when the app ends; the second process needed \(text(helperMemory)) MB at most")
     }
 
     func goOnExporting(_ count: Int) async {
         check("the jobs are there again: \(queue.jobs.map { "\($0.name) \($0.count(.done)) of \($0.files.count)" }.joined(separator: ", "))",
               queue.jobs.count == 2 && queue.jobs.allSatisfy { $0.files.count == count })
+        guard queue.jobs.count == 2 else { return }
         await go(.export)
         let start = CACurrentMediaTime(), left = queue.waiting
-        check("the export goes on by itself, and all \(count * 2) files are done" + troubles(queue.jobs),
-              await finished(1800) && queue.jobs.reduce(0) { $0 + $1.count(.done) } == count * 2)
+        check("the export goes on by itself, up to the photo that failed" + troubles(queue.jobs),
+              await finished(1800) && queue.jobs[0].count(.failed) == 1 && queue.jobs.reduce(0) { $0 + $1.count(.done) } == count * 2 - 1)
         if left > 0 { say("\(left) files in \(text(CACurrentMediaTime() - start)) s; the second process needed \(text(helperMemory)) MB at most") }
+        queue.retry(queue.jobs[0].id)
+        check("Try again makes the missing one, and all \(count * 2) files are done" + troubles(queue.jobs),
+              await finished() && queue.jobs.reduce(0) { $0 + $1.count(.done) } == count * 2)
         await pictureIfAsked("export-batch")
         let all = files()
         check("there are exactly \(count * 2) files, none twice and none unfinished", all.count == count * 2 && !all.contains { $0.contains(".timor-") || $0.contains(" 2.") })
-        check("every file opens and has its size", queue.jobs.flatMap(\.files).allSatisfy { picture(at: $0.output) != nil })
+        check("every file opens", queue.jobs.flatMap(\.files).allSatisfy { file in autoreleasepool { picture(at: file.output) != nil } })
+        check("the web versions have 2048 pixels and a white border", queue.jobs[1].files.allSatisfy { file in
+            autoreleasepool { picture(at: file.output).map { max($0.width, $0.height) == 2048 && (color($0, 2, 2).min() ?? 0) > 250 } ?? false }
+        })
         check("all photos count as exported", library.allShown.prefix(count).allSatisfy(\.exported))
     }
 }
