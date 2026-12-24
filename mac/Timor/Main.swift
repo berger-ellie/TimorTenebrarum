@@ -86,13 +86,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         test?.start()
     }
 
-    /// The build script writes these into Info.plist; the environment wins.
+    /// The build script writes these into Info.plist; the environment wins. An app that runs on its own
+    /// (mac/package.sh) has the engine inside, and its data in the user's own folder.
     private func folders() -> Engine.Folders {
         func value(_ key: String, _ variable: String) -> String {
             ProcessInfo.processInfo.environment[variable] ?? Bundle.main.object(forInfoDictionaryKey: key) as? String ?? ""
         }
-        let data = value("TimorDataDir", "TIMOR_DATA_DIR")
-        return .init(engine: value("TimorEngineDir", "TIMOR_ENGINE_DIR"), data: data,
+        var engine = value("TimorEngineDir", "TIMOR_ENGINE_DIR")
+        if !engine.isEmpty, !engine.hasPrefix("/"), let inside = Bundle.main.resourceURL {
+            engine = inside.appendingPathComponent(engine).path
+        }
+        let data = (value("TimorDataDir", "TIMOR_DATA_DIR") as NSString).expandingTildeInPath
+        return .init(engine: engine, data: data,
                      library: data.isEmpty ? "" : data + "/library.db")
     }
 
