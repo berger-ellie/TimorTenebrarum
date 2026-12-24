@@ -957,7 +957,10 @@ static picture_t _picture_with(tt_engine *e, const int order, const gboolean lig
         piece->enabled = FALSE;
       if(piece->module != only) continue;
       piece->enabled = TRUE;
-      if(mask) ((dt_develop_blend_params_t *)piece->blendop_data)->opacity = 100.0f; // what is selected, not how much it counts
+      if(!mask) continue;
+      dt_develop_blend_params_t *blend = piece->blendop_data;
+      blend->opacity = 100.0f; // what is selected, not how much it counts
+      blend->blur_radius = ADJUST_MASK_BLUR; // which the last picture for the view may have done without
     }
     dt_dev_pixelpipe_get_dimensions(&pipe, e->dev, pipe.iwidth, pipe.iheight,
                                     &pipe.processed_width, &pipe.processed_height);
