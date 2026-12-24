@@ -717,7 +717,8 @@ static _reason_t _next_render(const tt_engine *e, int *part)
   if(!e->ready[*part]) return _KEEP;
   if(e->step_ms[*part] == 0.0) return _TIME;
   // the next smaller size, in case steps get slower during the drag
-  if(*part == SMALLEST || e->step_ms[*part] < 0.4 * e->budget_ms || e->ready[*part + 1]) return _NOTHING;
+  if(*part == SMALLEST || e->step_ms[*part] < 0.4 * e->budget_ms || e->ready[*part + 1]
+     || adjust_uses_masks(e->adjust)) return _NOTHING;
   ++*part;
   return _KEEP;
 }
@@ -1150,8 +1151,13 @@ void tt_set_headroom(tt_engine *e, const float headroom)
 static gboolean _same(const tt_adjust *a, const tt_adjust *b, const int part)
 {
   if(part < TT_CONTROLS) return a->values[part] == b->values[part];
-  if(part >= TT_CONTROLS + TT_CURVES)
-    return !memcmp(&a->points[part - TT_CONTROLS - TT_CURVES], &b->points[part - TT_CONTROLS - TT_CURVES], sizeof(tt_point));
+  if(part >= TT_PART_RANGE(0)) return a->points[part - TT_PART_RANGE(0)].range == b->points[part - TT_PART_RANGE(0)].range;
+  if(part >= TT_PART_POINT(0))
+  {
+    tt_point p = a->points[part - TT_PART_POINT(0)], q = b->points[part - TT_PART_POINT(0)];
+    p.range = q.range = 0.0f;
+    return !memcmp(&p, &q, sizeof(p));
+  }
   const tt_shape *s = &a->curves[part - TT_CONTROLS], *t = &b->curves[part - TT_CONTROLS];
   const int count = CLAMP(s->count, 0, TT_CURVE_POINTS);
   return s->count == t->count && !memcmp(s->x, t->x, count * sizeof(float)) && !memcmp(s->y, t->y, count * sizeof(float));

@@ -48,6 +48,10 @@ float adjust_scale(const adjust_t *a);
 /* The module a part changes, as bridge_module() knows it. It may not be there yet. */
 void adjust_module(const adjust_t *a, const tt_adjust *values, int part, char name[64]);
 
+/* Whether a module uses another one's mask. Then darktable's cache only holds pictures
+ * of one size from there on. */
+gboolean adjust_uses_masks(const adjust_t *a);
+
 /* Where a copy with this name would come in the order, or 0 if there is none such. */
 int adjust_place(const adjust_t *a, const char *name);
 

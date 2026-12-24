@@ -14,6 +14,7 @@
  *   color      chroma and the color curves on fields of many colors
  *   points     point color: what it reaches, and that several add up
  *   gray       black and white after the color curves
+ *   speed PHOTO   how long each drag takes
  *   look "VALUES" PHOTO OUT.pfm   one picture, VALUES as in the library
  */
 
@@ -561,6 +562,109 @@ static void last_gray(void)
   }
 }
 
+/* ------------------------------------------------------------------ speed */
+
+#define MOVES 40
+static int compare(const void *a, const void *b)
+{
+  const double d = *(const double *)a - *(const double *)b;
+  return d < 0 ? -1 : d > 0;
+}
+
+/* one drag of a curve's point, or of a point color's slider */
+static void drag(const char *what, const tt_adjust *from, const int part)
+{
+  tt_adjust a = *from;
+  double took[MOVES];
+  const bool point = part >= TT_PART_POINT(0), range = part >= TT_PART_RANGE(0);
+  const int which = range ? part - TT_PART_RANGE(0) : point ? part - TT_PART_POINT(0) : part - TT_CONTROLS;
+  if(point && a.points[which].state == TT_NO_POINT) a.points[which] = (tt_point){ TT_POINT_ON, 0.12f * which + 0.05f, 0.008f, 0.008f, 0, 0, 20, 60 };
+  set(&a);
+  tt_focus_control(e, part); // the pointer is over it
+  tt_wait(e);
+  if(getenv("DEBUG")) printf("DRAG\n");
+  tt_drag_began(e);
+  int smaller = 0;
+  for(int k = 0; k < MOVES; k++)
+  {
+    const float y = 0.2f + 0.3f * (k + 1) / MOVES;
+    if(range) a.points[which].range = 100 * y;
+    else if(point) a.points[which].light = 100 * y;
+    else if(which <= TT_CURVE_CHROMA) a.curves[which] = SHAPE(0, 0, 0.35, y, 1, 1);
+    else a.curves[which] = SHAPE(0.2, 0, 0.35, y, 0.5, 0);
+    const double t = now_ms();
+    tt_set_adjust(e, photo.id, &a);
+    tt_wait(e);
+    took[k] = now_ms() - t;
+    smaller += last->reduced;
+  }
+  const double first = took[0], ended = now_ms();
+  tt_drag_ended(e);
+  tt_wait(e);
+  const double sharp = now_ms() - ended;
+  qsort(took, MOVES, sizeof(double), compare);
+  int slow = 0;
+  for(int k = 0; k < MOVES; k++) slow += took[k] >= 100;
+  char name[32];
+  if(point) snprintf(name, sizeof(name), "%s %d", range ? "range" : "point color", which + 1);
+  else snprintf(name, sizeof(name), "%s", NAMES[which]);
+  printf("  %-6s %-14s first %4.0f  median %3.0f  95 of 100 %3.0f  worst %4.0f ms  over 100: %2d  smaller %2d  sharp after %4.0f\n",
+         what, name, first, took[MOVES / 2], took[(int)(MOVES * 0.95) - 1], took[MOVES - 1], slow, smaller, sharp);
+}
+
+static void speed(const char *path)
+{
+  const char *kinds = getenv("SCOPES"); // as many as the window shows: 1 + 2 + 4
+  tt_set_view(e, &(tt_view){ 2400, 1600, 0, 0.5, 0.5 });
+  tt_set_scopes(e, kinds ? atoi(kinds) : 0);
+  if(!open_photo(path)) { failures++; return; }
+  printf("%s in %d x %d, scopes %s\n", strrchr(path, '/') ? strrchr(path, '/') + 1 : path, last->shown_width, last->shown_height, kinds ? kinds : "0");
+  const char *only = getenv("ONLY"); // one part, heavy
+  for(int heavy = only != NULL; heavy < 2; heavy++)
+  {
+    tt_adjust a = photo.start;
+    if(heavy)
+    {
+      // everything that comes before and after it as well
+      a.values[TT_TONE] = TT_FILMIC;
+      a.values[TT_HIGHLIGHTS] = -40; a.values[TT_SHADOWS] = 40; a.values[TT_VIBRANCE] = 20;
+      a.values[TT_SHADOWS_STRENGTH] = 20; a.values[TT_SOFTNESS] = 40;
+      for(int c = 0; c < TT_CURVES; c++) a.curves[c] = c <= TT_CURVE_CHROMA ? SHAPE(0, 0, 0.3, 0.25, 1, 1) : SHAPE(0.2, 0, 0.3, 0.2, 0.4, 0);
+      for(int p = 0; p < 4; p++) a.points[p] = (tt_point){ TT_POINT_ON, 0.12f * p + 0.05f, 0.008f, 0.008f, 20, 20, 10, 60 };
+    }
+    if(only) drag("heavy", &a, TT_CONTROLS + atoi(only));
+    for(int part = TT_CONTROLS; !only && part < TT_PARTS; part++)
+      if(part <= TT_PART_POINT(0) || part == TT_PART_POINT(3) || part == TT_PART_RANGE(0) || part == TT_PART_RANGE(3) || (heavy && part == TT_PART_POINT(7)))
+        drag(heavy ? "heavy" : "light", &a, part);
+  }
+  if(only) return;
+  // how much each point color costs
+  printf("  drag of the last of n point colors, median:");
+  for(int n = 1; n <= TT_POINTS; n++)
+  {
+    tt_adjust a = photo.start;
+    for(int p = 0; p < n; p++) a.points[p] = (tt_point){ TT_POINT_ON, 0.12f * p + 0.05f, 0.008f, 0.008f, 20, 20, 10, 60 };
+    set(&a);
+    tt_focus_control(e, TT_PART_POINT(0));
+    tt_wait(e);
+    tt_drag_began(e);
+    double took[20];
+    for(int k = 0; k < 20; k++)
+    {
+      a.points[0].turn = k; // the first one, so that all others have to work as well
+      const double t = now_ms();
+      tt_set_adjust(e, photo.id, &a);
+      tt_wait(e);
+      took[k] = now_ms() - t;
+    }
+    tt_drag_ended(e);
+    tt_wait(e);
+    qsort(took, 20, sizeof(double), compare);
+    printf("  %d: %.0f%s", n, took[10], last->reduced ? "" : "");
+  }
+  printf(" ms\n");
+}
+
 /* ------------------------------------------------------------------ main */
 
 static bool values_from(const char *text, tt_adjust *a)
@@ -644,7 +748,7 @@ int main(int argc, char **argv)
   snprintf(config, sizeof(config), "%s/config", argv[2]);
   snprintf(cache, sizeof(cache), "%s/cache", argv[2]);
   snprintf(work, sizeof(work), "%s", argv[3]);
-  const char *options[] = { "--conf", "plugins/imageio/format/tiff/bpp=32", NULL };
+  const char *options[] = { "--conf", "plugins/imageio/format/tiff/bpp=32", getenv("DEBUG") ? "-d" : NULL, getenv("DEBUG"), NULL };
   const tt_config settings = { .engine_dir = argv[1], .config_dir = config, .cache_dir = cache, .options = options,
                                .library = ":memory:" };
   const tt_callbacks callbacks = { .started = on_started, .opened = on_opened, .frame = on_frame, .saved = on_saved,
@@ -660,6 +764,7 @@ int main(int argc, char **argv)
     else if(!strcmp(argv[k], "tone")) tone();
     else if(!strcmp(argv[k], "color")) colors();
     else if(!strcmp(argv[k], "points")) points();
+    else if(!strcmp(argv[k], "speed") && k + 1 < argc) speed(argv[++k]);
     else if(!strcmp(argv[k], "gray")) last_gray();
     else if(!strcmp(argv[k], "look") && k + 3 < argc) { look_at(argv[k + 1], argv[k + 2], argv[k + 3]); k += 3; }
     else { printf("unknown suite %s\n", argv[k]); failures++; }

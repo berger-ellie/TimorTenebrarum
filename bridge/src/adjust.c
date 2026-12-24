@@ -1004,8 +1004,14 @@ gboolean adjust_apply(adjust_t *a, const tt_adjust *values)
 static _which_t _which(const adjust_t *a, const tt_adjust *values, const int part)
 {
   tt_adjust v;
-  if(part >= TT_CONTROLS + TT_CURVES)
-    return POINTS + part - TT_CONTROLS - TT_CURVES;
+  if(part >= TT_PART_RANGE(0))
+  {
+    // the first point color finds its range itself, see _blending()
+    _effective(a, values, &v);
+    const int p = part - TT_PART_RANGE(0);
+    return _points_on(&v, p) ? SELECT + p : POINTS + p;
+  }
+  if(part >= TT_PART_POINT(0)) return POINTS + part - TT_PART_POINT(0);
   if(part >= TT_CONTROLS)
     switch((tt_curve)(part - TT_CONTROLS))
     {
@@ -1042,6 +1048,13 @@ void adjust_module(const adjust_t *a, const tt_adjust *values, const int part, c
 {
   char full[64];
   g_strlcpy(name, _name(_which(a, values, part), full), 64);
+}
+
+gboolean adjust_uses_masks(const adjust_t *a)
+{
+  for(int k = SELECT; k < SELECT + TT_POINTS; k++)
+    if(a->original[k].module && a->original[k].module->enabled) return TRUE;
+  return FALSE;
 }
 
 int adjust_place(const adjust_t *a, const char *name)

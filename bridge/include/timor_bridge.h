@@ -182,10 +182,11 @@ typedef struct tt_adjust {
   tt_point points[TT_POINTS];
 } tt_adjust;
 
-/* A part of the adjustments: a tt_control, or one of these two. */
+/* A part of the adjustments: a tt_control, or one of these. */
 #define TT_PART_CURVE(curve) (TT_CONTROLS + (int32_t)(curve))
-#define TT_PART_POINT(number) (TT_CONTROLS + TT_CURVES + (int32_t)(number))
-#define TT_PARTS (TT_CONTROLS + TT_CURVES + TT_POINTS)
+#define TT_PART_POINT(number) (TT_PART_CURVE(TT_CURVES) + (int32_t)(number)) // what it does
+#define TT_PART_RANGE(number) (TT_PART_POINT(TT_POINTS) + (int32_t)(number)) // and to which colors
+#define TT_PARTS TT_PART_RANGE(TT_POINTS)
 
 /* What the engine has to say about one curve of the open photo. */
 typedef struct tt_curve_photo {
