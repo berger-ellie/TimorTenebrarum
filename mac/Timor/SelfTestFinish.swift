@@ -42,7 +42,8 @@ extension SelfTest {
         await pause(0.3)
         let before = await brightnessOfColors()
         editor.addLUT(broken)
-        check("a broken file is explained: \(editor.lutProblem ?? "")", await wait(5) { editor.lutProblem != nil } && editor.adjust.lut.isEmpty)
+        let isExplained = await wait(5) { editor.lutProblem != nil }
+        check("a broken file is explained: \(editor.lutProblem ?? "")", isExplained && editor.adjust.lut.isEmpty)
         await pictureIfAsked("finish-problem")
         editor.addLUT(file)
         check("a LUT is used, and the text is gone", await wait(5) { !editor.adjust.lut.isEmpty } && editor.lutProblem == nil)
@@ -95,6 +96,7 @@ extension SelfTest {
                 editor.change { for (_, control, to) in Self.sliders { $0[control] = to }; $0[TT_WHITE_CHOSEN] = 1 }
                 _ = await ready()
             }
+            await pause(0.5)
             say(state == "one" ? "\nonly the slider in use:" : state == "all" ? "\nevery slider in use:" : "\nonly the slider in use, at 100 %:")
             var every: [Double] = []
             for (name, control, _) in Self.sliders where all.contains(where: { $0.controls.contains(control) }) && wants(name) {
