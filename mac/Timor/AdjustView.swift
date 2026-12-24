@@ -179,7 +179,7 @@ private struct AdjustSidebar: View {
     var body: some View {
         GeometryReader { area in
             VStack(spacing: 0) {
-                ScopesView(scopes: editor.scopes, height: min(max(area.size.height * 0.16, 80), 140))
+                ScopesView(scopes: editor.scopes, clipping: editor.clipping, height: min(max(area.size.height * 0.16, 80), 140))
                 Rectangle().fill(Color.border).frame(height: 1)
                 LookButtons(library: library).padding(.horizontal, 14).padding(.vertical, 9)
                 Rectangle().fill(Color.border).frame(height: 1)

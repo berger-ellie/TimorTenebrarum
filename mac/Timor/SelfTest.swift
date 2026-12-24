@@ -252,6 +252,7 @@ final class SelfTest: NSObject {
         if options["--stage"] != nil { await stage() }
         if let file = options["--adjusted"] { await afterRestart(file) }
         if options["--adjust"] != nil { await adjusting() }
+        if options["--clipping"] != nil { await clipping() }
         if options["--adjust-files"] != nil { await odd() }
         if options["--curves"] != nil { await curving() }
         if options["--curves-speed"] != nil { await curveSpeed() }

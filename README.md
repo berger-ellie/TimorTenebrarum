@@ -37,8 +37,8 @@ written.
 
 Keys in all views: 0 to 5 for stars, X to reject, Delete to remove from the
 library (never from the disk), Cmd+T to add a tag, Cmd+F to search, Cmd+Z to
-undo. In the large views also Z or a click for 100 %, and P for focus peaking;
-in Compare, F makes the challenger the favorite.
+undo. In the large views also Z or a click for 100 %, P for focus peaking and J for
+"Show clipping"; in Compare, F makes the challenger the favorite.
 
 With several photos selected in the grid, Single and Compare go through those
 only. Zoom and position are the same for all photos on screen, and stay when
@@ -88,6 +88,7 @@ several. Every change is stored at once.
 | ← → | the photo before, the next one |
 | Z, or a click on the photo | 100 % and back; drag or scroll to move it |
 | O | the original and back |
+| J | show clipping |
 | C, and Return when done | crop |
 | Shift+Cmd+C, Shift+Cmd+V, Shift+Cmd+R | copy the look, paste it, reset all |
 | Cmd+Z, Shift+Cmd+Z | undo and redo; one drag is one step |
@@ -121,6 +122,9 @@ curve more room. The gray shape behind it is the photo's own histogram on the sa
 
 **Point color.** "Pick a color", then a click in the photo, makes a swatch with the color's name.
 There can be eight. While the pointer is over Range, everything it leaves alone is gray.
+
+**Show clipping** paints red what is too bright and blue what is too dark to have any detail left, in Culling, Adjust and Edit. It goes by the
+finished picture, with everything that was changed, and never gets into a file or a small picture.
 
 **LUTs.** "Choose a file…" takes a `.cube` file, or a `.png` that is a Hald CLUT. The app
 keeps a copy of its own in the data folder (`config/luts/`), so the look stays if the file is moved.
@@ -286,6 +290,15 @@ files (`src/libs/scopes/`), which the bridge compiles without changes. When noth
 show darktable's own preview picture, as in darktable; during a drag they show the
 picture on screen. In HDR the scales use the PQ curve up to 16 times white,
 and white is marked.
+
+"Show clipping" has the limits of darktable's own warning in its mode "any RGB channel": too bright is a pixel with
+red, green or blue at 99.99 %, and too dark is one with all three at 12.69 stops under white, in sRGB. darktable starts with
+"full gamut", which also marks strong colors that are not bright at all. The bridge notes it for each pixel when it cuts the
+finished picture for the screen, in the fourth value, and the window paints it. In HDR white is not the limit, but the
+brightest that the picture can have: where Smooth and AgX end on this screen, or without a tone mapping what an HDR file can
+hold. Filmic, a film and a LUT end at white in HDR, too. Smooth comes close to its end but hardly ever reaches it, so little is
+marked with it even in a very bright photo; the same goes for darktable's warning.
+Culling looks at the picture that it shows. For a photo without changes that is the camera's own, which can be brighter or darker than the one in Adjust.
 
 ## Edit
 
@@ -599,6 +612,14 @@ undoes, stops and resets. One suite at a time, then its photos; `lens` and `choo
 $BUILD_DIR/frame_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder paste photo.nef other.nef
 ```
 
+Show clipping, compared with darktable's own warning pixel by pixel, and in HDR. The first run writes darktable's pictures into the work folder:
+
+```sh
+TIMOR_CLIPPING=1 $BUILD_DIR/clipping_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder photo.nef
+$BUILD_DIR/clipping_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder photo.nef
+```
+
+In the app, `--clipping` tries it in Adjust and Edit, and measures a drag with and without it.
 In the app, `--frame` crops, turns and straightens with the mouse, `--frame-speed` measures that, `--lens` chooses lenses, `--looks` copies and pastes, and
 `--looks-many 500` does it with 500 photos and watches the window meanwhile.
 

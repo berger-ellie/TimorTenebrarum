@@ -322,7 +322,7 @@ extension SelfTest {
     // MARK: speed
 
     /// A drag of this slider to and fro, as the mouse would do it.
-    private func measure(_ name: String, _ control: tt_control, around middle: Float, by reach: Float) async -> [Double] {
+    func measure(_ name: String, _ control: tt_control, around middle: Float, by reach: Float) async -> [Double] {
         guard let track = track(name) else { check("slider \(name) is there", false); return [] }
         track.scrollToVisible(track.bounds); await pause(0.1)
         editor.focus(control); await pause(0.4)
@@ -340,7 +340,7 @@ extension SelfTest {
         _ = await ready()
     }
 
-    private func fast(_ times: [Double]) {
+    func fast(_ times: [Double]) {
         let good = times.filter { $0 < 100 }.count
         check("mouse to screen under 100 ms for \(good) of \(times.count) changes", Double(good) > Double(times.count) * 0.98)
     }

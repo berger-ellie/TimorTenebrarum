@@ -27,6 +27,13 @@ final class Frame {
         tt_frame_brightness(raw, &highest, &share)
         return (highest, share)
     }
+
+    /// How much of it is too bright and too dark to have any detail.
+    func clipped() -> (bright: Double, dark: Double) {
+        var bright = 0.0, dark = 0.0
+        tt_frame_clipped(raw, &bright, &dark)
+        return (bright, dark)
+    }
 }
 
 /// A photo in the library.

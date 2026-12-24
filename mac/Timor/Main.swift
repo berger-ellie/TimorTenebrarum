@@ -167,6 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 item("Remove from library", #selector(removePhotos), "\u{8}", [])])
         menu("View", Library.Mode.allCases.enumerated().map { k, mode in item(mode.rawValue, #selector(setMode), "\(k + 1)", tag: k) }
              + [.separator(), item("100%", #selector(toggleZoom), "z", []), item("Focus peaking", #selector(togglePeaking), "p", []),
+                item("Show clipping", #selector(toggleClipping), "j", []),
                 item("Show original", #selector(toggleOriginal), "o", []), item("Crop", #selector(toggleCrop), "c", []),
                 item("Row of photos", #selector(toggleStrip)),
                 .separator(), item("Show rejected", #selector(toggleRejected)), item("Move on after marking", #selector(toggleMovesOn))])
@@ -216,6 +217,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func toggleCrop() { library.editor.setCropping(!library.editor.isCropping) }
     @objc private func toggleStrip() { library.editor.showsStrip.toggle() }
     @objc private func togglePeaking() { library.showsPeaking.toggle() }
+    @objc private func toggleClipping() { library.editor.clipping.toggle() }
     @objc private func setStars(_ item: NSMenuItem) { library.mark(.stars(item.tag)) }
     @objc private func reject() { library.mark(.reject) }
     @objc private func setLabel(_ item: NSMenuItem) { Photo.Label(rawValue: item.tag).map { library.mark(.label($0)) } }
@@ -272,6 +274,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(toggleZoom):
             item.state = library.zoom.isFit ? .off : .on
             return culling && library.mode != .grid
+        case #selector(toggleClipping):
+            item.state = editor.clipping.isShown ? .on : .off
+            return adjusting || culling && library.mode != .grid
         case #selector(togglePeaking):
             item.state = library.showsPeaking ? .on : .off
             return culling && library.mode != .grid
