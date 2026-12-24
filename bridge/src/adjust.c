@@ -725,12 +725,18 @@ static void _range(dt_develop_blend_params_t *b, const int channel, const float 
   b->blendif |= 1u << channel;
 }
 
+/* In pixels of the photo: so that noise does not decide for each pixel whether it
+ * belongs. A mask that follows the photo's edges (feathering) leaves a seam of the
+ * old color around things, and makes a drag step take twice as long. */
+#define MASK_BLUR 4.0f
+
 /* Which colors a point color reaches: those with a hue close enough, that are not much
  * less colorful, and not much darker or brighter. A larger range is wider in all
  * three. */
 static void _reach(dt_develop_blend_params_t *b, const tt_point *p)
 {
   const float r = p->range / 100.0f;
+  b->blur_radius = MASK_BLUR;
   b->mask_mode = DEVELOP_MASK_ENABLED | DEVELOP_MASK_CONDITIONAL;
   b->blend_cst = DEVELOP_BLEND_CS_RGB_SCENE;
   b->blendif = 0;
@@ -756,7 +762,7 @@ static void _reach(dt_develop_blend_params_t *b, const tt_point *p)
   const float least = 0.00105f, c = fmaxf(p->chroma, 0.0005f), j = p->lightness;
   // where something of this color is out of focus against something dark, the edge is
   // darker and paler: it must fade out slowly, or a rim of the old color stays
-  const float from = c * (0.4f - 0.36f * r), to = fmaxf(c * (0.75f - 0.5f * r), from + least);
+  const float from = c * 0.25f * powf(1.0f - r, 2.5f), to = fmaxf(c * (0.9f - 0.65f * r * r), from + least);
   const float until = fmaxf(c * (1.25f + 2.5f * r), to + 0.0001f);
   _range(b, DEVELOP_BLENDIF_Cz_in, from, to, r > 0.9f ? 1.0f : until, r > 0.9f ? 1.0f : until + fmaxf(c * (0.4f + 2.0f * r), least));
   const float dark = j * fmaxf(0.3f - 0.9f * r, 0.0f), bright = j * (1.35f + 3.0f * r);
@@ -790,6 +796,7 @@ static void _blending(const adjust_t *a, const _which_t which, const tt_adjust *
     b->mask_mode = DEVELOP_MASK_ENABLED | DEVELOP_MASK_CONDITIONAL;
     b->blend_cst = DEVELOP_BLEND_CS_LAB;
     b->blendif = 0;
+    b->blur_radius = MASK_BLUR;
     _range(b, DEVELOP_BLENDIF_C_in, CURVES_GRAY / whole, CURVES_COLORFUL / whole, 1.0f, 1.0f);
   }
   else if(which >= SELECT && which < SELECT + TT_POINTS)

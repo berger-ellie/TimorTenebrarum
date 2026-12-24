@@ -889,6 +889,7 @@ static bool values_from(const char *text, tt_adjust *a)
       // at a place in the photo: "point-1=0.5,0.4,TURN,SATURATION,LIGHT,RANGE"
       if(sscanf(is, "%f,%f,%f,%f,%f,%f", &x, &y, &p->turn, &p->saturation, &p->light, &p->range) == 6)
       {
+        set(a); // not what the photo was left with
         tt_find_color(e, x, y);
         tt_wait(e);
         p->state = TT_POINT_ON;
