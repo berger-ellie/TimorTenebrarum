@@ -1209,6 +1209,7 @@ const char *library_begin(library_t *l)
   sqlite3_exec(_db(), "PRAGMA main.journal_mode = WAL; PRAGMA main.synchronous = NORMAL;"
                       "PRAGMA data.journal_mode = WAL; PRAGMA data.synchronous = NORMAL",
                NULL, NULL, NULL);
+  looks_correct_half();
   looks_correct_unchanged();
   looks_correct_areas();
   looks_correct_first();

@@ -1,0 +1,114 @@
+An image that is loaded never loses a part of its edits.
+
+Why: whenever darktable loads an image, for the view, a thumbnail or an export, it deletes
+the image's history in the library and writes it back entry by entry. When it is loaded for
+the first time, it is marked as done before the entries of its presets are written. None of
+that was one transaction. When the program was stopped in between (forced to quit, or the
+computer lost power), the image was left with only a part of its history. In our tests that
+took 2 to 15 ms for each image, and 2 of 40 forced quits while many images were loaded hit it.
+
+- All that dt_dev_read_history_ext() writes is one transaction now, so the library has either
+  the image from before or the one from after. The transaction inside of it was only there
+  for speed.
+- Two threads share the connection to the database, and darktable counts how many transactions
+  are open. Counting and BEGIN or COMMIT were two steps, so a thread could begin one between the
+  last count and the COMMIT, and then write without any.
+
+diff --git a/src/common/database.c b/src/common/database.c
+index 30f0812a7..393bba415 100644
+--- a/src/common/database.c
++++ b/src/common/database.c
+@@ -60,6 +60,8 @@
+ #define MAX_NESTED_TRANSACTIONS 5
+ /* transaction id */
+ static dt_atomic_int _trxid;
++// counting a transaction and what it does to the database are one step for other threads
++G_LOCK_DEFINE_STATIC(_trxid);
+ 
+ typedef struct dt_database_t
+ {
+@@ -5848,6 +5850,7 @@ gchar *dt_database_get_most_recent_snap(const char* db_filename)
+ //
+ void dt_database_start_transaction(const dt_database_t *db)
+ {
++  G_LOCK(_trxid);
+   const int trxid = dt_atomic_add_int(&_trxid, 1);
+ 
+   // if top level a simple unamed transaction is used BEGIN / COMMIT / ROLLBACK
+@@ -5878,10 +5881,12 @@ void dt_database_start_transaction(const dt_database_t *db)
+     dt_print(DT_DEBUG_ALWAYS,
+              "[dt_database_start_transaction] more than %d nested transaction",
+              MAX_NESTED_TRANSACTIONS);
++  G_UNLOCK(_trxid);
+ }
+ 
+ void dt_database_release_transaction(const dt_database_t *db)
+ {
++  G_LOCK(_trxid);
+   const int trxid = dt_atomic_sub_int(&_trxid, 1);
+ 
+   if(trxid <= 0)
+@@ -5906,10 +5911,12 @@ void dt_database_release_transaction(const dt_database_t *db)
+              trxid);
+   }
+ #endif
++  G_UNLOCK(_trxid);
+ }
+ 
+ void dt_database_rollback_transaction(const dt_database_t *db)
+ {
++  G_LOCK(_trxid);
+   const int trxid = dt_atomic_sub_int(&_trxid, 1);
+ 
+   if(trxid <= 0)
+@@ -5934,6 +5941,7 @@ void dt_database_rollback_transaction(const dt_database_t *db)
+              trxid);
+   }
+ #endif
++  G_UNLOCK(_trxid);
+ }
+ 
+ // clang-format off
+diff --git a/src/develop/develop.c b/src/develop/develop.c
+index b74b55d59..0be4134b0 100644
+--- a/src/develop/develop.c
++++ b/src/develop/develop.c
+@@ -2427,9 +2427,6 @@ static void _dev_merge_history(dt_develop_t *dev,
+                                   "UPDATE memory.history SET num=?1 WHERE rowid=?2",
+                                   -1, &stmt, NULL);
+ 
+-      // let's wrap this into a transaction, it might make it a little faster.
+-      dt_database_start_transaction(darktable.db);
+-
+       for(GList *r = rowids; r; r = g_list_next(r))
+       {
+         DT_DEBUG_SQLITE3_CLEAR_BINDINGS(stmt);
+@@ -2442,8 +2439,6 @@ static void _dev_merge_history(dt_develop_t *dev,
+         v++;
+       }
+ 
+-      dt_database_release_transaction(darktable.db);
+-
+       g_list_free(rowids);
+ 
+       // advance the current history by cnt amount, that is, make space
+@@ -2522,6 +2517,11 @@ void dt_dev_read_history_ext(dt_develop_t *dev,
+ 
+   dt_lock_image(imgid);
+ 
++  // all or nothing: the history is deleted and written back below, and an image
++  // counts as done before its presets are in there. Whoever is stopped in between
++  // would leave it without a part of its edits
++  dt_database_start_transaction(darktable.db);
++
+   dt_dev_undo_start_record(dev);
+ 
+   int auto_apply_modules_count = 0;
+@@ -3003,6 +3003,7 @@ void dt_dev_read_history_ext(dt_develop_t *dev,
+   }
+ 
+   end_rh:
++  dt_database_release_transaction(darktable.db);
+   dt_unlock_image(imgid);
+ }
+ 

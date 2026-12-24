@@ -123,6 +123,7 @@ static dt_imgid_t _copy_photo(const dt_imgid_t from)
     "version", "(SELECT MAX(o.version) + 1 " OF_FILE ")", "max_version", "(SELECT MAX(o.version) + 1 " OF_FILE ")",
     "export_timestamp", "-1", "print_timestamp", "-1", "change_timestamp", "-1", NULL };
   library_lock_database();
+  dt_database_start_transaction(darktable.db); // the other thread may be loading a photo
   gboolean good = sqlite3_exec(_db(), "SAVEPOINT timor_version", NULL, NULL, NULL) == SQLITE_OK;
   good = good && _copy("images", "id", NULL, instead, from, NO_IMGID) && sqlite3_changes(_db()) == 1;
   const dt_imgid_t to = good ? sqlite3_last_insert_rowid(_db()) : NO_IMGID;
@@ -140,6 +141,7 @@ static dt_imgid_t _copy_photo(const dt_imgid_t from)
   sqlite3_finalize(stmt);
   if(!good) sqlite3_exec(_db(), "ROLLBACK TO timor_version", NULL, NULL, NULL);
   good = sqlite3_exec(_db(), "RELEASE timor_version", NULL, NULL, NULL) == SQLITE_OK && good;
+  dt_database_release_transaction(darktable.db);
   library_unlock_database();
   return good ? to : NO_IMGID;
 }
