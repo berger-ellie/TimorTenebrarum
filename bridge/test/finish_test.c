@@ -156,17 +156,23 @@ static void screen_at(const char *text)
   if(!content || sscanf(content, "PF %d %d", &width, &height) != 2) { failures++; printf("  WRONG  no export\n"); return; }
   const float *file = (const float *)(content + size - (off_t)width * height * 12);
   float inside[2] = { 0, 0 }, rim = 0;
+  // noise reduction goes by the contrast of what it gets, which is the view here and the
+  // whole photo in the export: see the known limits in the README
+  const float most = a.values[TT_NOISE] > 0 ? 3.0f : 2.0f;
   // also the corners, and places right between two pixels
   static const float places[][2] = { { 0.5, 0.5 }, { 0.2, 0.3 }, { 0.8, 0.75 }, { 0, 1 }, { 1, 0 }, { 0.3, 0.7 }, { 0.6, 0.4 } };
   for(size_t k = 0; k < sizeof(places) / sizeof(*places); k++)
   {
     tt_set_view(e, &(tt_view){ 1500, 1000, 1, places[k][0], places[k][1] });
     tt_wait(e);
-    against(file, width, height, inside, &rim);
+    float here[2] = { 0, 0 };
+    against(file, width, height, here, &rim);
+    if(verbose || here[1] > most) printf("    at %.1f, %.1f: 999 of 1000 under %.2f\n", places[k][0], places[k][1], here[1]);
+    for(int i = 0; i < 2; i++) inside[i] = fmaxf(inside[i], here[i]);
   }
   munmap((void *)content, size);
   unlink(path);
-  CHECK(inside[1] <= 2.0f, "%s: %.2f steps away", text, inside[1]);
+  CHECK(inside[1] <= most, "%s: %.2f steps away", text, inside[1]);
   printf("  %-50s half under %.2f, 999 of 1000 under %5.2f, at the rim %5.2f steps; export %4.1f s, memory %4.0f to %4.0f MB\n",
          text[0] ? text : "nothing", inside[0], inside[1], rim, took / 1000, before, highest);
 }

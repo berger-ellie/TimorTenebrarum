@@ -471,6 +471,9 @@ events that only the app gets, writes a report, and closes.
 - Survey shows at most 24 photos.
 - Next to the edge of the view at 100 %, Texture and Clarity can be up to one of 256 steps different from
   the export, because the photo beyond the edge is only looked at as far as needed.
+- With Noise reduction, the view at 100 % is not exactly the export: 999 of 1000 pixels are less than 1.6 of 256
+  steps away, or 2.4 together with the other steps, and half of them less than 0.2. Nobody can see that. darktable
+  sets the strength by the contrast of the picture it works on, which is the view here and the whole photo there.
 - Noise reduction is as good as darktable's measurements of the camera. The same number does about half
   as much for some cameras as for others.
 - Noise reduction at 100 makes very fine foliage a little patchy. About 50 is better for it.
