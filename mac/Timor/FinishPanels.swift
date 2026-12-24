@@ -93,7 +93,7 @@ private struct LUTPart: View {
             note("The app’s copy of this LUT is gone, so the photo shows without it. Choose the file again.")
         } else if !name.isEmpty {
             ControlSlider(editor: editor, name: "Strength", control: TT_LUT_STRENGTH, help: "0 leaves the photo as it is.", spoken: "LUT: strength")
-            if editor.isHDR { note("LUTs are SDR only: with one, highlights are no brighter than normal white.") }
+            if editor.isHDR { note("LUTs are SDR only: this one brings highlights down to normal white.") }
         }
     }
 

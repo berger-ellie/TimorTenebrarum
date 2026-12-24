@@ -14,6 +14,7 @@
  *   screen PHOTO [VALUES]   whether the view at 100 % is the same as the export, with each control at a strong
  *                 setting or only with VALUES; and how long the export takes and how much memory
  *   lut PHOTO     files that can be used and others, the copy, and the strength
+ *   hdr PHOTO     what each step leaves of the highlights above white; needs HEADROOM
  *   save "VALUES" PHOTO OUT.tif OUT.xmp   an export and its settings, for darktable-cli
  */
 
@@ -382,6 +383,34 @@ static void luts(const char *path)
   for(int k = 0; k < 3; k++) tt_frame_release(looks[k]);
 }
 
+static void above_white(const char *path)
+{
+  static const char *steps[] = { "", "texture=60", "clarity=60", "clarity=-60", "dehaze=50", "dehaze=-50", "noise=80", "sharpness=80", "grain=60",
+                                 "vignette=60", "vignette=-60" };
+  if(!open_photo(path)) { failures++; return; }
+  printf("%s, brighter than white\n", photo.camera);
+  float start = 0;
+  double share = 0;
+  for(size_t k = 0; k < sizeof(steps) / sizeof(*steps); k++)
+  {
+    char text[100];
+    snprintf(text, sizeof(text), "hdr=1 exposure=2.5 %s", steps[k]);
+    tt_adjust a = photo.start;
+    if(!values_from(text, &a)) failures++;
+    set(&a);
+    float most;
+    double above;
+    tt_frame_brightness(last, &most, &above);
+    if(!k) { start = most; share = above; }
+    bool numbers = true;
+    for(int y = 0; y < last->height; y++)
+      for(int x = 0; x < 4 * last->width; x++)
+        numbers = numbers && isfinite(((const __fp16 *)((const char *)last->pixels + y * last->bytes_per_row))[x]);
+    printf("  %-16s up to %.2f times white, %.1f %% of the photo above it\n", steps[k][0] ? steps[k] : "nothing", most, 100 * above);
+    CHECK(numbers && most > 0.6 * start && above > 0.4 * share, "%s keeps the highlights", steps[k]);
+  }
+}
+
 static void save(const char *text, const char *path, const char *tif, const char *xmp)
 {
   if(!open_photo(path)) { failures++; return; }
@@ -431,6 +460,7 @@ int main(int argc, char **argv)
       k += 1 + own;
     }
     else if(!strcmp(argv[k], "lut") && k + 1 < argc) luts(argv[++k]);
+    else if(!strcmp(argv[k], "hdr") && k + 1 < argc) above_white(argv[++k]);
     else if(!strcmp(argv[k], "save") && k + 4 < argc) { save(argv[k + 1], argv[k + 2], argv[k + 3], argv[k + 4]); k += 4; }
     else { printf("unknown suite %s\n", argv[k]); failures++; }
   }
