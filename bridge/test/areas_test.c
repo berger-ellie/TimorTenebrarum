@@ -816,24 +816,26 @@ static void clip(float rgb[3])
   memcpy(rgb, out, sizeof(out));
 }
 
-/* The mean of each of these parts of a picture. A part with colors at the limit of
-   what the screen shows is -1: a file cuts them off in another way. */
+/* The mean of each of these parts of a picture. A part with more than a few colors at the
+   limit of what the screen shows is -1: a file cuts them off in another way. */
 static void cells(grid means[3])
 {
+  static int limits[ROWS][COLUMNS];
   memset(means, 0, 3 * sizeof(grid));
+  memset(limits, 0, sizeof(limits));
   for(int j = 0; j < 5 * ROWS; j++)
     for(int i = 0; i < 5 * COLUMNS; i++)
     {
       float rgb[3];
       look((i + 0.5) / (5 * COLUMNS), (j + 0.5) / (5 * ROWS), rgb);
-      const bool limit = fmaxf(rgb[0], fmaxf(rgb[1], rgb[2])) > 0.999f || fminf(rgb[0], fminf(rgb[1], rgb[2])) < 0.001f;
+      limits[j / 5][i / 5] += fmaxf(rgb[0], fmaxf(rgb[1], rgb[2])) > 0.999f || fminf(rgb[0], fminf(rgb[1], rgb[2])) < 0.001f;
       clip(rgb);
-      for(int c = 0; c < 3; c++)
-      {
-        double *mean = &means[c][j / 5][i / 5];
-        *mean = limit || *mean < 0 ? -1 : *mean + rgb[c] / 25;
-      }
+      for(int c = 0; c < 3; c++) means[c][j / 5][i / 5] += rgb[c] / 25;
     }
+  for(int c = 0; c < 3; c++)
+    for(int j = 0; j < ROWS; j++)
+      for(int i = 0; i < COLUMNS; i++)
+        if(limits[j][i] > 3) means[c][j][i] = -1;
 }
 
 /* the mean difference, where neither picture is at its limit */
