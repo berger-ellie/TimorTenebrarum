@@ -145,14 +145,13 @@ struct WatermarkRows: EditorRows {
     let library: Library
     @ObservedObject var queue: ExportQueue
     @Binding var recipe: Recipe
-    @State private var isEditing = false
     @State private var isDeleting = false
     @State private var problem: String?
 
     var body: some View {
         row("Watermark") {
             Flow {
-                Button("None") { recipe.watermark = nil; isEditing = false }.buttonStyle(SmallButton(isOn: recipe.watermark == nil))
+                Button("None") { recipe.watermark = nil; queue.edited.isMark = false }.buttonStyle(SmallButton(isOn: recipe.watermark == nil))
                 ForEach(queue.recipes.watermarks) { mark in
                     Button(mark.name.isEmpty ? "Without a name" : mark.name) { recipe.watermark = mark }.buttonStyle(SmallButton(isOn: recipe.watermark?.id == mark.id))
                         .accessibilityAddTraits(recipe.watermark?.id == mark.id ? .isSelected : [])
@@ -161,17 +160,18 @@ struct WatermarkRows: EditorRows {
                     let new = Watermark(name: queue.recipes.watermarks.isEmpty ? "My watermark" : "Watermark \(queue.recipes.watermarks.count + 1)", text: "© \(NSFullUserName())")
                     queue.set(new)
                     recipe.watermark = new
-                    isEditing = true
+                    queue.edited.isMark = true
                 }
                 .buttonStyle(SmallButton())
             }
             .focusable(false)
             if let mark = recipe.watermark {
+                let isEditing = queue.edited.isMark
                 HStack(spacing: 8) {
-                    Button(isEditing ? "Done" : "Change it") { isEditing.toggle(); isDeleting = false; library.takeKeys() }.buttonStyle(SmallButton())
+                    Button(isEditing ? "Done" : "Change it") { queue.edited.isMark.toggle(); isDeleting = false; library.takeKeys() }.buttonStyle(SmallButton())
                     if isEditing, !isDeleting { Button("Delete…") { isDeleting = true }.buttonStyle(SmallButton()) }
                     if isDeleting {
-                        Button("Delete “\(mark.name)”") { queue.remove(mark); (isEditing, isDeleting) = (false, false); library.takeKeys() }.buttonStyle(SmallButton())
+                        Button("Delete “\(mark.name)”") { queue.remove(mark); (queue.edited.isMark, isDeleting) = (false, false); library.takeKeys() }.buttonStyle(SmallButton())
                         Button("Keep") { isDeleting = false }.buttonStyle(SmallButton())
                     }
                 }

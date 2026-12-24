@@ -69,6 +69,9 @@ final class ExportQueue: ObservableObject {
     @Published private(set) var notice: String?
     /// The job whose photo is being exported.
     @Published private(set) var current: UUID?
+    /// What is open in the tab; it still is when one comes back to it.
+    struct Edited { var recipe: UUID?, isMark = false }
+    @Published var edited = Edited()
     /// Kinds of files that the engine can write.
     @Published private(set) var types = Set(Recipe.FileType.allCases)
 

@@ -17,7 +17,6 @@ struct ExportView: View {
     @ObservedObject var queue: ExportQueue
     /// What the user has chosen here: the selected photos, or all that are shown.
     @State private var isSelection: Bool?
-    @State private var edited: UUID?
 
     init(library: Library) {
         self.library = library
@@ -53,12 +52,12 @@ struct ExportView: View {
                     Text("Recipes").font(.system(size: 17, weight: .semibold))
                     ForEach(queue.recipes.all) { recipe in
                         RecipeCard(library: library, queue: queue, recipe: Binding { queue.recipes[recipe.id] ?? recipe } set: { queue.change($0) },
-                                   photo: photos.first, isEdited: Binding { edited == recipe.id } set: { edited = $0 ? recipe.id : nil })
+                                   photo: photos.first, isEdited: Binding { queue.edited.recipe == recipe.id } set: { queue.edited = .init(recipe: $0 ? recipe.id : nil) })
                     }
                     Button("New recipe") {
                         let new = Recipe()
                         queue.setRecipes(queue.recipes.all + [new])
-                        edited = new.id
+                        queue.edited = .init(recipe: new.id)
                     }
                     .buttonStyle(SmallButton()).focusable(false)
                 }
@@ -446,7 +445,7 @@ private struct JobCard: View {
                 ZStack(alignment: .leading) {
                     Color(nsColor: Look.color(0x444444))
                     (!isFinished ? Color.accent : failed.isEmpty ? Color(nsColor: Look.color(0x5cae62)) : Color(nsColor: Look.star))
-                        .frame(width: area.size.width * Double(job.files.count - job.count(.waiting)) / Double(max(job.files.count, 1)))
+                        .frame(width: area.size.width * Double(job.files.count - job.count(.waiting) - failed.count) / Double(max(job.files.count, 1)))
                 }
             }
             .frame(height: 5).clipShape(RoundedRectangle(cornerRadius: 3))
@@ -461,7 +460,7 @@ private struct JobCard: View {
                     if !queue.isPaused { Button(job.isPaused ? "Resume this job" : "Pause this job") { queue.setPaused(job.id, !job.isPaused) } }
                 }
                 if job.count(.done) > 0 { Button("Show in Finder") { show() } }
-                if isFinished { Button("Export again") { queue.again(job.id) }.help("The same photos with this recipe, as they are edited now") }
+                if isFinished, failed.isEmpty { Button("Export again") { queue.again(job.id) }.help("The same photos with this recipe, as they are edited now") }
                 Button("Remove") { queue.remove(job.id) }.help("Files that are finished stay where they are")
             }
             .buttonStyle(SmallButton()).focusable(false)
