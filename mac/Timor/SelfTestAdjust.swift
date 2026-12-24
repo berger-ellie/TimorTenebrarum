@@ -759,6 +759,15 @@ extension SelfTest {
                 let p = editor.adjust[point: k]
                 return " \(p.state),\(p.hue),\(p.chroma),\(p.lightness),\(p.turn),\(p.saturation),\(p.light),\(p.range)"
             }.joined()
+            + " lut:" + editor.adjust.lut.replacingOccurrences(of: " ", with: "_")
+    }
+
+    /// The parts of such a line. Earlier versions wrote less: fewer numbers, no LUT, and the first one no curves.
+    private func parts(_ line: String) -> (numbers: [String], curves: [String], lut: String) {
+        var all = line.split(separator: " ", omittingEmptySubsequences: false).dropFirst().map(String.init)
+        let lut = all.last?.hasPrefix("lut:") ?? false ? all.removeLast() : "lut:"
+        let curves = all.last?.contains(",") ?? false ? Array(all.suffix(Curve.allCases.count + Adjust.mostColors)) : []
+        return (Array(all.dropLast(curves.count)), curves, lut)
     }
 
     func afterRestart(_ file: String) async {
@@ -771,19 +780,16 @@ extension SelfTest {
             library.select(photo.id); await settle()
             _ = await ready()
             // an earlier version knew fewer settings: they come first, and the others are as in a new photo
-            let old = wanted.split(separator: " "), new = line().split(separator: " ")
-            let isNew = old.count > Int(TT_CONTROLS.rawValue)
+            let old = parts(wanted)
+            var new = parts(line())
             // the first version with curves had only one way to preserve color. A photo with no
             // RGB curve, for which it means nothing, gets today's; all others must still have theirs
-            var now = line()
-            let preserve = Int(TT_PRESERVE_COLOR.rawValue) + 1
-            if isNew, old[preserve] == "1.0", new[preserve] == "2.0", editor.adjust[TT_CURVE_RGB].isEmpty {
-                var parts = now.split(separator: " ", omittingEmptySubsequences: false)
-                parts[preserve] = "1.0"
-                now = parts.joined(separator: " ")
-            }
-            let same = isNew ? now == wanted : new.starts(with: old) && Curve.allCases.allSatisfy { editor.adjust[$0.raw].isEmpty }
-                && editor.colors.isEmpty && editor.adjust[TT_GRAY_LAST] == 0
+            let preserve = Int(TT_PRESERVE_COLOR.rawValue)
+            if old.numbers.count > preserve, old.numbers[preserve] == "1.0", new.numbers[preserve] == "2.0", editor.adjust[TT_CURVE_RGB].isEmpty { new.numbers[preserve] = "1.0" }
+            let start = editor.opened?.start ?? Adjust()
+            let same = new.numbers.starts(with: old.numbers) && new.lut == old.lut
+                && (old.numbers.count..<Int(TT_CONTROLS.rawValue)).allSatisfy { editor.adjust[tt_control(UInt32($0))] == start[tt_control(UInt32($0))] }
+                && (old.curves.isEmpty ? Curve.allCases.allSatisfy { editor.adjust[$0.raw].isEmpty } && editor.colors.isEmpty : new.curves == old.curves)
             if photo.edited, same { good += 1 } else { say("  other than before: \(line()) instead of \(wanted)") }
         }
         check("all \(lines.count) edited photos have their numbers from before", good == lines.count && good > 0 && library.photos.filter(\.edited).count == good)
@@ -798,8 +804,12 @@ extension SelfTest {
             library.select(library.photo(at: k).id)
             await go(.adjust); _ = await ready()
             await openEverything()
-            for (name, _, to) in [Self.sliders[k - 2], Self.sliders[k]] { if let track = track(name) { await drag(track, to: to) } }
+            for (name, _, to) in [Self.sliders[k - 2], Self.sliders[k], Self.sliders[k + 13], Self.sliders[k + 18]] { if let track = track(name) { await drag(track, to: to) } }
             await someCurves(k)
+            if k == 5, let file = writeLUT("Written before the restart") {
+                editor.addLUT(file)
+                check("a LUT", await wait(5) { !editor.adjust.lut.isEmpty })
+            }
         }
         await writeEdits()
         library.select(library.photo(at: 5).id); _ = await ready()
