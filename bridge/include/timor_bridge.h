@@ -474,6 +474,7 @@ typedef struct tt_marks {
   bool rejected;           // does not change the stars
   bool removed;            // from the library; the file is still there
   const char *tags;        // one on each line, in order; valid until the program ends
+  const char *version;     // what the user calls this version of the photo, or ""; valid as long
 } tt_marks;
 
 /* A photo in the library. Numbers the file does not tell are 0. */
@@ -492,11 +493,13 @@ typedef struct tt_item {
   bool edited;             // more than what the engine does by itself
   bool exported;
   int64_t imported;        // UTC, seconds since 1970; the same for a whole import
+  int32_t version;         // 0 for the first of its file, see tt_new_versions()
 } tt_item;
 
 /* One step of an import. item is set if a photo was added, problem if the file
  * could not be read; both if it was added but a part of the file is missing.
- * Neither if the photo was in the library already. */
+ * Neither if the photo was in the library already. Several steps with the same
+ * numbers are about several versions of one photo that was brought back. */
 typedef struct tt_import_step {
   const char *folder;
   int32_t done, total, added, skipped, failed;
@@ -747,10 +750,24 @@ tt_marks *tt_tag(tt_engine *engine, const int32_t *ids, int32_t count, const cha
                  int32_t *changed);
 /* Take photos out of the library, never from the disk. They are only marked as
  * removed, and gone for good at the next start. Importing them before that
- * brings them back as they were. */
+ * brings them back as they were, with all versions that were removed together. */
 tt_marks *tt_remove(tt_engine *engine, const int32_t *ids, int32_t count, int32_t *changed);
 tt_marks *tt_undo(tt_engine *engine, int32_t *changed);
 tt_marks *tt_redo(tt_engine *engine, int32_t *changed);
+
+/* ---- versions: photos in the library with the same file. Each has its own adjustments,
+ * areas, spots, marks and tags; only the file and its name belong to all of them. */
+
+/* Make one more version of each of these photos. It begins as the photo is now, but without
+ * a name, and nothing of it is exported yet. All of them are one step for tt_undo(), like
+ * photos that were removed. made() gets them on the library's thread, only valid during the
+ * call; those that could not be stored are missing. False after tt_stop(), and then made()
+ * is not called. */
+bool tt_new_versions(tt_engine *engine, const int32_t *ids, int32_t count,
+                     void (*made)(void *context, const tt_item *items, int32_t count), void *context);
+/* Call a version something, or "" for nothing. A step for tt_undo(); returns the marks as
+ * tt_mark() does. */
+tt_marks *tt_name_version(tt_engine *engine, int32_t id, const char *name, int32_t *changed);
 
 /* The camera's own picture inside a raw file, usually a JPEG: the smallest one
  * whose longer side has at least this many pixels, or else the largest. Free
@@ -787,8 +804,8 @@ typedef struct tt_name {
   const char *name;        // with its ending, without a folder
 } tt_name;
 
-/* The photos' files have these names now, in the same folders. All of them are
- * stored or none. Marks, tags and pictures stay with the photos. Photos that are
+/* The photos' files have these names now, in the same folders. That goes for all
+ * versions of a photo, whichever of them is given. All of them are stored or none. Marks, tags and pictures stay with the photos. Photos that are
  * not in the library any more do not matter. Only inside tt_between(). */
 bool tt_set_names(tt_engine *engine, const tt_name *names, int32_t count);
 

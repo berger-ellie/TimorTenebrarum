@@ -47,6 +47,11 @@ void library_unlock_database(void);
 dt_imgid_t library_add(library_t *library, const char *path, GTimeSpan time, gboolean *added,
                        const char **problem);
 
+/* These are new versions of photos that were in the library before: one step for undo.
+ * made() gets what the library has for them. Only inside tt_between(). */
+void library_made(library_t *library, const int32_t *ids, int32_t count,
+                  void (*made)(void *context, const tt_item *items, int32_t count), void *context);
+
 /* If the last try to load the photo's picture data worked. */
 gboolean library_loaded(dt_imgid_t id);
 

@@ -20,6 +20,7 @@
 
 #include "library.h"
 #include "looks.h"
+#include "versions.h"
 
 #include "common/collection.h"
 #include "common/colorlabels.h"
@@ -123,6 +124,7 @@ static sqlite3_stmt *_query(const char *sql, const int id)
   "(SELECT value FROM main.meta_data WHERE id = i.id AND key ="                   \
   " (SELECT key FROM data.meta_data WHERE tagname = '" tagname "'))"
 #define FIRST_NAME "Xmp.xmpMM.PreservedFileName" // where darktable keeps it too
+#define VERSION_NAME "Xmp.darktable.version_name"
 #define ITEM_COLUMNS                                                              \
   "SELECT i.id, r.folder, i.filename, i.flags, i.orientation, i.width, i.height," \
   " i.datetime_taken, i.exposure, i.aperture, i.iso, i.focal_length,"             \
@@ -133,7 +135,8 @@ static sqlite3_stmt *_query(const char *sql, const int id)
   TEXT_OF("Xmp.dc.description") ", i.import_timestamp, i.export_timestamp,"       \
   " (SELECT current_hash IS NOT basic_hash AND current_hash IS NOT auto_hash"     \
   "  FROM main.history_hash WHERE imgid = i.id),"                                 \
-  " TRIM(COALESCE(c.maker, '')), " TEXT_OF(FIRST_NAME)                            \
+  " TRIM(COALESCE(c.maker, '')), " TEXT_OF(FIRST_NAME) ", i.version, "            \
+  TEXT_OF(VERSION_NAME)                                                           \
   " FROM main.images AS i JOIN main.film_rolls AS r ON r.id = i.film_id"          \
   " LEFT JOIN main.cameras AS c ON c.id = i.camera_id"                            \
   " LEFT JOIN main.lens AS l ON l.id = i.lens_id"
@@ -149,23 +152,23 @@ static char *_text(sqlite3_stmt *stmt, const int column)
   return g_strdup((const char *)sqlite3_column_text(stmt, column) ?: "");
 }
 
-static const char *_tags(sqlite3_stmt *stmt, const int column)
+static const char *_own(sqlite3_stmt *stmt, const int column)
 {
-  // the same tags are the same pointer, and stay
+  // the same tags or names are the same pointer, and stay
   return g_intern_string((const char *)sqlite3_column_text(stmt, column) ?: "");
 }
 
-static tt_marks _marks_of(const dt_imgid_t id, const int flags, const int label, const char *tags)
+static tt_marks _marks_of(const dt_imgid_t id, const int flags, const int label, const char *tags, const char *version)
 {
   return (tt_marks){ .id = id, .stars = MIN(5, flags & DT_VIEW_RATINGS_MASK), .label = label,
                      .rejected = (flags & DT_IMAGE_REJECTED) != 0,
-                     .removed = (flags & DT_IMAGE_REMOVE) != 0, .tags = tags };
+                     .removed = (flags & DT_IMAGE_REMOVE) != 0, .tags = tags, .version = version };
 }
 
 static gboolean _same(const tt_marks *a, const tt_marks *b)
 {
   return a->stars == b->stars && a->label == b->label && a->rejected == b->rejected
-    && a->removed == b->removed && a->tags == b->tags;
+    && a->removed == b->removed && a->tags == b->tags && a->version == b->version;
 }
 
 // darktable counts microseconds since the year 1
@@ -182,7 +185,8 @@ static tt_item _item(sqlite3_stmt *stmt)
   const char *ending = strrchr((const char *)sqlite3_column_text(stmt, 2), '.');
   const int kind = ending ? dt_imageio_get_type_from_extension(ending) : 0;
   tt_item item =
-    { .marks = _marks_of(sqlite3_column_int(stmt, 0), flags, sqlite3_column_int(stmt, 14), _tags(stmt, 15)),
+    { .marks = _marks_of(sqlite3_column_int(stmt, 0), flags, sqlite3_column_int(stmt, 14), _own(stmt, 15),
+                         _own(stmt, 24)),
       .path = g_build_filename((const char *)sqlite3_column_text(stmt, 1),
                                (const char *)sqlite3_column_text(stmt, 2), NULL),
       .raw = !(kind & (DT_IMAGE_LDR | DT_IMAGE_HDR)),
@@ -195,7 +199,8 @@ static tt_item _item(sqlite3_stmt *stmt)
       .maker = _text(stmt, 21), .original = _text(stmt, 22),
       .title = _text(stmt, 16), .description = _text(stmt, 17),
       .imported = _seconds(stmt, 18), .exported = sqlite3_column_int64(stmt, 19) > 0,
-      .edited = sqlite3_column_int(stmt, 20) != 0 };
+      .edited = sqlite3_column_int(stmt, 20) != 0,
+      .version = sqlite3_column_int(stmt, 23) };
   for(int k = 1; k <= 8; k++)
     if((int)dt_image_orientation_to_flip_bits(k) == sqlite3_column_int(stmt, 4)) item.orientation = k;
   return item;
@@ -241,11 +246,12 @@ static tt_marks *_marks(library_t *l, const dt_imgid_t id)
 static gboolean _stored(const tt_marks *marks)
 {
   sqlite3_stmt *stmt = _query("SELECT flags, (SELECT TOTAL(1 << color) FROM main.color_labels"
-                              " WHERE imgid = ?1), " TAGS_OF("?1") " FROM main.images WHERE id = ?1", marks->id);
+                              " WHERE imgid = ?1), " TAGS_OF("?1") ", " TEXT_OF(VERSION_NAME)
+                              " FROM main.images AS i WHERE id = ?1", marks->id);
   gboolean same = FALSE;
   if(stmt && sqlite3_step(stmt) == SQLITE_ROW)
   {
-    const tt_marks found = _marks_of(marks->id, sqlite3_column_int(stmt, 0), marks->label, _tags(stmt, 2));
+    const tt_marks found = _marks_of(marks->id, sqlite3_column_int(stmt, 0), marks->label, _own(stmt, 2), _own(stmt, 3));
     same = _same(&found, marks) && sqlite3_column_int(stmt, 1) == (marks->label ? 1 << (marks->label - 1) : 0);
   }
   sqlite3_finalize(stmt);
@@ -260,7 +266,7 @@ static gboolean _has(char **tags, const char *tag)
 static void _store_tags(const tt_marks *marks)
 {
   sqlite3_stmt *stmt = _query("SELECT " TAGS_OF("?1"), marks->id);
-  const char *stored = stmt && sqlite3_step(stmt) == SQLITE_ROW ? _tags(stmt, 0) : "";
+  const char *stored = stmt && sqlite3_step(stmt) == SQLITE_ROW ? _own(stmt, 0) : "";
   sqlite3_finalize(stmt);
   if(stored == marks->tags) return;
   char **old = g_strsplit(stored, "\n", -1), **new = g_strsplit(marks->tags, "\n", -1);
@@ -271,6 +277,27 @@ static void _store_tags(const tt_marks *marks)
     if(!_has(old, *t) && dt_tag_new(*t, &tag)) dt_tag_attach(tag, marks->id, FALSE, FALSE);
   g_strfreev(old);
   g_strfreev(new);
+}
+
+static void _do_with(const char *sql, const dt_imgid_t id, const char *text)
+{
+  sqlite3_stmt *stmt = _query(sql, id);
+  if(stmt && text) sqlite3_bind_text(stmt, 2, text, -1, SQLITE_STATIC);
+  if(stmt) sqlite3_step(stmt);
+  sqlite3_finalize(stmt);
+}
+
+static void _store_version_name(const tt_marks *marks)
+{
+  sqlite3_stmt *stmt = _query("SELECT " TEXT_OF(VERSION_NAME) " FROM main.images AS i WHERE id = ?1", marks->id);
+  const char *stored = stmt && sqlite3_step(stmt) == SQLITE_ROW ? _own(stmt, 0) : "";
+  sqlite3_finalize(stmt);
+  if(stored == marks->version) return;
+  _do_with("DELETE FROM main.meta_data WHERE id = ?1 AND key = (SELECT key FROM data.meta_data WHERE tagname = '"
+           VERSION_NAME "')", marks->id, NULL);
+  if(marks->version[0])
+    _do_with("INSERT INTO main.meta_data (id, key, value) SELECT ?1, key, ?2 FROM data.meta_data WHERE tagname = '"
+             VERSION_NAME "'", marks->id, marks->version);
 }
 
 /* into darktable's database. Goes around its functions for the lighttable,
@@ -291,6 +318,7 @@ static gboolean _store(const tt_marks *marks, const char *name)
     if(wanted && !has) dt_colorlabels_set_label(marks->id, k);
   }
   _store_tags(marks);
+  _store_version_name(marks);
   return _stored(marks);
 }
 
@@ -349,11 +377,19 @@ static const char *_with_tag(const char *tags, const char *tag, const gboolean o
   return result;
 }
 
-enum { _TAG_ON = TT_REJECTED + 1, _TAG_OFF, _REMOVED };
+enum { _TAG_ON = TT_REJECTED + 1, _TAG_OFF, _REMOVED, _NAMED };
 
-/* one step for undo */
+/* one more step, which is in effect; with the lock held */
+static void _add_step(library_t *l, _step_t *step)
+{
+  g_ptr_array_set_size(l->steps, l->current); // what was undone cannot come back now
+  g_ptr_array_add(l->steps, step);
+  l->current++;
+}
+
+/* text is the tag or the name */
 static tt_marks *_change(library_t *l, const int32_t *ids, const int32_t count, const int kind,
-                         const int32_t value, const char *tag, int32_t *changed)
+                         const int32_t value, const char *text, int32_t *changed)
 {
   _step_t *step = g_malloc(sizeof(_step_t) + count * sizeof(step->photos[0]));
   step->count = 0;
@@ -367,17 +403,16 @@ static tt_marks *_change(library_t *l, const int32_t *ids, const int32_t count, 
     if(kind == TT_STARS) new.stars = value;
     if(kind == TT_LABEL) new.label = value;
     if(kind == TT_REJECTED) new.rejected = value;
-    if(kind == _TAG_ON || kind == _TAG_OFF) new.tags = _with_tag(marks->tags, tag, kind == _TAG_ON);
+    if(kind == _TAG_ON || kind == _TAG_OFF) new.tags = _with_tag(marks->tags, text, kind == _TAG_ON);
     if(kind == _REMOVED) new.removed = TRUE;
+    if(kind == _NAMED) new.version = g_intern_string(text);
     if(_same(&new, marks)) continue;
     step->photos[step->count].before = *marks;
     step->photos[step->count++].after = new;
   }
   if(step->count)
   {
-    g_ptr_array_set_size(l->steps, l->current); // what was undone cannot come back now
-    g_ptr_array_add(l->steps, step);
-    l->current++;
+    _add_step(l, step);
     result = _take_step(l, step, TRUE, changed);
   }
   else
@@ -407,6 +442,43 @@ tt_marks *tt_remove(tt_engine *e, const int32_t *ids, const int32_t count, int32
 {
   *changed = 0;
   return count > 0 ? _change(library_of(e), ids, count, _REMOVED, 0, NULL, changed) : NULL;
+}
+
+tt_marks *tt_name_version(tt_engine *e, const int32_t id, const char *name, int32_t *changed)
+{
+  *changed = 0;
+  if(strchr(name, '\n') || !g_utf8_validate(name, -1, NULL)) return NULL;
+  return _change(library_of(e), &id, 1, _NAMED, 0, name, changed);
+}
+
+void library_made(library_t *l, const int32_t *ids, const int32_t count,
+                  void (*made)(void *context, const tt_item *items, int32_t count), void *context)
+{
+  GArray *items = g_array_new(FALSE, FALSE, sizeof(tt_item));
+  _step_t *step = g_malloc(sizeof(_step_t) + count * sizeof(step->photos[0]));
+  step->count = 0;
+  pthread_mutex_lock(&l->lock);
+  for(int k = 0; k < count; k++)
+  {
+    const tt_marks *marks = _marks(l, ids[k]);
+    sqlite3_stmt *stmt = _query(ITEM_COLUMNS " WHERE i.id = ?1", ids[k]);
+    if(marks && !marks->removed && stmt && sqlite3_step(stmt) == SQLITE_ROW)
+    {
+      const tt_item item = _item(stmt);
+      g_array_append_val(items, item);
+      // undone they are like removed ones
+      step->photos[step->count].before = step->photos[step->count].after = *marks;
+      step->photos[step->count++].before.removed = TRUE;
+    }
+    sqlite3_finalize(stmt);
+  }
+  if(step->count) _add_step(l, step);
+  else g_free(step);
+  pthread_mutex_unlock(&l->lock);
+  const int32_t all = items->len;
+  tt_item *list = (tt_item *)g_array_free(items, FALSE);
+  made(context, list, all);
+  tt_items_free(list, all);
 }
 
 tt_marks *tt_undo(tt_engine *e, int32_t *changed)
@@ -494,26 +566,73 @@ static gboolean _has_picture(const dt_imgid_t id)
   return library_loaded(id);
 }
 
-/* bring a photo back that was removed since the start; returns whether it was */
-static gboolean _bring_back(library_t *l, const dt_imgid_t id, const GTimeSpan time)
+/* Which of these versions went when the last of them was removed; with the lock held.
+ * One whose making was undone did not go that way. */
+static void _keep_last_removed(library_t *l, GArray *versions)
 {
-  pthread_mutex_lock(&l->lock);
-  tt_marks *marks = _marks(l, id);
-  const gboolean removed = marks && marks->removed;
-  if(removed)
+  for(guint k = l->current; k > 0; k--)
   {
-    marks->removed = FALSE;
+    const _step_t *step = g_ptr_array_index(l->steps, k - 1);
+    GArray *went = g_array_new(FALSE, FALSE, sizeof(dt_imgid_t));
+    for(guint v = 0; v < versions->len; v++)
+      for(int p = 0; p < step->count; p++)
+        if(step->photos[p].after.id == g_array_index(versions, dt_imgid_t, v)
+           && step->photos[p].after.removed && !step->photos[p].before.removed)
+          g_array_append_val(went, step->photos[p].after.id);
+    if(went->len)
+    {
+      g_array_set_size(versions, 0);
+      g_array_append_vals(versions, went->data, went->len);
+    }
+    const gboolean found = went->len > 0;
+    g_array_free(went, TRUE);
+    if(found) return;
+  }
+  g_array_set_size(versions, 1); // that cannot be
+}
+
+/* Bring a photo back that was removed since the start, with the versions that were removed
+ * together. Returns whether it was; if one of its versions is still there it was not. */
+static gboolean _bring_back(library_t *l, GArray *versions, const GTimeSpan time)
+{
+  gboolean removed = TRUE;
+  pthread_mutex_lock(&l->lock);
+  for(guint k = 0; k < versions->len; k++)
+  {
+    const tt_marks *marks = _marks(l, g_array_index(versions, dt_imgid_t, k));
+    removed = removed && marks && marks->removed;
+  }
+  if(removed) _keep_last_removed(l, versions);
+  for(guint k = 0; k < versions->len && removed; k++)
+  {
+    const dt_imgid_t id = g_array_index(versions, dt_imgid_t, k);
+    _marks(l, id)->removed = FALSE;
     g_hash_table_add(l->unsaved, GINT_TO_POINTER(id));
     pthread_cond_signal(&l->wake);
   }
   pthread_mutex_unlock(&l->lock);
-  dt_image_t *image = removed ? dt_image_cache_get(id, 'w') : NULL;
-  if(image)
+  for(guint k = 0; k < versions->len && removed; k++)
   {
+    dt_image_t *image = dt_image_cache_get(g_array_index(versions, dt_imgid_t, k), 'w');
+    if(!image) continue;
     image->import_timestamp = time;
     dt_image_cache_write_release(image, DT_IMAGE_CACHE_RELAXED);
   }
   return removed;
+}
+
+/* the first version that was not removed */
+static dt_imgid_t _there(library_t *l, const GArray *versions)
+{
+  dt_imgid_t id = NO_IMGID;
+  pthread_mutex_lock(&l->lock);
+  for(guint k = 0; k < versions->len && !dt_is_valid_imgid(id); k++)
+  {
+    const tt_marks *marks = _marks(l, g_array_index(versions, dt_imgid_t, k));
+    if(marks && !marks->removed) id = marks->id;
+  }
+  pthread_mutex_unlock(&l->lock);
+  return id;
 }
 
 dt_imgid_t library_add(library_t *l, const char *path, GTimeSpan time, gboolean *added,
@@ -533,11 +652,13 @@ dt_imgid_t library_add(library_t *l, const char *path, GTimeSpan time, gboolean 
   }
   pthread_mutex_lock(&one_at_a_time);
   if(!time) time = dt_datetime_now_to_gtimespan();
-  dt_imgid_t id = dt_image_get_id_full_path(path);
-  if(dt_is_valid_imgid(id))
+  GArray *versions = versions_of_file(path);
+  dt_imgid_t id = NO_IMGID;
+  if(versions->len)
   {
-    const gboolean back = _bring_back(l, id, time);
+    const gboolean back = _bring_back(l, versions, time);
     if(added) *added = back;
+    id = _there(l, versions);
   }
   else
   {
@@ -571,6 +692,7 @@ dt_imgid_t library_add(library_t *l, const char *path, GTimeSpan time, gboolean 
       *added = TRUE;
     if(*problem) id = NO_IMGID;
   }
+  g_array_free(versions, TRUE);
   pthread_mutex_unlock(&one_at_a_time);
   return id;
 }
@@ -696,6 +818,32 @@ static _import_t *_import_begin(library_t *l, char *folder, const GTimeSpan time
   return import;
 }
 
+/* one more photo is there, unless it is a version that was removed; one that was brought back has marks */
+static void _tell_photo(library_t *l, _import_t *import, const dt_imgid_t id, const char *path)
+{
+  sqlite3_stmt *stmt = _query(ITEM_COLUMNS " WHERE i.id = ?1", id);
+  if(stmt && sqlite3_step(stmt) == SQLITE_ROW)
+  {
+    tt_item item = _item(stmt);
+    pthread_mutex_lock(&l->lock);
+    const tt_marks *marks = _marks(l, id);
+    if(marks) item.marks = *marks;
+    pthread_mutex_unlock(&l->lock);
+    if(!item.marks.removed)
+    {
+      import->step.item = &item;
+      if(item.raw && tt_is_cut_off(path))
+      {
+        import->step.problem = "the end of the file is missing, so a part of the photo may be too";
+        import->step.problem_path = path;
+      }
+      _tell(l, import);
+    }
+    _clear_item(&item);
+  }
+  sqlite3_finalize(stmt);
+}
+
 /* the next photo, or the end; returns the import if there is more to do */
 static _import_t *_import_next(library_t *l, _import_t *import)
 {
@@ -712,25 +860,11 @@ static _import_t *_import_next(library_t *l, _import_t *import)
     step->skipped += !added && !problem;
     step->problem = problem;
     step->problem_path = problem ? path : NULL;
-    sqlite3_stmt *stmt = added ? _query(ITEM_COLUMNS " WHERE i.id = ?1", id) : NULL;
-    tt_item item = { 0 };
-    if(stmt && sqlite3_step(stmt) == SQLITE_ROW)
-    {
-      item = _item(stmt);
-      pthread_mutex_lock(&l->lock); // one that was brought back has marks
-      const tt_marks *marks = _marks(l, id);
-      if(marks) item.marks = *marks;
-      pthread_mutex_unlock(&l->lock);
-      step->item = &item;
-      if(item.raw && tt_is_cut_off(path))
-      {
-        step->problem = "the end of the file is missing, so a part of the photo may be too";
-        step->problem_path = path;
-      }
-    }
-    sqlite3_finalize(stmt);
-    _tell(l, import);
-    _clear_item(&item);
+    // one that was brought back can have several versions
+    GArray *versions = added ? versions_of(id) : g_array_new(FALSE, FALSE, sizeof(dt_imgid_t));
+    for(guint k = 0; k < versions->len; k++) _tell_photo(l, import, g_array_index(versions, dt_imgid_t, k), path);
+    if(!added) _tell(l, import);
+    g_array_free(versions, TRUE);
     return import;
   }
   import->step.finished = TRUE;
@@ -869,56 +1003,69 @@ static void _set_name(const dt_imgid_t id, const char *name)
 
 static void _keep_first_name(const dt_imgid_t id, const char *name)
 {
-  sqlite3_stmt *stmt = _query("INSERT INTO main.meta_data (id, key, value) SELECT ?1, key, ?2 FROM data.meta_data"
-                              " WHERE tagname = '" FIRST_NAME "' AND NOT EXISTS"
-                              " (SELECT * FROM main.meta_data AS m WHERE m.id = ?1 AND m.key = data.meta_data.key)", id);
-  if(stmt) sqlite3_bind_text(stmt, 2, name, -1, SQLITE_STATIC);
-  if(stmt) sqlite3_step(stmt);
-  sqlite3_finalize(stmt);
+  _do_with("INSERT INTO main.meta_data (id, key, value) SELECT ?1, key, ?2 FROM data.meta_data"
+           " WHERE tagname = '" FIRST_NAME "' AND NOT EXISTS"
+           " (SELECT * FROM main.meta_data AS m WHERE m.id = ?1 AND m.key = data.meta_data.key)", id, name);
 }
+
+typedef struct _naming_t
+{
+  dt_imgid_t id;
+  char *old;
+  const char *new;
+} _naming_t;
 
 bool tt_set_names(tt_engine *e, const tt_name *names, const int32_t count)
 {
   library_t *l = library_of(e);
-  char **old = g_malloc0((count + 1) * sizeof(char *));
   gboolean good = TRUE;
+  // a file has its name for all versions of the photo; which these are must be known before one changes
+  GArray *all = g_array_new(FALSE, FALSE, sizeof(_naming_t));
+  GHashTable *known = g_hash_table_new(NULL, NULL);
   for(int k = 0; k < count; k++)
   {
     good = good && names[k].name[0] && !strchr(names[k].name, '/') && strlen(names[k].name) < DT_MAX_FILENAME_LEN;
-    old[k] = _stored_name(names[k].id);
+    GArray *versions = versions_of(names[k].id);
+    for(guint v = 0; v < versions->len; v++)
+    {
+      const _naming_t n = { .id = g_array_index(versions, dt_imgid_t, v), .new = names[k].name };
+      if(g_hash_table_add(known, GINT_TO_POINTER(n.id))) g_array_append_val(all, n);
+    }
+    g_array_free(versions, TRUE);
   }
+  g_hash_table_destroy(known);
+  _naming_t *const naming = (_naming_t *)all->data, *const end = naming + all->len;
+  for(_naming_t *n = naming; n < end; n++) n->old = _stored_name(n->id);
   if(good)
   {
     library_lock_database();
     dt_database_start_transaction(darktable.db);
-    for(int k = 0; k < count; k++)
-      if(old[k])
-      {
-        if(strcmp(old[k], names[k].name)) _keep_first_name(names[k].id, old[k]);
-        _set_name(names[k].id, names[k].name);
-      }
+    for(const _naming_t *n = naming; n < end; n++)
+    {
+      if(strcmp(n->old, n->new)) _keep_first_name(n->id, n->old);
+      _set_name(n->id, n->new);
+    }
     dt_database_release_transaction(darktable.db);
     library_unlock_database();
     // none of darktable's functions tells whether it worked
-    for(int k = 0; k < count; k++)
+    for(const _naming_t *n = naming; n < end; n++)
     {
-      char *stored = _stored_name(names[k].id);
-      good = good && !g_strcmp0(stored, old[k] ? names[k].name : NULL);
+      char *stored = _stored_name(n->id);
+      good = good && !g_strcmp0(stored, n->new);
       g_free(stored);
     }
     if(!good)
-      for(int k = 0; k < count; k++)
-        if(old[k]) _set_name(names[k].id, old[k]);
+      for(const _naming_t *n = naming; n < end; n++) _set_name(n->id, n->old);
   }
   if(good)
   {
     pthread_mutex_lock(&l->lock);
-    for(int k = 0; k < count; k++)
-      if(old[k]) g_hash_table_insert(l->names, GINT_TO_POINTER(names[k].id), (void *)g_intern_string(names[k].name));
+    for(const _naming_t *n = naming; n < end; n++)
+      g_hash_table_insert(l->names, GINT_TO_POINTER(n->id), (void *)g_intern_string(n->new));
     pthread_mutex_unlock(&l->lock);
   }
-  for(int k = 0; k < count; k++) g_free(old[k]);
-  g_free(old);
+  for(_naming_t *n = naming; n < end; n++) g_free(n->old);
+  g_array_free(all, TRUE);
   return good;
 }
 
