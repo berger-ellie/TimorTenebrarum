@@ -51,6 +51,25 @@ static void on_mask(void *c, const tt_mask_picture *m)
   memcpy(mask_now.pixels, m->pixels, size);
 }
 
+static struct { int came, area; float middle, inside; } graph; // of the RGB curve
+
+/* the middle of what the histogram has, and the share of it that is close to that */
+static void on_curve(void *c, const tt_curve_photo *p)
+{
+  double all = 0, sum = 0, inside = 0;
+  for(int k = 0; k < TT_CURVE_STEPS; k++)
+  {
+    all += p->histogram[k];
+    sum += p->histogram[k] * (p->from + (p->to - p->from) * k / (TT_CURVE_STEPS - 1));
+  }
+  graph.middle = all > 0 ? sum / all : -1;
+  for(int k = 0; k < TT_CURVE_STEPS; k++)
+    if(fabs(p->from + (p->to - p->from) * k / (TT_CURVE_STEPS - 1) - graph.middle) < 0.02) inside += p->histogram[k];
+  graph.inside = all > 0 ? inside / all : 0;
+  graph.area = p->area;
+  graph.came++;
+}
+
 static float *copy_numbers(const float *numbers, const int count)
 {
   return count ? memcpy(malloc(sizeof(float) * count), numbers, sizeof(float) * count) : NULL;
@@ -414,6 +433,41 @@ static void on_color(void *c, int32_t id, bool found, float hue, float chroma, f
   color.lightness = lightness;
 }
 
+static tt_shape bend(float x, float y, float low, float high);
+
+/* What an area's curve is shown with: the photo as it is there after the photo's own curve,
+ * and only what is in the area. */
+static void graphs(void)
+{
+  static const float corners[] = { 5.2f / PATCHES, 0.6f * TALL, 5.8f / PATCHES, 0.6f * TALL, 5.8f / PATCHES, 0.9f * TALL, 5.2f / PATCHES, 0.9f * TALL };
+  static const float half[] = { 0, 0.55f * TALL, 1, 0.55f * TALL, 1, TALL, 0, TALL };
+  const float gray = tt_curve_from_light(GRAY);
+  // a range is found before the curves
+  tt_adjust a = photo.start;
+  a.values[TT_HDR] = 1;
+  a.curves[TT_CURVE_RGB] = bend(gray, gray + 0.1f, 0, 1);
+  set(&a);
+  for(int k = 0; k < 2; k++)
+  {
+    tt_area one = area(4);
+    one.mask_count = 1 + k;
+    one.masks[0] = shape(k ? half : corners, 8);
+    one.masks[1] = (tt_mask){ .kind = TT_BRIGHTNESS_RANGE, .use = TT_INTERSECT, .values = { gray - 0.05f, gray + 0.05f } };
+    one.adjust.values[TT_SATURATION] = 10; // the mask of a range needs something that uses it
+    set_areas(&one, 1);
+    tt_watch_area_curves(e, 4);
+    tt_watch_curves(e, 1 << TT_CURVE_RGB);
+    tt_wait(e);
+    CHECK(graph.area == 4 && fabsf(graph.middle - gray - 0.1f) < 0.012 && graph.inside > (k ? 0.8 : 0.97),
+          "the curve of an area by %s: %.3f where the photo has %.3f, and %.0f %% of it there", k ? "brightness" : "shape", graph.middle,
+          gray + 0.1f, 100 * graph.inside);
+    tt_watch_area_curves(e, 0);
+    tt_wait(e);
+    CHECK(graph.area == 0 && graph.inside < 0.5, "the photo's curve has all of the photo: %.0f %%", 100 * graph.inside);
+    tt_watch_curves(e, 0);
+  }
+}
+
 static void ranges(void)
 {
   grid m;
@@ -476,6 +530,7 @@ static void ranges(void)
   CHECK(fabs(times - 16) < 0.3, "two areas with the same range and two stops each: %.2f times as bright", times);
   srandom(11);
   together(10, true, 0.6); // a range also softens the edges of what is drawn a little
+  graphs();
 }
 
 /* ---------------------------------------------------------------- the same */
@@ -1006,7 +1061,7 @@ int main(int argc, char **argv)
                                .library = library ? library : ":memory:" };
   const tt_callbacks callbacks = { .started = on_started, .opened = on_opened_areas, .frame = on_frame, .adjusted = on_adjusted,
                                    .saved = on_saved, .thumbnail = on_thumbnail, .places = on_places, .mask = on_mask,
-                                   .color = on_color };
+                                   .color = on_color, .curve = on_curve };
   e = tt_start(&settings, &callbacks, NULL);
   if(!e) return 2;
   tt_set_headroom(e, 1000);

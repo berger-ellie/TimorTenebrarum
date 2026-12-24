@@ -390,7 +390,7 @@ static float _colorfulness(const float *gamut, const float *rgb)
 }
 
 void curves_find_places(dt_develop_t *dev, const tt_curve which, const int preserve, const float *rgb,
-                        const size_t count, const float scale, const float top, float *places, float *histogram)
+                        const size_t count, const uint8_t *mask, const float scale, const float top, float *places, float *histogram)
 {
   const dt_iop_order_iccprofile_info_t *work =
     dt_ioppr_add_profile_info_to_list(dev, DT_COLORSPACE_LIN_REC2020, "", DT_INTENT_RELATIVE_COLORIMETRIC);
@@ -425,7 +425,8 @@ void curves_find_places(dt_develop_t *dev, const tt_curve which, const int prese
   }
   for(size_t k = 0; k < count; k++)
     if(places[k] >= 0.0f)
-      histogram[MIN((int)(places[k] / top * (TT_CURVE_STEPS - 1) + 0.5f), TT_CURVE_STEPS - 1)] += _is_hue(which) ? weights[k] : 1.0f;
+      histogram[MIN((int)(places[k] / top * (TT_CURVE_STEPS - 1) + 0.5f), TT_CURVE_STEPS - 1)]
+        += (_is_hue(which) ? weights[k] : 1.0f) * (mask ? mask[k] / 255.0f : 1.0f);
   if(weights) g_free(weights);
 }
 

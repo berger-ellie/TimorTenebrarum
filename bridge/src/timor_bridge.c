@@ -284,6 +284,7 @@ struct tt_engine
   uint32_t moving;      // the areas whose masks are being changed by a drag, too
   uint32_t curves;     // the ones the window shows, one bit each
   uint32_t curves_due; // the window does not know what they are now
+  int curves_area;     // the area they belong to, or 0 for the photo
   dt_imgid_t curves_of; // the photo it has heard about
   gboolean find_color;
   float color_x, color_y;
@@ -437,6 +438,7 @@ static void _close_photo(tt_engine *e)
   e->imgid = NO_IMGID;
   e->adjusted = e->unstored = e->original = e->find_white = e->find_color = e->scopes_due = FALSE;
   e->shown_range = e->shown_mask = -1;
+  e->curves_area = 0;
   e->mask_due = FALSE;
   e->masks_due = e->moving = 0;
   g_clear_pointer(&e->areas, areas_free);
@@ -924,21 +926,6 @@ static void _find_color(tt_engine *e, const float x, const float y)
   if(e->callbacks.color) e->callbacks.color(e->context, e->imgid, found, hue, chroma, lightness);
 }
 
-static void _tell_curve(tt_engine *e, const tt_curve curve, const int preserve)
-{
-  picture_t p = _picture_before(e, adjust_order(e->adjust, curve), TRUE, CURVE_SIZE, NULL);
-  if(!p.pixels) return;
-  const float top = curve > TT_CURVE_BLUE ? 1.0f : e->shown_headroom > 1.0f ? TT_CURVE_TOP : 1.0f;
-  const float scale = curve <= TT_CURVE_BLUE ? adjust_scale(e->adjust) : 1.0f;
-  float *places = g_malloc(sizeof(float) * p.width * p.height), histogram[TT_CURVE_STEPS];
-  curves_find_places(e->dev, curve, preserve, p.pixels, (size_t)p.width * p.height, scale, top, places, histogram);
-  e->callbacks.curve(e->context, &(tt_curve_photo){ .photo = e->imgid, .curve = curve, .from = 0.0f, .to = top,
-                                                    .histogram = histogram, .places = places,
-                                                    .width = p.width, .height = p.height });
-  g_free(places);
-  g_free(p.pixels);
-}
-
 /* --------------------------------------------------------- masks of areas */
 
 #define MASK_SIZE 1600       // the longer side of the picture for tt_show_mask()
@@ -976,6 +963,35 @@ static const tt_area *_area(const areas_list_t *list, const int id)
   return NULL;
 }
 
+/* An area's mask over the photo as shown, a byte for each pixel, for g_free(); or NULL. */
+static uint8_t *_mask_of(tt_engine *e, const tt_area *area, const int size, int *width, int *height)
+{
+  const areas_t *areas = adjust_areas(e->adjust);
+  uint8_t *pixels = NULL;
+  if(!areas_has_range(area))
+  {
+    const dt_dev_pixelpipe_t *pipe = e->dev->full.pipe;
+    const float scale = (float)size / MAX(pipe->processed_width, pipe->processed_height);
+    *width = MAX(1, scale * pipe->processed_width);
+    *height = MAX(1, scale * pipe->processed_height);
+    pixels = g_malloc((size_t)*width * *height);
+    areas_picture(areas, area, &e->places, *width, *height, pixels);
+    return pixels;
+  }
+  dt_iop_module_t *finder = areas_mask_of(areas, area->id);
+  if(!finder) return NULL;
+  picture_t found = _picture_before(e, finder->iop_order + 1, TRUE, size, finder);
+  *width = found.width;
+  *height = found.height;
+  if(found.pixels) pixels = g_malloc((size_t)*width * *height);
+  // it comes with the area's opacity, which is no part of where the area is
+  const float scale = area->opacity > 0.0f ? 100.0f / area->opacity : 0.0f;
+  for(size_t k = 0; pixels && k < (size_t)*width * *height; k++)
+    pixels[k] = CLAMP(found.pixels[k] * scale, 0.0f, 1.0f) * 255.0f + 0.5f;
+  g_free(found.pixels);
+  return pixels;
+}
+
 /* called with the lock held, which it gives up in between */
 static void _tell_mask(tt_engine *e, const int id, const gboolean small)
 {
@@ -984,7 +1000,6 @@ static void _tell_mask(tt_engine *e, const int id, const gboolean small)
   areas_list_t *copy = areas_copy(area, 1);
   const uint64_t change = e->change;
   const gboolean range = areas_has_range(area);
-  dt_iop_module_t *finder = range ? areas_mask_of(adjust_areas(e->adjust), id) : NULL;
   const int size = small ? MASK_SIZE_SMALL : range ? MASK_SIZE_RANGE : MASK_SIZE;
   if(range)
   {
@@ -994,26 +1009,8 @@ static void _tell_mask(tt_engine *e, const int id, const gboolean small)
   pthread_mutex_unlock(&e->lock);
 
   const double start = _now_ms();
-  uint8_t *pixels = NULL;
   int width = 0, height = 0;
-  if(!range)
-  {
-    const dt_dev_pixelpipe_t *pipe = e->dev->full.pipe;
-    const float scale = (float)size / MAX(pipe->processed_width, pipe->processed_height);
-    width = MAX(1, scale * pipe->processed_width);
-    height = MAX(1, scale * pipe->processed_height);
-    pixels = g_malloc((size_t)width * height);
-    areas_picture(adjust_areas(e->adjust), &copy->area[0], &e->places, width, height, pixels);
-  }
-  else if(finder)
-  {
-    picture_t found = _picture_before(e, finder->iop_order + 1, TRUE, size, finder);
-    width = found.width;
-    height = found.height;
-    if(found.pixels) pixels = g_malloc((size_t)width * height);
-    for(size_t k = 0; pixels && k < (size_t)width * height; k++) pixels[k] = CLAMP(found.pixels[k], 0.0f, 1.0f) * 255.0f + 0.5f;
-    g_free(found.pixels);
-  }
+  uint8_t *pixels = _mask_of(e, &copy->area[0], size, &width, &height);
   if(e->tells_times) fprintf(stderr, "%.0f mask: area %d, %d x %d, %.1f ms\n", _now_ms(), id, width, height, _now_ms() - start);
   if(pixels && e->callbacks.mask)
     e->callbacks.mask(e->context, &(tt_mask_picture){ .photo = e->imgid, .area = id, .change = change, .small = small,
@@ -1027,6 +1024,38 @@ static void _tell_mask(tt_engine *e, const int id, const gboolean small)
   {
     if(small) e->masks_due |= 1u << id; else e->mask_due = TRUE;
   }
+}
+
+/* called with the lock held, which it gives up in between */
+static void _tell_curve(tt_engine *e, const tt_curve curve)
+{
+  const tt_area *area = _area(e->areas, e->curves_area);
+  areas_list_t *copy = areas_copy(area, area ? 1 : 0);
+  const int preserve = roundf((area ? &area->adjust : &e->wanted)->values[TT_PRESERVE_COLOR]);
+  const int order = area ? areas_order(adjust_areas(e->adjust), area, curve) : adjust_order(e->adjust, curve);
+  pthread_mutex_unlock(&e->lock);
+
+  picture_t p = _picture_before(e, order, TRUE, CURVE_SIZE, NULL);
+  if(p.pixels)
+  {
+    // only what is in the area counts for its histogram
+    int width = p.width, height = p.height;
+    uint8_t *mask = copy->count && copy->area[0].mask_count && e->places.photo == e->imgid
+      ? _mask_of(e, &copy->area[0], CURVE_SIZE, &width, &height) : NULL;
+    if(width != p.width || height != p.height) g_clear_pointer(&mask, g_free);
+    const float top = curve > TT_CURVE_BLUE ? 1.0f : e->shown_headroom > 1.0f ? TT_CURVE_TOP : 1.0f;
+    const float scale = curve <= TT_CURVE_BLUE ? adjust_scale(e->adjust) : 1.0f;
+    float *places = g_malloc(sizeof(float) * p.width * p.height), histogram[TT_CURVE_STEPS];
+    curves_find_places(e->dev, curve, preserve, p.pixels, (size_t)p.width * p.height, mask, scale, top, places, histogram);
+    e->callbacks.curve(e->context, &(tt_curve_photo){ .photo = e->imgid, .area = copy->count ? copy->area[0].id : 0, .curve = curve,
+                                                      .from = 0.0f, .to = top, .histogram = histogram, .places = places,
+                                                      .width = p.width, .height = p.height });
+    g_free(places);
+    g_free(mask);
+  }
+  g_free(p.pixels);
+  areas_free(copy);
+  pthread_mutex_lock(&e->lock);
 }
 
 /* whether the window should hear about the mask it shows, and before the photo itself if
@@ -1481,11 +1510,8 @@ static void *_run(void *data)
     else if(_curve_waits(e))
     {
       const tt_curve curve = __builtin_ctz(e->curves_due);
-      const int preserve = roundf(e->wanted.values[TT_PRESERVE_COLOR]);
       e->curves_due &= ~(1u << curve);
-      pthread_mutex_unlock(&e->lock);
-      _tell_curve(e, curve, preserve);
-      pthread_mutex_lock(&e->lock);
+      _tell_curve(e, curve);
     }
     else if(!g_queue_is_empty(e->files))
     {
@@ -1558,6 +1584,7 @@ tt_engine *tt_start(const tt_config *config, const tt_callbacks *callbacks, void
   e->budget_ms = config->drag_budget_ms > 0.0 ? config->drag_budget_ms : DEFAULT_BUDGET_MS;
   e->headroom = 1.0f;
   e->shown_range = e->shown_mask = -1;
+  e->curves_area = 0;
   e->imgid = NO_IMGID;
   e->pool = _pool_new();
   e->overviews = _pool_new();
@@ -1828,6 +1855,16 @@ void tt_watch_masks(tt_engine *e, const bool watch)
   pthread_mutex_lock(&e->lock);
   if(watch && !e->watch_masks) e->masks_due = ~0u;
   e->watch_masks = watch;
+  pthread_cond_signal(&e->wake);
+  pthread_mutex_unlock(&e->lock);
+}
+
+void tt_watch_area_curves(tt_engine *e, const int32_t area)
+{
+  pthread_mutex_lock(&e->lock);
+  if(area != e->curves_area) e->curves_due = e->curves;
+  e->curves_area = area;
+  if(e->extra) _interrupt(e);
   pthread_cond_signal(&e->wake);
   pthread_mutex_unlock(&e->lock);
 }

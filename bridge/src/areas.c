@@ -926,29 +926,35 @@ void *areas_stored_params(const areas_t *s, const areas_list_t *list, dt_iop_mod
   return NULL;
 }
 
+/* what does this part of an area's adjustments */
+static _tool_t _tool_for(const areas_t *s, const tt_area *area, const int part)
+{
+  if(part == TT_CONTRAST) return COLORS;
+  char like[64];
+  tt_adjust v;
+  _effective(s, area, &v);
+  adjust_module(s->adjust, &v, part, like);
+  if(!strcmp(like, "channelmixerrgb")) return WHITE;
+  for(int t = 0; t < TOOLS; t++)
+    if(TOOL[t].like && !strcmp(TOOL[t].like, like)) return t;
+  return EXPOSURE;
+}
+
+int areas_order(const areas_t *s, const tt_area *area, const tt_curve curve)
+{
+  const _tool_t tool = _tool_for(s, area, TT_PART_CURVE(curve));
+  const dt_iop_module_t *m = s->copy[area->id][tool].module;
+  return m ? m->iop_order : _before(s, area->id, tool)->iop_order + 1;
+}
+
 void areas_module(const areas_t *s, const tt_area *area, const int part, char name[64])
 {
-  _tool_t tool = TOOLS;
+  _tool_t tool = EXPOSURE;
   // the mask counts from the first module that uses it, but what is the first one is not
   // known before it is there
-  if(part < 0)
-  {
-    for(int t = TOOLS - 1; t >= 0; t--)
-      if(s->copy[area->id][t].module && s->copy[area->id][t].module->enabled) tool = t;
-  }
-  else
-  {
-    char like[64];
-    tt_adjust v;
-    _effective(s, area, &v);
-    adjust_module(s->adjust, &v, part, like);
-    for(int t = 0; t < TOOLS; t++)
-      if(TOOL[t].like && !strcmp(TOOL[t].like, like)) tool = t;
-    if(!strcmp(like, "exposure")) tool = EXPOSURE;
-    if(!strcmp(like, "channelmixerrgb")) tool = WHITE;
-    if(part == TT_CONTRAST) tool = COLORS;
-  }
-  if(tool == TOOLS) tool = EXPOSURE;
+  for(int t = TOOLS - 1; t >= 0 && part < 0; t--)
+    if(s->copy[area->id][t].module && s->copy[area->id][t].module->enabled) tool = t;
+  if(part >= 0) tool = _tool_for(s, area, part);
   char own[64];
   _name(area->id, tool, own);
   snprintf(name, 64, "%s/%s", TOOL[tool].op, own);

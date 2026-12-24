@@ -314,9 +314,10 @@ typedef struct tt_stock {
 /* What the engine has to say about one curve of the open photo. */
 typedef struct tt_curve_photo {
   int32_t photo;
+  int32_t area;            // whose curve, or 0 for the photo's own
   tt_curve curve;
   float from, to;          // the histogram's first and last x
-  const float *histogram;  // how much of the photo is at each of TT_CURVE_STEPS places
+  const float *histogram;  // how much of the photo or the area is at each of TT_CURVE_STEPS places
   // the whole photo, small, as it is where the curve works: each pixel's x on the
   // curve, or -1 where it has none, as gray has no hue
   const float *places;
@@ -473,6 +474,8 @@ void tt_find_white(tt_engine *engine, float x, float y);
 /* Tell curve() about these curves now and whenever the photo has changed, but not
  * during a drag. One bit for each: 1 << TT_HUE_LUM. */
 void tt_watch_curves(tt_engine *engine, uint32_t curves);
+/* Whose curves these are: an area's, or the photo's own again for 0. */
+void tt_watch_area_curves(tt_engine *engine, int32_t area);
 /* The color at a place, for tt_point. The answer comes to color(). */
 void tt_find_color(tt_engine *engine, float x, float y);
 /* Show everything gray that this point color does not reach; -1 for none. */

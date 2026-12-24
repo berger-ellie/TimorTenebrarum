@@ -72,6 +72,8 @@ dt_iop_module_t *areas_haze_of(const areas_t *s, int id);
 
 /* As adjust_module(), for a part of an area, or for its mask if that is -1. */
 void areas_module(const areas_t *s, const tt_area *area, int part, char name[64]);
+/* as adjust_order(), for a curve of an area */
+int areas_order(const areas_t *s, const tt_area *area, tt_curve curve);
 
 /* As adjust_place(), for those of the areas. */
 int areas_place(const areas_t *s, const char *name);
