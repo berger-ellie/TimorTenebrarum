@@ -67,7 +67,8 @@ extension SelfTest {
         await go(.export)
         await pause(1)
         await pictureIfAsked("export")
-        check("the usual recipes are Full quality and Web", queue.recipes.all.map(\.name) == ["Full quality", "Web"] && queue.recipes.all.allSatisfy(\.isOn))
+        check("there are four usual recipes, and two are ticked", queue.recipes.all.map(\.name) == ["Full quality", "Web with border", "Portrait feed 4:5", "HDR"]
+              && queue.recipes.all.map(\.isOn) == [true, true, false, false])
         say("kinds of files: \(Recipe.FileType.allCases.filter(queue.types.contains).map(\.title).joined(separator: ", "))")
         let full = recipe(.full, "Full quality", "Full"), web = recipe(.web, "Web", "Web"), three = library.selected
         queue.setRecipes([full, web]); await settle()
@@ -141,10 +142,61 @@ extension SelfTest {
         check("nothing unfinished is left", !files().contains { $0.contains(".timor-") })
         queue.removeFinished()
 
+        await borders(three[0])
         await frozenEdits(id(3))
         await order(three, web)
         say("memory of the app: \(memory())")
         await leaving()
+    }
+
+    /// The color of one pixel, in sRGB from 0 to 255.
+    private func color(_ image: CGImage?, _ x: Int, _ y: Int) -> [Int] {
+        guard let image = image?.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)), let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { return [] }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return [] }
+        return (0..<3).map { Int(bytes[$0]) }
+    }
+
+    /// Borders, a watermark, and highlights that are brighter than white.
+    private func borders(_ photo: Photo) async {
+        let mark = Watermark(name: "Test", text: "HHHH", color: 0xff0000, place: 4, size: 20, opacity: 100)
+        queue.set(mark)
+        check("a watermark can be saved", queue.recipes.watermarks.contains(mark))
+        var even = recipe(.web, "Even", "Borders"), shape = recipe(.web, "Shape", "Borders"), hdr = recipe(.hdr, "HDR", "Borders"), plain = recipe(.web, "Plain", "Borders")
+        (even.type, even.border, even.borderWidth, even.edge) = (.png, .even, 5, 1200)
+        (shape.type, shape.size, shape.width, shape.height, shape.border, shape.borderWidth, shape.borderColor) = (.png, .within, 1080, 1350, .shape, 0, 0x336699)
+        (plain.type, plain.edge) = (.png, 1200)
+        var marked = plain
+        marked.watermark = mark
+        (hdr.size, hdr.edge) = (.longEdge, 1200)
+        queue.add([photo], [even, shape, plain, marked, hdr])
+        check("files with borders, a watermark and HDR are made" + troubles(queue.jobs), await finished() && queue.jobs.allSatisfy { $0.count(.done) == 1 })
+        let paths = queue.jobs.map { $0.files[0].output }, made = paths.map { picture(at: $0) }
+        for (job, image) in zip(queue.jobs, made) { say("  \(job.name): \(image?.width ?? 0) x \(image?.height ?? 0), \(image?.colorSpace?.name as String? ?? "its own colors")") }
+        guard made.count == 5, let a = made[0], let b = made[1], let c = made[2], let d = made[3] else { return check("they open", false) }
+        check("an even border is part of the size", max(a.width, a.height) == 1200)
+        check("and white all around", [(0, 0), (a.width - 1, 0), (0, a.height - 1), (a.width - 1, a.height - 1), (a.width / 2, 5), (5, a.height / 2)].allSatisfy { color(a, $0.0, $0.1) == [255, 255, 255] })
+        check("a 4:5 shape has exactly 1080 x 1350", b.width == 1080 && b.height == 1350)
+        let edge = color(b, 0, 0)
+        check("in its own color: \(edge)", edge.count == 3 && zip(edge, [0x33, 0x66, 0x99]).allSatisfy { abs($0 - $1) <= 2 })
+        check("a recipe without a border has none", max(c.width, c.height) == 1200 && (c.width, c.height) != (a.width, a.height) || pixels(paths[2]) != pixels(paths[0]))
+        // the text covers the middle, and nothing at the edges
+        let red = stride(from: 0, to: d.width, by: 2).filter { zip(color(d, $0, d.height / 2), [255, 0, 0]).allSatisfy { abs($0 - $1) <= 3 } }.count * 2
+        check("the watermark is in the middle: \(red) of \(d.width) pixels in a row", red > 20 && color(d, 3, 3) == color(c, 3, 3))
+        if #available(macOS 15, *), let e = made[4] { check("the HDR file is brighter than white can be", e.colorSpace.map(CGColorSpaceUsesITUR_2100TF) == true) }
+
+        // the tab with everything open
+        let usual = queue.recipes.all
+        var shown = marked
+        (shown.name, shown.border, shown.borderWidth) = ("Border and watermark", .shape, 4)
+        queue.setRecipes(Recipe.usual + [shown]); await settle()
+        await pictureIfAsked("export-recipes")
+        queue.remove(mark)
+        check("a watermark that is removed is in no recipe", queue.recipes.watermarks.isEmpty && queue.recipes.all.allSatisfy { $0.watermark == nil })
+        queue.setRecipes(usual); await settle()
+        queue.removeFinished()
     }
 
     /// The edits count that a photo had when it was added.
