@@ -30,6 +30,8 @@ final class PhotoView: NSView {
     var onMove: (CGPoint?) -> Void = { _ in }
     /// The next click means this place in the photo, from 0 to 1.
     var onPick: ((CGPoint) -> Void)? { didSet { window?.invalidateCursorRects(for: self) } }
+    /// The mouse is over this place in the photo, from 0 to 1, or not over the photo.
+    var onHover: ((CGPoint?) -> Void)?
     var onTouched: () -> Void = {}
     /// A picture reached the screen at this time (CACurrentMediaTime's clock).
     var onShown: ((Frame, CFTimeInterval) -> Void)?
@@ -317,6 +319,16 @@ final class PhotoView: NSView {
     // MARK: mouse
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { isInteractive }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        guard isInteractive else { return }
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp], owner: self))
+    }
+
+    override func mouseMoved(with event: NSEvent) { onHover?(place(at: convert(event.locationInWindow, from: nil))) }
+    override func mouseExited(with event: NSEvent) { onHover?(nil) }
 
     override func resetCursorRects() {
         if onPick != nil { addCursorRect(bounds, cursor: .crosshair) }

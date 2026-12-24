@@ -110,12 +110,75 @@ struct Adjust: Equatable {
         set { withUnsafeMutableBytes(of: &raw) { $0.storeBytes(of: newValue, toByteOffset: Int(control.rawValue) * 4, as: Float.self) } }
     }
 
-    static func == (a: Adjust, b: Adjust) -> Bool { (0..<TT_CONTROLS.rawValue).allSatisfy { a[tt_control($0)] == b[tt_control($0)] } }
+    /// A curve's points, from left to right. None if it changes nothing.
+    subscript(_ curve: tt_curve) -> [SIMD2<Float>] {
+        get {
+            withUnsafeBytes(of: raw) { bytes in
+                let at = Self.curves + Int(curve.rawValue) * MemoryLayout<tt_shape>.stride
+                let count = min(max(Int(bytes.load(fromByteOffset: at, as: Int32.self)), 0), Self.mostPoints)
+                return (0..<count).map { k in
+                    SIMD2(bytes.load(fromByteOffset: at + 4 + 4 * k, as: Float.self),
+                          bytes.load(fromByteOffset: at + 4 + 4 * (Self.mostPoints + k), as: Float.self))
+                }
+            }
+        }
+        set {
+            withUnsafeMutableBytes(of: &raw) { bytes in
+                let at = Self.curves + Int(curve.rawValue) * MemoryLayout<tt_shape>.stride
+                bytes.storeBytes(of: Int32(min(newValue.count, Self.mostPoints)), toByteOffset: at, as: Int32.self)
+                for k in 0..<Self.mostPoints {
+                    let point = k < newValue.count ? newValue[k] : .zero
+                    bytes.storeBytes(of: point.x, toByteOffset: at + 4 + 4 * k, as: Float.self)
+                    bytes.storeBytes(of: point.y, toByteOffset: at + 4 + 4 * (Self.mostPoints + k), as: Float.self)
+                }
+            }
+        }
+    }
+
+    /// Point colors, as many as there can be.
+    subscript(point k: Int) -> tt_point {
+        get { withUnsafeBytes(of: raw) { $0.load(fromByteOffset: Self.points + k * MemoryLayout<tt_point>.stride, as: tt_point.self) } }
+        set { withUnsafeMutableBytes(of: &raw) { $0.storeBytes(of: newValue, toByteOffset: Self.points + k * MemoryLayout<tt_point>.stride, as: tt_point.self) } }
+    }
+
+    static let mostPoints = Int(TT_CURVE_POINTS), mostColors = Int(TT_POINTS)
+    private static let curves = MemoryLayout<tt_adjust>.offset(of: \.curves)!, points = MemoryLayout<tt_adjust>.offset(of: \.points)!
+
+    static func == (a: Adjust, b: Adjust) -> Bool {
+        (0..<TT_CONTROLS.rawValue).allSatisfy { a[tt_control($0)] == b[tt_control($0)] }
+            && (0..<TT_CURVES.rawValue).allSatisfy { a[tt_curve($0)] == b[tt_curve($0)] }
+            && (0..<mostColors).allSatisfy { a[point: $0] == b[point: $0] }
+    }
 
     static func range(_ control: tt_control) -> ClosedRange<Float> {
         var low: Float = 0, high: Float = 0
         _ = tt_control_name(control, &low, &high)
         return low...high
+    }
+}
+
+extension tt_point: @retroactive Equatable {
+    public static func == (a: tt_point, b: tt_point) -> Bool {
+        a.state == b.state && a.hue == b.hue && a.chroma == b.chroma && a.lightness == b.lightness
+            && a.turn == b.turn && a.saturation == b.saturation && a.light == b.light && a.range == b.range
+    }
+}
+
+/// Where on a curve everything in the open photo is.
+struct CurvePhoto {
+    let photo: Int32, curve: tt_curve
+    /// The first and last place of the histogram.
+    let from: Float, to: Float
+    let histogram: [Float]
+    /// One for each pixel of a small picture, or -1 if it has none.
+    let places: [Float], width: Int, height: Int
+
+    /// The place on the curve of a place in the photo, from 0 to 1.
+    func place(at point: CGPoint) -> Float? {
+        guard width > 0, height > 0 else { return nil }
+        let x = min(max(Int(point.x * Double(width)), 0), width - 1), y = min(max(Int(point.y * Double(height)), 0), height - 1)
+        let place = places[y * width + x]
+        return place < 0 ? nil : place
     }
 }
 
@@ -164,6 +227,10 @@ final class Engine {
     /// What findWhite() asked for; nil if the place or the photo has no answer.
     var onWhite: (_ photo: Int32, (temperature: Float, tint: Float)?) -> Void = { _, _ in }
 
+    var onCurve: (CurvePhoto) -> Void = { _ in }
+    /// What findColor() asked for.
+    var onColor: (_ photo: Int32, (hue: Float, chroma: Float, lightness: Float)?) -> Void = { _, _ in }
+
     private var handle: OpaquePointer?
     private let lock = NSLock()
     private var news: ImportNews? // on its way to the main thread
@@ -193,6 +260,17 @@ final class Engine {
         }
         callbacks.white = { context, id, isFound, temperature, tint in
             Engine.main(context) { $0.onWhite(id, isFound ? (temperature, tint) : nil) }
+        }
+        callbacks.curve = { context, curve in
+            guard let c = curve?.pointee, let histogram = c.histogram, let places = c.places else { return }
+            let news = CurvePhoto(photo: c.photo, curve: c.curve, from: c.from, to: c.to,
+                                  histogram: Array(UnsafeBufferPointer(start: histogram, count: Int(TT_CURVE_STEPS))),
+                                  places: Array(UnsafeBufferPointer(start: places, count: Int(c.width) * Int(c.height))),
+                                  width: Int(c.width), height: Int(c.height))
+            Engine.main(context) { $0.onCurve(news) }
+        }
+        callbacks.color = { context, id, isFound, hue, chroma, lightness in
+            Engine.main(context) { $0.onColor(id, isFound ? (hue, chroma, lightness) : nil) }
         }
         if onScopes != nil {
             callbacks.scopes = { context, scopes in
@@ -266,7 +344,28 @@ final class Engine {
         var raw = adjust.raw
         return handle.map { tt_set_adjust($0, photo, &raw) } ?? 0
     }
-    func focus(_ control: tt_control) { handle.map { tt_focus_control($0, control) } }
+    /// What will probably move next.
+    func focus(_ part: Part) { handle.map { tt_focus_control($0, part.number) } }
+    enum Part {
+        case control(tt_control), curve(tt_curve)
+        case point(Int) // what a point color does
+        case range(Int) // and to which colors
+
+        fileprivate var number: Int32 {
+            let curves = Int32(TT_CONTROLS.rawValue), points = curves + Int32(TT_CURVES.rawValue)
+            return switch self {
+            case .control(let control): Int32(control.rawValue)
+            case .curve(let curve): curves + Int32(curve.rawValue)
+            case .point(let k): points + Int32(k)
+            case .range(let k): points + TT_POINTS + Int32(k)
+            }
+        }
+    }
+    /// The curves to hear about in onCurve.
+    func watch(_ curves: [tt_curve]) { handle.map { tt_watch_curves($0, curves.reduce(0) { $0 | 1 << $1.rawValue }) } }
+    func findColor(at place: CGPoint) { handle.map { tt_find_color($0, Float(place.x), Float(place.y)) } }
+    /// Everything but what this point color reaches turns gray.
+    func showRange(of point: Int?) { handle.map { tt_show_range($0, Int32(point ?? -1)) } }
     func setScopes(_ kinds: Int) { handle.map { tt_set_scopes($0, Int32(kinds)) } }
     func showOriginal(_ original: Bool) { handle.map { tt_show_original($0, original) } }
     /// The light in which this place would be gray, from 0 to 1, or the whole photo.
