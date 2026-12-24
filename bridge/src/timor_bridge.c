@@ -321,6 +321,7 @@ struct tt_engine
   char kept[64];            // the module whose full size input is in the cache
   dt_colorspaces_color_profile_type_t output_type; // the photo's own
   int full_width, full_height;
+  int full_of[2];       // for a finished photo of this size
 };
 
 static double _now_ms(void)
@@ -1082,6 +1083,18 @@ static gboolean _starts_slowly(const dt_iop_module_t *m)
   return m && !m->enabled && (!strcmp(m->op, "contrastntexture") || !strcmp(m->op, "hazeremoval") || !strcmp(m->op, "denoiseprofile"));
 }
 
+/* the part of a picture of the whole photo that is in the crop */
+static void _keep_crop(const tt_engine *e, tt_frame *frame)
+{
+  tt_outline o;
+  tt_outline_of(adjust_sheet(e->adjust), &e->shown, &o);
+  const float across = (float)frame->width / o.whole_width, down = (float)frame->height / o.whole_height;
+  const int left = CLAMP((int)roundf(o.left * across), 0, frame->width - 1), top = CLAMP((int)roundf(o.top * down), 0, frame->height - 1);
+  frame->pixels = (const char *)frame->pixels + top * frame->bytes_per_row + left * 4 * sizeof(__fp16);
+  frame->width = CLAMP((int)roundf(o.width * across), 1, frame->width - left);
+  frame->height = CLAMP((int)roundf(o.height * down), 1, frame->height - top);
+}
+
 /* called with the lock held, which it gives up while it renders */
 static void _render_next(tt_engine *e, const _reason_t reason, int part)
 {
@@ -1159,10 +1172,11 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
     g_strlcpy(e->kept, focus, sizeof(e->kept));
     if(part > 1)
     {
-      if(!e->full_width && view.zoom <= 0.0f)
+      const gboolean is_new = e->full_of[0] != frame->full_width || e->full_of[1] != frame->full_height; // straightened, say
+      if(view.zoom <= 0.0f ? !e->full_width || is_new : e->full_width && is_new)
       {
         // as large as darktable will make it
-        const double fit = fmin((double)view.width / frame->full_width, (double)view.height / frame->full_height);
+        const double fit = view.zoom > 0.0f ? view.zoom : fmin((double)view.width / frame->full_width, (double)view.height / frame->full_height);
         e->full_width = MIN(view.width, (int)(fit * frame->full_width + 1e-3));
         e->full_height = MIN(view.height, (int)(fit * frame->full_height + 1e-3));
       }
@@ -1171,14 +1185,16 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
       const float larger = (float)frame->shown_width / frame->width;
       frame->left = roundf(frame->left * larger);
       frame->top = roundf(frame->top * larger);
-      frame->whole_width = roundf(frame->whole_width * larger);
-      frame->whole_height = roundf(frame->whole_height * larger);
+      frame->whole_width = view.zoom > 0.0f ? roundf(frame->whole_width * larger) : frame->shown_width;
+      frame->whole_height = view.zoom > 0.0f ? roundf(frame->whole_height * larger) : frame->shown_height;
     }
     else
     {
       e->full_width = frame->width;
       e->full_height = frame->height;
     }
+    e->full_of[0] = frame->full_width;
+    e->full_of[1] = frame->full_height;
     if(!prepare) e->showing_reduced = part > 1;
     if(part == 1 && view.zoom <= 0.0f) _keep_haze(e, frame);
   }
@@ -1191,8 +1207,15 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
   }
   // at once from this picture if it is the whole photo, exactly a little later
   // while a range is shown, the colors are not the photo's
-  const gboolean scopes_due = frame && !prepare && e->scopes && e->shown_range < 0;
-  if(scopes_due && kinds && view.zoom <= 0.0f) scopes_show(e->scopes, frame);
+  const gboolean has_scopes = frame && !prepare && e->scopes && e->shown_range < 0;
+  if(has_scopes && kinds && view.zoom <= 0.0f)
+  {
+    tt_frame kept = *frame;
+    if(whole) _keep_crop(e, &kept);
+    scopes_show(e->scopes, &kept);
+  }
+  // darktable would count what is around the crop
+  const gboolean scopes_due = has_scopes && !whole;
   if(frame && !prepare && e->callbacks.frame)
     e->callbacks.frame(e->context, frame);
   else

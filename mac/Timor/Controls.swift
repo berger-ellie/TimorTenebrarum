@@ -35,6 +35,7 @@ struct ControlSlider: View {
         case TT_EXPOSURE, TT_MIDDLE, TT_FILM_EXPOSURE, TT_FILM_PUSH: .stops
         case TT_TEMPERATURE: .kelvin
         case TT_SHARP_RADIUS: .exact(unit: " px", signed: false)
+        case TT_STRAIGHTEN: .exactDegrees
         default: Adjust.range(control).upperBound == 360 ? .degrees : Adjust.range(control).lowerBound == 0 ? .plain : .signed
         }
     }
@@ -72,6 +73,8 @@ enum NumberFormat: Equatable {
     /// With one digit after the point.
     case exact(unit: String, signed: Bool)
     static let exactDegrees = exact(unit: "°", signed: true)
+    /// One side of a shape.
+    case ratio
 
     func text(_ value: Float) -> String {
         switch self {
@@ -80,6 +83,7 @@ enum NumberFormat: Equatable {
         case .stops: abs(value) < 0.005 ? "0 stops" : String(format: "%+.2f stops", value)
         case .kelvin: "\(Int(value.rounded())) K"
         case .degrees: "\(Int(value.rounded()))°"
+        case .ratio: String(format: "%.4g", value)
         case .exact(let unit, let signed): (abs(value) < 0.05 ? "0" : String(format: signed ? "%+.1f" : "%.1f", value)) + unit
         }
     }
@@ -92,7 +96,7 @@ enum NumberFormat: Equatable {
         return Float(number.replacingOccurrences(of: ",", with: ".")).flatMap { $0.isFinite ? $0 : nil }
     }
 
-    var step: Float { self == .stops || self == .exact(unit: " px", signed: false) ? 0.1 : self == .kelvin ? 50 : 1 }
+    var step: Float { self == .stops || self == .exact(unit: " px", signed: false) || self == .exactDegrees ? 0.1 : self == .kelvin ? 50 : 1 }
 }
 
 // MARK: numbers
@@ -215,7 +219,7 @@ struct TrackHolder: NSViewRepresentable {
 
 /// A line with a knob. Shift moves it in smaller steps.
 final class Track: NSView {
-    enum Look { case plain, temperature, tint, red, green, blue }
+    enum Look { case plain, temperature, tint, red, green, blue, fine }
 
     var begin: () -> Void = {}, change: (Float) -> Void = { _ in }, end: () -> Void = {}, hover: () -> Void = {}
     var isEnabled = true
@@ -241,6 +245,10 @@ final class Track: NSView {
 
     private func part(_ value: Float) -> Double {
         let low = Double(range.lowerBound), high = Double(range.upperBound), v = Double(value)
+        if look == .fine { // the way back from below
+            let half = v / high / 0.8 / 2, root = (half * half + pow(0.25 / 3, 3)).squareRoot()
+            return 0.5 + (cbrt(half + root) + cbrt(half - root)) / 2
+        }
         return isMired ? (1 / low - 1 / v) / (1 / low - 1 / high) : (v - low) / (high - low)
     }
 
@@ -249,6 +257,10 @@ final class Track: NSView {
         if isMired {
             let kelvin = 1 / (1 / low - part * (1 / low - 1 / high)), step = kelvin < 4000 ? 10.0 : kelvin < 10000 ? 50 : 100
             return Float((kelvin / step).rounded() * step)
+        }
+        if look == .fine { // a horizon is mostly off by less than a degree: slow in the middle
+            let t = 2 * part - 1
+            return Float((high * (0.2 * t + 0.8 * t * t * t) * 10).rounded() / 10)
         }
         let v = low + part * (high - low), step = high - low <= 10 ? 0.01 : 1
         return Float((v / step).rounded() * step)

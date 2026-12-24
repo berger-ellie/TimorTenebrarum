@@ -37,6 +37,8 @@ final class PhotoView: NSView {
     var onShown: ((Frame, CFTimeInterval) -> Void)?
     /// If the mouse can zoom and move the photo.
     var isInteractive = false
+    /// Around a photo that is being cropped, for its handles.
+    static let margin = 26.0
     private(set) var picture: Frame?
     private(set) var center: CGPoint?
     /// Lets the screen use its extra brightness.
@@ -169,7 +171,11 @@ final class PhotoView: NSView {
                                               deallocator: nil)?
             .makeTexture(descriptor: shape, offset: 0, bytesPerRow: info.bytes_per_row) else { return }
         let new = Picture(frame: frame, texture: texture)
-        if let old = newest ?? whole, old.info.photo != info.photo { newest = nil; whole = nil }
+        if let old = (newest ?? whole)?.info {
+            if old.photo != info.photo { newest = nil; whole = nil }
+            // the crop has changed
+            else if old.full_width != info.full_width || old.full_height != info.full_height || old.uncropped != info.uncropped { whole = nil }
+        }
         if new.isWhole { whole = new }
         if !info.overview {
             newest = new
@@ -210,9 +216,14 @@ final class PhotoView: NSView {
 
     // MARK: places. All in screen pixels, from the upper left corner
 
+    /// What there is to know about the picture on screen.
+    var shown: tt_frame? { (newest ?? whole)?.info }
+    /// The margin in screen pixels.
+    var inset: Int { Int(Self.margin * (window?.backingScaleFactor ?? 1)) }
+
     /// The photo's own size.
     private var full: CGSize? {
-        guard let info = (newest ?? whole)?.info, info.full_width > 0 else { return nil }
+        guard let info = shown, info.full_width > 0 else { return nil }
         return CGSize(width: Int(info.full_width), height: Int(info.full_height))
     }
 
@@ -220,7 +231,8 @@ final class PhotoView: NSView {
     private var target: CGSize? {
         guard let full else { return nil }
         if center != nil { return full }
-        let scale = min(1, Double(reported.0) / full.width, Double(reported.1) / full.height)
+        let margin = shown?.uncropped ?? false ? 2 * inset : 0
+        let scale = min(1, Double(reported.0 - margin) / full.width, Double(reported.1 - margin) / full.height)
         return CGSize(width: full.width * scale, height: full.height * scale)
     }
 
@@ -245,14 +257,16 @@ final class PhotoView: NSView {
     }
 
     /// The place in the photo, from 0 to 1, that is under this point of the view.
-    func place(at point: CGPoint) -> CGPoint? {
+    func place(at point: CGPoint) -> CGPoint? { anyPlace(at: point).flatMap { (0...1).contains($0.x) && (0...1).contains($0.y) ? $0 : nil } }
+
+    /// The same, also next to the photo.
+    func anyPlace(at point: CGPoint) -> CGPoint? {
         guard let target, let scale = window?.backingScaleFactor else { return nil }
         let corner = corner(target)
-        let place = CGPoint(x: (point.x * scale - corner.x) / target.width, y: (point.y * scale - corner.y) / target.height)
-        return (0...1).contains(place.x) && (0...1).contains(place.y) ? place : nil
+        return CGPoint(x: (point.x * scale - corner.x) / target.width, y: (point.y * scale - corner.y) / target.height)
     }
 
-    /// The other way round, for the self-test.
+    /// The other way round.
     func point(of place: CGPoint) -> CGPoint? {
         guard let target, let scale = window?.backingScaleFactor else { return nil }
         let corner = corner(target)
@@ -278,7 +292,7 @@ final class PhotoView: NSView {
         guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
         encoder.setRenderPipelineState(pipeline)
         let zoomed = center != nil
-        let pictures = zoomed ? [whole, newest.flatMap { $0.isFull ? $0 : nil }] : [whole]
+        let pictures = zoomed ? [whole, newest.flatMap { $0.isFull ? $0 : nil }] : [whole ?? newest]
         for picture in pictures.compactMap({ $0 }) { draw(picture, encoder) }
         encoder.endEncoding()
 

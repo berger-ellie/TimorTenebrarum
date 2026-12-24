@@ -30,11 +30,15 @@ struct AdjustView: View {
                 VStack(spacing: 0) {
                     ZStack {
                         Color.window
-                        if let view = editor.view { PhotoHolder(view: view) } else { words("This Mac’s graphics can’t show photos here") }
+                        if let view = editor.view, let crop = editor.crop {
+                            PhotoHolder(view: view)
+                            CropHolder(view: crop)
+                        } else { words("This Mac’s graphics can’t show photos here") }
                         if library.current == nil { words("No photo is selected", "Choose one in Culling.") }
                         else if let problem = editor.problem { words(problem) }
                     }
                     .overlay(alignment: .bottom) { notice }
+                    .overlay(alignment: .top) { if let news = library.applying { LookStrip(library: library, news: news) } }
                     .clipped()
                     if editor.showsStrip {
                         Rectangle().fill(Color.border).frame(height: 1)
@@ -42,7 +46,7 @@ struct AdjustView: View {
                     }
                 }
                 Rectangle().fill(Color.border).frame(width: 1)
-                AdjustSidebar(editor: editor).frame(width: isWide ? min(600, max(330, area.size.width * 0.5)) : 330)
+                AdjustSidebar(library: library, editor: editor).frame(width: isWide ? min(600, max(330, area.size.width * 0.5)) : 330)
             } }
         }
     }
@@ -54,7 +58,7 @@ struct AdjustView: View {
         if let text = editor.notice {
             HStack(spacing: 10) {
                 Text(text)
-                if editor.picking != nil { Button("Stop picking") { editor.stopPicking() }.buttonStyle(SmallButton()).focusable(false) }
+                if editor.picking != nil { Button(editor.picking == .level ? "Stop drawing" : "Stop picking") { editor.stopPicking() }.buttonStyle(SmallButton()).focusable(false) }
             }
             .padding(.horizontal, 12).padding(.vertical, 7)
             .background(RoundedRectangle(cornerRadius: 6).fill(Color.window.opacity(0.9)))
@@ -139,7 +143,7 @@ private struct AdjustBar: View {
                     .help("HDR shows the photo’s highlights brighter than normal white, as far as this screen can. It is remembered for each photo.")
             }
             Choice(values: [(true, "Fit"), (false, "100%")], selected: editor.isFit, width: 52) { _ in editor.toggleZoom() }
-                .help("Click the photo to switch (Z)")
+                .disabled(editor.isCropping).help("Click the photo to switch (Z)")
             Button(editor.showsStrip ? "Hide photos" : "Show photos") { editor.showsStrip.toggle() }.buttonStyle(SmallButton())
         }
         .focusable(false)
@@ -155,12 +159,15 @@ private struct AdjustBar: View {
 // MARK: the panels
 
 private struct AdjustSidebar: View {
+    let library: Library
     @ObservedObject var editor: Editor
 
     var body: some View {
         GeometryReader { area in
             VStack(spacing: 0) {
                 ScopesView(scopes: editor.scopes, height: min(max(area.size.height * 0.16, 80), 140))
+                Rectangle().fill(Color.border).frame(height: 1)
+                LookButtons(library: library).padding(.horizontal, 14).padding(.vertical, 9)
                 Rectangle().fill(Color.border).frame(height: 1)
                 ScrollView {
                     VStack(spacing: 0) {
@@ -169,6 +176,7 @@ private struct AdjustSidebar: View {
                             Rectangle().fill(Color.border).frame(height: 1)
                         }
                     }
+                    .disabled(editor.isLocked).opacity(editor.isLocked ? 0.45 : 1)
                 }
             }
         }
@@ -203,6 +211,7 @@ private struct PanelView: View {
             if isOpen {
                 VStack(alignment: .leading, spacing: 8) {
                     switch panel {
+                    case .frame: FramePanel(editor: editor)
                     case .whiteBalance: WhitePanel(editor: editor)
                     case .light: LightPanel(editor: editor)
                     case .presence: PresencePanel(editor: editor)

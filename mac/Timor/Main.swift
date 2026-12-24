@@ -126,6 +126,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                       item("Rename…", #selector(renamePhotos), "r"), item("Undo the last rename", #selector(undoRename)), .separator(),
                       item("Close window", #selector(NSWindow.performClose(_:)), "w", mine: false)])
         menu("Edit", [item("Undo", #selector(undoMark), "z"), item("Redo", #selector(redoMark), "Z"),
+                      .separator(), item("Copy look", #selector(copyLook), "C"), item("Paste look", #selector(pasteLook), "V"),
+                      item("Reset all", #selector(resetLooks), "R"),
                       .separator(), item("Cut", #selector(NSText.cut(_:)), "x", mine: false),
                       item("Copy", #selector(NSText.copy(_:)), "c", mine: false),
                       item("Paste", #selector(NSText.paste(_:)), "v", mine: false),
@@ -143,7 +145,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 item("Remove from library", #selector(removePhotos), "\u{8}", [])])
         menu("View", Library.Mode.allCases.enumerated().map { k, mode in item(mode.rawValue, #selector(setMode), "\(k + 1)", tag: k) }
              + [.separator(), item("100%", #selector(toggleZoom), "z", []), item("Focus peaking", #selector(togglePeaking), "p", []),
-                item("Show original", #selector(toggleOriginal), "o", []), item("Row of photos", #selector(toggleStrip)),
+                item("Show original", #selector(toggleOriginal), "o", []), item("Crop", #selector(toggleCrop), "c", []),
+                item("Row of photos", #selector(toggleStrip)),
                 .separator(), item("Show rejected", #selector(toggleRejected)), item("Move on after marking", #selector(toggleMovesOn))])
         menu("Window", [item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m", mine: false)])
         NSApp.mainMenu = bar
@@ -159,6 +162,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc private func undoMark() { if let typing { typing.undoManager?.undo() } else { library.undo() } }
     @objc private func redoMark() { if let typing { typing.undoManager?.redo() } else { library.redo() } }
+    @objc private func copyLook() { library.copyLook() }
+    @objc private func pasteLook() { library.pasteLook() }
+    @objc private func resetLooks() { library.resetLooks() }
     @objc private func selectAllPhotos() { if let typing { typing.selectAll(nil) } else { library.selectAll() } }
     @objc private func find() { library.find() }
     @objc private func typeTag() { library.typeTag() }
@@ -181,6 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func setMode(_ item: NSMenuItem) { library.show(Library.Mode.allCases[item.tag]) }
     @objc private func toggleZoom() { if library.tab == .adjust { library.editor.toggleZoom() } else { library.zoom.toggle() } }
     @objc private func toggleOriginal() { library.editor.setOriginal(!library.editor.showsOriginal) }
+    @objc private func toggleCrop() { library.editor.setCropping(!library.editor.isCropping) }
     @objc private func toggleStrip() { library.editor.showsStrip.toggle() }
     @objc private func togglePeaking() { library.showsPeaking.toggle() }
     @objc private func setStars(_ item: NSMenuItem) { library.mark(.stars(item.tag)) }
@@ -204,6 +211,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return culling && library.lastRename != nil && !library.isRenaming
         case #selector(undoMark): return typing.map { $0.undoManager?.canUndo ?? false } ?? ((culling || adjusting) && library.canUndo)
         case #selector(redoMark): return typing.map { $0.undoManager?.canRedo ?? false } ?? ((culling || adjusting) && library.canRedo)
+        case #selector(copyLook): return (culling || adjusting) && library.current != nil
+        case #selector(pasteLook): return (culling || adjusting) && library.canPaste
+        case #selector(resetLooks): return (culling || adjusting) && library.canReset
         case #selector(setStars):
             item.state = marks?.stars == item.tag ? .on : .off
             return culling && !library.selection.isEmpty
@@ -224,12 +234,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(toggleOriginal):
             item.state = editor.showsOriginal && adjusting ? .on : .off
             return adjusting && editor.opened != nil
+        case #selector(toggleCrop):
+            item.state = editor.isCropping && adjusting ? .on : .off
+            return adjusting && editor.opened != nil
         case #selector(toggleStrip):
             item.state = editor.showsStrip ? .on : .off
             return adjusting
         case #selector(toggleZoom) where adjusting:
             item.state = editor.isFit ? .off : .on
-            return editor.opened != nil
+            return editor.opened != nil && !editor.isCropping
         case #selector(toggleZoom):
             item.state = library.zoom.isFit ? .off : .on
             return culling && library.mode != .grid
