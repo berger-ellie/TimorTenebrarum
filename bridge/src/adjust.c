@@ -1962,17 +1962,54 @@ void adjust_begin_library(void)
                " basis INTEGER NOT NULL, controls TEXT NOT NULL)", NULL, NULL, NULL);
 }
 
-/* The last of the photo's own entries is the tone mapping of a raw photo, or the way that another
- * one is turned. Until December 2026 it was overwritten if that was the first thing to be changed. */
-static void _put_right(dt_develop_t *dev, const int basis)
+/* The last entry that darktable made by itself, if one of the user's changes was put into it (see adjust_commit()). Returns if
+ * that was so. */
+static gboolean _put_right(dt_develop_t *dev, const int basis)
 {
   dt_dev_history_item_t *last = basis > 0 ? g_list_nth_data(dev->history, basis - 1) : NULL;
-  if(!last || last->multi_priority) return;
+  if(!last || last->multi_priority) return FALSE;
   const char *name = !strcmp(last->op_name, "sigmoid") ? OWN_TONE : !strcmp(last->op_name, "flip") ? OWN_TURN : NULL;
-  if(!name || (last->enabled && !memcmp(last->params, last->module->default_params, last->module->params_size))) return;
+  if(!name || (last->enabled && !memcmp(last->params, last->module->default_params, last->module->params_size))) return FALSE;
   last->enabled = TRUE;
   memcpy(last->params, last->module->default_params, last->module->params_size);
   g_strlcpy(last->multi_name, name, sizeof(last->multi_name));
+  return TRUE;
+}
+
+/* The contrast and the turn that the stored entries give the picture, NAN and -1 if there is none. */
+static void _find_look(const dt_develop_t *dev, float *contrast, int *turned)
+{
+  dt_introspection_type_t type;
+  *contrast = NAN;
+  *turned = -1;
+  for(const GList *l = dev->history; l; l = g_list_next(l))
+  {
+    const dt_dev_history_item_t *item = l->data;
+    if(item->multi_priority) continue;
+    if(!strcmp(item->op_name, "sigmoid"))
+      *contrast = item->enabled ? _get(item->module, item->params, TONES_OF[TT_SMOOTH].parameter) : NAN;
+    else if(!strcmp(item->op_name, "flip"))
+    {
+      const int *way = item->enabled ? bridge_parameter(item->module, item->params, "orientation", &type) : NULL;
+      *turned = !way ? -1 : *way == ORIENTATION_NULL ? (int)dt_image_orientation(&dev->image_storage) : *way;
+    }
+  }
+}
+
+/* The values of a photo whose own entries had to be put right were meant for the wrong ones: opened again, a contrast of 45 was
+ * added to the 30 that were in there, and a turn to the first one. So the photo keeps its look, and the values say how it comes
+ * about. Only a contrast of 0 is what it says, as nobody would find the rest of it. A turn that is wrong is seen and turned on. */
+static void _keep_look(adjust_t *a, const float contrast, const int turned)
+{
+  float *v = a->stored.values;
+  if(isfinite(contrast) && contrast > 0.0f && v[TT_CONTRAST] != 0.0f && (int)v[TT_TONE] == TT_SMOOTH && a->original[SIGMOID].module)
+  {
+    const float normal = _get(a->original[SIGMOID].module, a->original[SIGMOID].params, TONES_OF[TT_SMOOTH].parameter);
+    const float exact = 100.0f * logf(contrast / normal) / logf(TONES_OF[TT_SMOOTH].at_100), round = roundf(exact);
+    v[TT_CONTRAST] = _valid(TT_CONTRAST, fabsf(exact - round) < 0.001f ? round : exact);
+  }
+  for(int turn = 0; turned >= 0 && turn < 8; turn++)
+    if(crop_turned(a->sheet.turned, turn) == turned) v[TT_TURN] = turn;
 }
 
 adjust_t *adjust_begin(dt_develop_t *dev)
@@ -1991,6 +2028,9 @@ adjust_t *adjust_begin(dt_develop_t *dev)
   a->basis = CLAMP(basis, 0, a->basis);
 
   for(GList *l = dev->history; l; l = g_list_next(l)) areas_drop_forms(&((dt_dev_history_item_t *)l->data)->forms);
+  float contrast;
+  int turned;
+  _find_look(dev, &contrast, &turned);
   // the modules as darktable has set them, without the user's changes
   for(GList *l = g_list_nth(dev->history, a->basis); l;)
   {
@@ -1999,7 +2039,7 @@ adjust_t *adjust_begin(dt_develop_t *dev)
     dev->history = g_list_delete_link(dev->history, l);
     l = next;
   }
-  _put_right(dev, a->basis);
+  const gboolean was_wrong = _put_right(dev, a->basis);
   dt_dev_pop_history_items_ext(dev, a->basis);
   for(int k = 0; k < MODULES; k++)
   {
@@ -2040,6 +2080,7 @@ adjust_t *adjust_begin(dt_develop_t *dev)
 
   adjust_from_look(a, text ? text : "", &a->stored);
   g_free(text);
+  if(was_wrong) _keep_look(a, contrast, turned);
   a->areas = areas_begin(a, dev);
   return a;
 }

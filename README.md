@@ -360,6 +360,13 @@ history darktable made by itself; all others are made anew when the photo is ope
 but areas had no row, so areas that were switched off or deleted came back. Such photos are repaired once, at the first start
 (`looks_correct_areas()`).
 
+The entries that darktable made by itself must never change, as they are what the photo is without changes. darktable changes the
+last entry in place if the same module changes again, so `adjust_commit()` closes the photo's own ones first. Until December 2026 it didn't:
+where Contrast, the tone mapping, a film or the turn of a JPEG was changed first, that could not be taken back once the photo had been closed.
+`adjust_begin()` puts such an entry right, and `looks_correct_first()` has these photos stored again once, at the first start.
+They keep their look: opened again, a contrast of 45 had been added to a first one of 30, so it is 75 now. Only a contrast that
+was set back to 0 is really 0 now.
+
 Objects are found by "Segment Anything 2.1", a model that runs on this Mac and that darktable uses, too (`objects.c`). It looks at the
 photo once, when Object is chosen. That takes about a second and 2 GB of memory on the CPU of an M4, where Apple's CoreML
 took 5 to 15 seconds and 8 GB. What it finds is kept as a picture with the area, so neither opening the photo again nor an
@@ -729,7 +736,8 @@ events that only the app gets, writes a report, and closes.
 - Next to the edge of the view at 100 %, Texture and Clarity can be up to one of 256 steps different from
   the export, because the photo beyond the edge is only looked at as far as needed.
 - With Noise reduction, the view at 100 % is not exactly the export: 999 of 1000 pixels are less than 1.6 of 256
-  steps away, or 2.4 together with the other steps, and half of them less than 0.2. Nobody can see that. darktable
+  steps away, or 2.4 together with the other steps, and half of them less than 0.2. Nobody can see that. At 100 in a photo
+  with a lot of noise (ISO 12800) it was up to 3.7 steps. darktable
   sets the strength by the contrast of the picture it works on, which is the view here and the whole photo there.
 - Noise reduction is as good as darktable's measurements of the camera. The same number does about half
   as much for some cameras as for others.
@@ -759,6 +767,8 @@ events that only the app gets, writes a report, and closes.
   the screen, also at 100 % (Apple M4). With every curve, three point colors and every
   slider in use it is 95 %, and 82 % if the point colors overlap. Slowest are Noise reduction with everything else
   in use and the print settings of a film at 100 %: about 95 ms on average. The drag then shows a third of the size.
+- Areas take longer. With two of them a step takes about 90 ms (at most 124) with the whole photo in the window, and about 130 ms at 100 %.
+  With all sliders in use as well it is about 120 ms, and 180 to 240 ms at 100 %.
 - At 100 % the scopes wait until the mouse rests, if a picture for them takes too long.
 - If a crop begins at an odd column of the sensor, the finest detail in the export is not quite the same as in the
   whole photo: half of one of 256 steps on average, and more at single edges. darktable reads the sensor's color pattern from the
