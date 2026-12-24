@@ -23,6 +23,7 @@
 #include "areas.h"
 #include "adjust.h"
 #include "masks.h"
+#include "spots.h"
 
 #include "common/colorspaces_inline_conversions.h"
 #include "common/database.h"
@@ -57,10 +58,11 @@ static const struct { const char *op, *name, *like; areas_group_t group; } TOOL[
   [CHANNELS] = { "rgbcurve", "red, green, blue", "rgbcurve/red, green, blue", AREAS_LATE },
 };
 
-/* the numbers of darktable's forms for an area's mask */
+/* the numbers of darktable's forms for an area's mask, and for what is retouched */
 #define FORMS 0x54540000
 #define FORMS_OF(id) (FORMS + 128 * (id))
-#define IS_OURS(formid) ((formid) >= FORMS && (formid) < FORMS_OF(TT_AREAS + 1))
+#define RETOUCH FORMS_OF(TT_AREAS + 1)
+#define IS_OURS(formid) ((formid) >= FORMS && (formid) <= RETOUCH + TT_SPOTS)
 enum { GROUP = 0, MEMBER = 1, INNER = 32, MARKER = 64, HUES_GROUP = 120, HUES_RANGE, HUES_MASK, HUES_MARKER };
 
 typedef struct _copy_t { dt_iop_module_t *module; void *params; dt_develop_blend_params_t blend; } _copy_t;
@@ -74,6 +76,7 @@ struct areas_t
   gboolean gray, unrefined;
   uint32_t coarse; // a bit for each id
   _copy_t copy[TT_AREAS + 1][TOOLS]; // by the area's id
+  _copy_t retouch;
 };
 
 /* ----------------------------------------------------------------- lists */
@@ -112,17 +115,25 @@ static void _add_area(areas_list_t *list, const tt_area *area)
   a->mask_count = count;
 }
 
-areas_list_t *areas_copy(const tt_area *areas, const int count)
+areas_list_t *areas_from(const tt_area *areas, const int count)
 {
   areas_list_t *list = g_malloc0(sizeof(areas_list_t));
   for(int k = 0; areas && k < count; k++) _add_area(list, &areas[k]);
   return list;
 }
 
+areas_list_t *areas_copy(const areas_list_t *list)
+{
+  areas_list_t *copy = areas_from(list->area, list->count);
+  copy->retouch = spots_copy(&list->retouch);
+  return copy;
+}
+
 void areas_free(areas_list_t *list)
 {
   for(int k = 0; list && k < list->count; k++)
     for(int m = 0; m < list->area[k].mask_count; m++) g_free((void *)list->area[k].masks[m].numbers);
+  if(list) spots_clear(&list->retouch);
   g_free(list);
 }
 
@@ -148,7 +159,7 @@ gboolean areas_same_area(const tt_area *a, const tt_area *b)
 
 gboolean areas_same(const areas_list_t *a, const areas_list_t *b)
 {
-  if(a->count != b->count) return FALSE;
+  if(a->count != b->count || !spots_same(&a->retouch, &b->retouch)) return FALSE;
   for(int k = 0; k < a->count; k++)
   {
     const tt_area *p = &a->area[k], *q = &b->area[k];
@@ -201,11 +212,12 @@ static void _add_words(GString *text, const char *name, const char *words)
  *   area id=1 on=1 feather=50 opacity=100 inverted=0 name=Sky
  *   mask kind=linear use=add inverted=0 values=0.5,0.1,0.5,0.4
  *   adjust exposure=-0.5
- * What comes first in it is the photo's size, which masks are drawn for. */
+ * What comes first in it is the photo's size, which masks are drawn for, and last what is
+ * retouched. */
 static char *_as_text(const areas_t *s, const areas_list_t *list)
 {
   GString *text = g_string_new(NULL);
-  if(list->count)
+  if(list->count || list->retouch.count)
   {
     g_string_append(text, "photo");
     _add_numbers(text, "size", (float[]){ s->width, s->height }, 2);
@@ -229,6 +241,7 @@ static char *_as_text(const areas_t *s, const areas_list_t *list)
     if(adjust[0]) g_string_append_printf(text, "\nadjust %s", adjust);
     g_free(adjust);
   }
+  spots_as_text(&list->retouch, text);
   return g_string_free(text, FALSE);
 }
 
@@ -272,6 +285,7 @@ static areas_list_t *_from_text(const char *text, const tt_adjust *start, float 
       area.id = 0;
     }
     if(!*line) break;
+    if(spots_from_line(*line, &list->retouch)) continue;
     if(is_area)
       area = (tt_area){ .opacity = 100.0f, .adjust = start ? *start : (tt_adjust){ { 0 } } };
     if(g_str_has_prefix(*line, "adjust ") && area.id && start)
@@ -361,7 +375,7 @@ gboolean areas_store(areas_t *s, const areas_list_t *list)
   if(good && s->stored != list)
   {
     areas_free(s->stored);
-    s->stored = areas_copy(list->area, list->count);
+    s->stored = areas_copy(list);
   }
   return good;
 }
@@ -627,7 +641,7 @@ gboolean areas_has(const areas_t *s, const dt_iop_module_t *m)
   for(int id = 1; id <= TT_AREAS; id++)
     for(int t = 0; t < TOOLS; t++)
       if(m && s->copy[id][t].module == m) return TRUE;
-  return FALSE;
+  return m && s->retouch.module == m;
 }
 
 dt_iop_module_t *areas_mask_of(const areas_t *s, const int id)
@@ -765,12 +779,12 @@ static void _effective(const areas_t *s, const tt_area *a, tt_adjust *v)
   adjust_effective(s->adjust, &adjust, v);
 }
 
-/* the forms of all areas in the place of those from before; changed gets a bit for each
- * area whose mask is another one now */
+/* The forms of all areas and of what is retouched in the place of those from before. Returns
+ * a bit for each area whose mask is another one now, and the first bit for the retouching. */
 static uint32_t _replace_forms(areas_t *s, GList *forms)
 {
   dt_develop_t *dev = s->dev;
-  uint32_t changed = 0;
+  uint32_t changed = _hash(dev->forms, RETOUCH) != _hash(forms, RETOUCH);
   for(int id = 1; id <= TT_AREAS; id++)
     if(_hash(dev->forms, FORMS_OF(id) + GROUP) != _hash(forms, FORMS_OF(id) + GROUP)
        || _hash(dev->forms, FORMS_OF(id) + HUES_GROUP) != _hash(forms, FORMS_OF(id) + HUES_GROUP)) changed |= 1u << id;
@@ -811,6 +825,27 @@ gboolean areas_is_coarse(const areas_t *s)
   return s->coarse != 0;
 }
 
+static gboolean _retouch(areas_t *s, const tt_retouch *retouch, const gboolean moved)
+{
+  dt_iop_module_t *m = s->retouch.module;
+  if(!m) return FALSE;
+  void *params = bridge_copy(s->retouch.params, m->params_size);
+  dt_develop_blend_params_t blend = s->retouch.blend;
+  const gboolean enabled = spots_settings(retouch, RETOUCH, m, params);
+  if(enabled) blend.mask_id = RETOUCH;
+  const gboolean changed = enabled != m->enabled || memcmp(params, m->params, m->params_size)
+    || memcmp(&blend, m->blend_params, sizeof(blend)) || (enabled && moved);
+  if(changed)
+  {
+    memcpy(m->params, params, m->params_size);
+    if(memcmp(&blend, m->blend_params, sizeof(blend))) dt_iop_commit_blend_params(m, &blend, NULL);
+    m->enabled = enabled;
+    adjust_commit(s->dev, m, adjust_basis(s->adjust));
+  }
+  g_free(params);
+  return changed;
+}
+
 gboolean areas_apply(areas_t *s, const areas_list_t *list, const tt_adjust *effective)
 {
   static const areas_list_t none = { 0 };
@@ -823,7 +858,7 @@ gboolean areas_apply(areas_t *s, const areas_list_t *list, const tt_adjust *effe
   // darktable may ask for a mask's pixels from here on
   pthread_mutex_lock(&now.lock);
   areas_free(now.list);
-  now.list = areas_copy(list->area, list->count);
+  now.list = areas_copy(list);
   now.photo = s->dev->image_storage.id;
   now.width = s->width;
   now.height = s->height;
@@ -853,9 +888,9 @@ gboolean areas_apply(areas_t *s, const areas_list_t *list, const tt_adjust *effe
       forms = g_list_concat(forms, _forms_of_hues(s, a, &colorful));
     }
   }
-  const uint32_t masks = _replace_forms(s, forms);
+  const uint32_t masks = _replace_forms(s, g_list_concat(forms, spots_forms(&list->retouch, RETOUCH, s->width, s->height)));
 
-  gboolean changed = FALSE;
+  gboolean changed = _retouch(s, &list->retouch, masks & 1);
   for(int id = 1; id <= TT_AREAS; id++)
     for(int t = 0; t < TOOLS; t++)
     {
@@ -1022,6 +1057,13 @@ areas_t *areas_begin(const struct adjust_t *a, dt_develop_t *dev)
     m->enabled = FALSE;
     _remember(&s->copy[id][tool], m);
   }
+  dt_iop_module_t *retouch = bridge_module(dev, AREAS_RETOUCH);
+  if(retouch)
+  {
+    dt_iop_reload_defaults(retouch);
+    retouch->enabled = FALSE;
+    _remember(&s->retouch, retouch);
+  }
   _replace_forms(s, NULL);
   float size[2];
   char *text = areas_text(dev->image_storage.id);
@@ -1040,6 +1082,7 @@ void areas_end(areas_t *s)
   pthread_mutex_unlock(&now.lock);
   for(int id = 1; id <= TT_AREAS; id++)
     for(int t = 0; t < TOOLS; t++) g_free(s->copy[id][t].params);
+  g_free(s->retouch.params);
   areas_free(s->stored);
   g_free(s);
   masks_end();

@@ -274,6 +274,32 @@ typedef struct tt_area {
   tt_adjust adjust;
 } tt_area;
 
+/* ---- retouching: spots that get the picture from somewhere else in the photo. They are done
+ * one after the other, before all adjustments, so a later one sees what those before it did.
+ * Places and sizes are as those of areas. */
+#define TT_SPOTS 300       // in one photo
+
+typedef enum tt_spot_kind {
+  TT_HEAL = 1,             // only the texture, with the light and the color that is there
+  TT_CLONE                 // as it is
+} tt_spot_kind;
+
+typedef struct tt_spot {
+  int32_t kind;
+  float size;              // from its middle to where it ends
+  float feather;           // 0 to 100: how much of that is soft
+  float opacity;           // 0 to 100
+  float source[2];         // what comes to the first of the points
+  int32_t count;           // 1: a round spot, or more: a line through them
+  const float *points;     // x, y of each
+} tt_spot;
+
+typedef struct tt_retouch {
+  bool on;
+  int32_t count;
+  const tt_spot *spots;
+} tt_retouch;
+
 /* Where the photo as it is shown comes from. at[row * TT_PLACES + column] is the place
  * that is that many steps from the left and from the top, where the last ones are the
  * photo's edges; in between it is even. */
@@ -335,6 +361,7 @@ typedef struct tt_photo {
   tt_adjust start;         // what the photo looks like without any changes
   const tt_area *areas;    // only valid during the call
   int32_t area_count;
+  tt_retouch retouch;      // this too
 } tt_photo;
 
 /* What the user thinks of a photo. label: 0 none, 1 red, 2 yellow, 3 green,
@@ -456,6 +483,14 @@ uint64_t tt_set_adjust(tt_engine *engine, int32_t photo, const tt_adjust *adjust
 void tt_focus_control(tt_engine *engine, int32_t part);
 /* The same for the areas: all of them, not only what changed. The engine keeps copies. */
 uint64_t tt_set_areas(tt_engine *engine, int32_t photo, const tt_area *areas, int32_t count);
+/* And for what is retouched. */
+uint64_t tt_set_retouch(tt_engine *engine, int32_t photo, const tt_retouch *retouch);
+/* Where a spot could take its picture from: a place nearby that goes well with what is around
+ * the spot and has nothing on it. size and the points, x and y of each, are pixels of this
+ * frame. avoid: places and sizes, three numbers each, of what is retouched already. move gets
+ * how far that place is from the spot; returns false if there is none in the frame. */
+bool tt_suggest_source(const tt_frame *frame, float size, const float *points, int32_t count,
+                       const float *avoid, int32_t avoid_count, float move[2]);
 /* As tt_focus_control(), for a control of this area. */
 void tt_focus_area(tt_engine *engine, int32_t area, int32_t part);
 /* Tell mask() about this area's mask, now and whenever it has changed, also during a

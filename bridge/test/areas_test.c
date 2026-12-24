@@ -18,6 +18,9 @@
  *   stored SEED PHOTO   areas are the same when the photo is opened again, in the export
  *                  and in thumbnails
  *   places PHOTO   a mask lands where places() says
+ *   retouch    healing and cloning on a picture with dust, and where to take it from
+ *   spots PHOTO    the same photo with a hundred spots: opened again, exported, and how long
+ *                  that takes
  *   speed PHOTO    how long steps take, of sliders and of masks
  *   -v         also print what is right
  */
@@ -32,6 +35,7 @@ static struct { int came, area, width, height; bool small; uint8_t *pixels; } ma
 static int small_came[TT_AREAS + 1];
 static tt_area areas_then[TT_AREAS]; // of the photo as it was opened
 static int areas_count;
+static struct { bool on; int count; float first[4]; } retouch_then;
 
 static void on_places(void *c, const tt_places *p)
 {
@@ -78,6 +82,14 @@ static float *copy_numbers(const float *numbers, const int count)
 static void on_opened_areas(void *c, const tt_photo *p, const char *error)
 {
   on_opened(c, p, error);
+  retouch_then.on = p && p->retouch.on;
+  retouch_then.count = p ? p->retouch.count : 0;
+  if(retouch_then.count)
+  {
+    const tt_spot *s = &p->retouch.spots[retouch_then.count - 1];
+    const float first[4] = { s->size, s->source[0], s->points[2 * s->count - 1], s->kind };
+    memcpy(retouch_then.first, first, sizeof(first));
+  }
   for(int k = 0; k < areas_count; k++)
     for(int m = 0; m < areas_then[k].mask_count; m++) free((void *)areas_then[k].masks[m].numbers);
   areas_count = p ? p->area_count : 0;
@@ -938,7 +950,8 @@ static void stored_areas(const char *path, const unsigned seed)
   CHECK(mean < usual + 0.004, "the export looks the same: mean %.4f, at most %.4f, without areas %.4f", mean, most, usual);
   queued(path, id, second);
   mean = cells_differ(file, second, &most);
-  CHECK(mean < 1e-4 && most < 0.004, "and so does one from the queue: mean %.5f, at most %.4f", mean, most);
+  // that one has 16 bits, which cut off a raw photo's noise above white and below black
+  CHECK(mean < 0.001 && most < 0.02, "and so does one from the queue: mean %.5f, at most %.4f", mean, most);
 
   open_photo(path);
   for(int k = 0; k < areas_count; k++) areas_then[k].on = false;
@@ -1111,6 +1124,259 @@ static void speed(const char *path)
 
 /* ------------------------------------------------------------------- main */
 
+/* -------------------------------------------------------------- retouching */
+
+static void set_retouch(const tt_spot *spots, const int count, const bool on)
+{
+  if(!tt_set_retouch(e, photo.id, &(tt_retouch){ on, count, spots })) { failures++; printf("  WRONG  the photo is not open\n"); }
+  tt_wait(e);
+}
+
+/* light from the left with a pattern as fine as cloth, darker below, and dust on it */
+static const float DUST[][3] = { { 300, 200, 9 }, { 800, 250, 14 }, { 620, 610, 11 } };
+static float clean(const int x, const int y)
+{
+  const float light = 0.12f + 0.2f * x / WIDE, cloth = 1 + 0.06f * sinf(x * 0.9f) * sinf(y * 0.7f);
+  return light * cloth * (y < 500 ? 1 : 0.4f);
+}
+static void clean_color(const int x, const int y, float rgb[3])
+{
+  rgb[0] = clean(x, y);
+  rgb[1] = rgb[0] * 0.9f;
+  rgb[2] = rgb[0] * 0.7f;
+}
+static void dusty_color(const int x, const int y, float rgb[3])
+{
+  clean_color(x, y, rgb);
+  float dust = 0;
+  for(int k = 0; k < 3; k++) dust = fmaxf(dust, fminf(fmaxf(DUST[k][2] - hypotf(x + 0.5f - DUST[k][0], y + 0.5f - DUST[k][1]), 0) / 3, 1));
+  // and a scratch
+  if(x > 850 && x < 1050 && fabsf(y + 0.5f - (0.3f * (x - 850) + 100)) < 3) dust = 1;
+  for(int c = 0; c < 3; c++) rgb[c] *= 1 - 0.8f * dust;
+}
+
+static tt_spot spot(const int kind, const float *points, const int count, const float size, const float dx, const float dy)
+{
+  return (tt_spot){ .kind = kind, .size = size, .feather = 40, .opacity = 100, .source = { points[0] + dx, points[1] + dy },
+                    .count = count, .points = points };
+}
+
+/* the mean difference of two pictures around a place, in the picture's own units */
+static double around(const tt_frame *a, const tt_frame *b, const float x, const float y, const float reach, const float dx, const float dy)
+{
+  double sum = 0;
+  int count = 0;
+  const float scale = a->width;
+  for(int j = (y - reach) * scale; j < (y + reach) * scale; j++)
+    for(int i = (x - reach) * scale; i < (x + reach) * scale; i++)
+    {
+      if(hypotf((i + 0.5f) / scale - x, (j + 0.5f) / scale - y) > reach) continue;
+      const __fp16 *p = (const __fp16 *)((const char *)a->pixels + j * a->bytes_per_row) + 4 * i;
+      const __fp16 *q = (const __fp16 *)((const char *)b->pixels + (j + (int)lroundf(dy * scale)) * b->bytes_per_row) + 4 * (i + (int)lroundf(dx * scale));
+      for(int c = 0; c < 3; c++) sum += fabs((double)p[c] - q[c]);
+      count += 3;
+    }
+  return sum / count;
+}
+
+static void retouch(void)
+{
+  open_picture("clean", clean_color);
+  tt_frame *good = shot();
+  open_picture("dusty", dusty_color);
+  tt_frame *dusty = shot();
+  printf("healing and cloning, %d x %d\n", dusty->width, dusty->height);
+
+  float at[3][2];
+  for(int k = 0; k < 3; k++) { at[k][0] = DUST[k][0] / WIDE; at[k][1] = DUST[k][1] / WIDE; }
+  for(int k = 0; k < 3; k++)
+    for(int kind = TT_HEAL; kind <= TT_CLONE; kind++)
+    {
+      const float size = 1.7f * DUST[k][2] / WIDE, dx = 60.0f / WIDE, dy = 20.0f / WIDE;
+      const tt_spot one = spot(kind, at[k], 1, size, dx, dy);
+      set_retouch(&one, 1, true);
+      tt_frame *with = shot();
+      const double before = around(dusty, good, at[k][0], at[k][1], size, 0, 0), after = around(with, good, at[k][0], at[k][1], size, 0, 0);
+      const double copied = around(with, dusty, at[k][0], at[k][1], size * 0.5f, dx, dy);
+      // cloning brings the light of the other place, too
+      CHECK(after < (kind == TT_HEAL ? 0.15 : 0.25) * before, "%s of spot %d: %.4f from the clean picture, before %.4f", kind == TT_HEAL ? "heal" : "clone", k, after, before);
+      if(kind == TT_CLONE) CHECK(copied < 0.005, "it is what is at the other place: %.5f", copied);
+      double most = 0;
+      for(int o = 0; o < 3; o++) if(o != k) most = fmax(most, around(with, dusty, at[o][0], at[o][1], size, 0, 0));
+      CHECK(most < 1e-6, "nothing else changes: %.7f", most);
+      if(kind == TT_HEAL && k == 1)
+      {
+        tt_spot half = one;
+        half.opacity = 50;
+        set_retouch(&half, 1, true);
+        tt_frame *less = shot();
+        const double left = around(less, good, at[k][0], at[k][1], size * 0.5f, 0, 0) / around(dusty, good, at[k][0], at[k][1], size * 0.5f, 0, 0);
+        CHECK(left > 0.35 && left < 0.65, "half of it with 50 %% opacity: %.2f", left);
+        tt_frame_release(less);
+        set_retouch(&one, 1, false);
+        less = shot();
+        CHECK(difference(less, dusty, NULL) == 0, "switched off");
+        tt_frame_release(less);
+      }
+      tt_frame_release(with);
+    }
+
+  const float line[] = { 845, 98.5, 900, 115, 960, 133, 1010, 148, 1055, 161.5 };
+  float scratch[10];
+  for(int k = 0; k < 10; k++) scratch[k] = line[k] / WIDE;
+  tt_spot all[4] = { spot(TT_HEAL, scratch, 5, 9.0f / WIDE, 0, 40.0f / WIDE) };
+  set_retouch(all, 1, true);
+  tt_frame *with = shot();
+  double before = 0, after = 0;
+  for(int x = 860; x < 1040; x += 10)
+  {
+    const float y = (0.3f * (x - 850) + 100) / WIDE;
+    before += around(dusty, good, (float)x / WIDE, y, 4.0f / WIDE, 0, 0) / 18;
+    after += around(with, good, (float)x / WIDE, y, 4.0f / WIDE, 0, 0) / 18;
+  }
+  CHECK(after < 0.15 * before, "a stroke along a scratch: %.4f from the clean picture, before %.4f", after, before);
+  tt_frame_release(with);
+
+  // all of it with sources that are suggested, one after the other
+  const float scale = dusty->width;
+  float avoid[12];
+  for(int k = 0; k < 4; k++)
+  {
+    if(k) all[k] = spot(TT_HEAL, at[k - 1], 1, 1.7f * DUST[k - 1][2] / WIDE, 0, 0);
+    const float *points = all[k].points;
+    float place[10], move[2] = { 0 };
+    for(int i = 0; i < 2 * all[k].count; i++) place[i] = points[i] * scale;
+    tt_frame *now = shot();
+    const double t = now_ms();
+    const bool found = tt_suggest_source(now, all[k].size * scale, place, all[k].count, avoid, k, move);
+    const double took = now_ms() - t;
+    tt_frame_release(now);
+    for(int c = 0; c < 2; c++) all[k].source[c] = points[c] + move[c] / scale;
+    avoid[3 * k] = place[0];
+    avoid[3 * k + 1] = place[1];
+    avoid[3 * k + 2] = all[k].size * scale;
+    CHECK(found && took < 60, "a place for spot %d: %.0f, %.0f pixels away, found in %.1f ms", k, move[0], move[1], took);
+    set_retouch(all, k + 1, true);
+  }
+  with = shot();
+  double mean, was;
+  difference(dusty, good, &was);
+  difference(with, good, &mean);
+  CHECK(mean < 0.12 * was, "healed from suggested places: %.6f from the clean picture, before %.6f", mean, was);
+  const float whole[2] = { 0.5f * dusty->width, 0.5f * dusty->height };
+  float move[2];
+  CHECK(!tt_suggest_source(dusty, 0.45f * dusty->height, whole, 1, NULL, 0, move), "no place for a spot as large as the picture");
+
+  // with an area, and kept
+  tt_area a = area(3);
+  a.adjust.values[TT_EXPOSURE] = -1;
+  a.mask_count = 1;
+  a.masks[0] = radial(at[1][0], at[1][1], 0.1, 0.1, 0);
+  set_areas(&a, 1);
+  tt_frame *both = shot();
+  char path[1100];
+  snprintf(path, sizeof(path), "%s/dusty.pfm", work);
+  tt_close(e);
+  tt_wait(e);
+  CHECK(edited == 1, "the photo counts as edited");
+  open_photo(path);
+  tt_frame *again = shot();
+  CHECK(retouch_then.count == 4 && retouch_then.on && areas_count == 1, "opened again, there are %d spots and %d area", retouch_then.count, areas_count);
+  CHECK(difference(both, again, NULL) < 1e-6, "and the picture is the same");
+  set_areas(NULL, 0);
+  tt_frame *only = shot();
+  CHECK(difference(only, with, NULL) < 1e-6, "without the area, only the spots");
+  set_retouch(NULL, 0, true);
+  tt_frame *none = shot();
+  CHECK(difference(none, dusty, NULL) == 0, "and without them, as before");
+  tt_adjust start = photo.start;
+  set(&start);
+  tt_close(e);
+  tt_wait(e);
+  CHECK(edited == 0, "the photo does not count as edited any more");
+  tt_frame *frames[] = { good, dusty, with, both, again, only, none };
+  for(int k = 0; k < 7; k++) tt_frame_release(frames[k]);
+}
+
+/* spots at random, in the middle of the photo */
+static void random_spots(tt_spot *spots, float (*points)[8], const int count)
+{
+  for(int k = 0; k < count; k++)
+  {
+    const int length = k % 5 ? 1 : 4;
+    points[k][0] = 0.15f + 0.7f * chance();
+    points[k][1] = places.height * (0.15f + 0.7f * chance());
+    for(int i = 2; i < 2 * length; i++) points[k][i] = points[k][i - 2] + 0.02f * (chance() - 0.3f);
+    spots[k] = spot(1 + k % 2, points[k], length, 0.003f + 0.008f * chance(), 0.06f * (chance() - 0.5f), 0.03f + 0.03f * chance());
+    spots[k].feather = 100 * chance();
+    spots[k].opacity = 50 + 50 * chance();
+  }
+}
+
+static void many_spots(const char *path)
+{
+  enum { MANY = 100 };
+  tt_spot spots[MANY];
+  float points[MANY][8];
+  grid view[3], file[3], second[3], plain[3];
+  double most, mean;
+  if(!open_photo(path)) { failures++; return; }
+  printf("%s: a hundred spots\n", path);
+  tt_set_headroom(e, 1);
+  tt_wait(e);
+  srandom(7);
+  random_spots(spots, points, MANY);
+  tt_adjust values = photo.start;
+  values.values[TT_EXPOSURE] = 0.3f;
+  set(&values);
+  tt_frame *without = shot();
+  cells(plain);
+  const int counts[] = { 1, 10, MANY };
+  for(int k = 0; k < 3; k++)
+  {
+    tt_drag_began(e);
+    double took[STEPS];
+    for(int i = 0; i < STEPS; i++)
+    {
+      spots[0].source[0] += 0.0005f;
+      const double t = now_ms();
+      set_retouch(spots, counts[k], true);
+      took[i] = now_ms() - t;
+    }
+    const double ended = now_ms();
+    tt_drag_ended(e);
+    tt_wait(e);
+    const double sharp = now_ms() - ended, first = took[0];
+    qsort(took, STEPS, sizeof(double), compare);
+    printf("  moving where one of %3d spots comes from: first %4.0f  median %3.0f  worst %4.0f ms  sharp after %4.0f\n", counts[k],
+           first, took[STEPS / 2], took[STEPS - 1], sharp);
+  }
+  tt_frame *with = shot();
+  cells(view);
+  difference(without, with, &mean);
+  CHECK(mean > 1e-5, "they change something: mean %.6f", mean);
+  close_photo();
+  open_photo(path);
+  const tt_spot *l = &spots[MANY - 1];
+  CHECK(retouch_then.count == MANY && near(retouch_then.first[0], l->size) && near(retouch_then.first[1], l->source[0])
+        && near(retouch_then.first[2], l->points[2 * l->count - 1]) && retouch_then.first[3] == l->kind, "they are there again");
+  tt_frame *again = shot();
+  most = difference(with, again, &mean);
+  CHECK(most < 0.02 && mean < 1e-5, "opened again, it is the same picture: at most %.5f, mean %.6f", most, mean);
+  const int32_t id = photo.id;
+  exported(file);
+  mean = cells_differ(view, file, &most);
+  const double usual = cells_differ(plain, view, &most);
+  CHECK(mean < 0.004, "the export looks the same: mean %.4f, and the spots are %.4f", mean, usual);
+  queued(path, id, second);
+  mean = cells_differ(file, second, &most);
+  // that one has 16 bits, which cut off a raw photo's noise above white and below black
+  CHECK(mean < 0.001 && most < 0.02, "and so does one from the queue: mean %.5f, at most %.4f", mean, most);
+  tt_frame_release(without);
+  tt_frame_release(with);
+  tt_frame_release(again);
+}
+
 int main(int argc, char **argv)
 {
   if(argc < 5) return 2;
@@ -1139,6 +1405,8 @@ int main(int argc, char **argv)
     else if(!strcmp(argv[k], "same") && k + 1 < argc) same(argv[++k]);
     else if(!strcmp(argv[k], "stored") && k + 2 < argc) { stored_areas(argv[k + 2], atoi(argv[k + 1])); k += 2; }
     else if(!strcmp(argv[k], "places") && k + 1 < argc) where(argv[++k]);
+    else if(!strcmp(argv[k], "retouch")) retouch();
+    else if(!strcmp(argv[k], "spots") && k + 1 < argc) many_spots(argv[++k]);
     else if(!strcmp(argv[k], "speed") && k + 1 < argc)
     {
       tt_set_headroom(e, 1);

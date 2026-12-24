@@ -22,12 +22,13 @@
 struct adjust_t;
 typedef struct areas_t areas_t; // one photo's
 
-/* ---- lists of areas that own their strokes and shapes */
+/* ---- all areas of a photo, and what is retouched in it. It owns its strokes and shapes */
 
-typedef struct areas_list_t { int count; tt_area area[TT_AREAS]; } areas_list_t;
+typedef struct areas_list_t { int count; tt_area area[TT_AREAS]; tt_retouch retouch; } areas_list_t;
 
+areas_list_t *areas_copy(const areas_list_t *list);
 /* A copy without what makes no sense, in the order of the ids; or none for NULL. */
-areas_list_t *areas_copy(const tt_area *areas, int count);
+areas_list_t *areas_from(const tt_area *areas, int count);
 void areas_free(areas_list_t *list);
 gboolean areas_same(const areas_list_t *a, const areas_list_t *b);
 gboolean areas_same_masks(const tt_area *a, const tt_area *b);
@@ -37,6 +38,8 @@ gboolean areas_works(const tt_area *area);
 gboolean areas_has_range(const tt_area *area);
 
 /* ---- one photo's */
+
+#define AREAS_RETOUCH "retouch" // the module for it, as bridge_module() knows it
 
 areas_t *areas_begin(const struct adjust_t *a, dt_develop_t *dev);
 void areas_end(areas_t *s);

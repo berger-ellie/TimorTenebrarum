@@ -17,6 +17,7 @@
 #include "live_scopes.h"
 #include "library.h"
 #include "lut.h"
+#include "spots.h"
 
 #include "common/colorspaces.h"
 #include "common/darktable.h"
@@ -406,7 +407,7 @@ static void _write_history(tt_engine *e)
   if(_apply(e, FALSE)) e->outdated = TRUE; // still to be shown
   const gboolean any = e->unstored || e->unwritten;
   const tt_adjust values = e->wanted;
-  areas_list_t *areas = areas_copy(e->areas->area, e->areas->count);
+  areas_list_t *areas = areas_copy(e->areas);
   e->unstored = FALSE;
   if(any && adjust_refine(e->adjust, TRUE)) memset(e->ready, 0, sizeof(e->ready));
   pthread_mutex_unlock(&e->lock);
@@ -502,7 +503,7 @@ static const char *_load_photo(tt_engine *e, const char *path, dt_imgid_t imgid)
   e->imgid = imgid;
   e->usual_part = 1;
   e->wanted = *adjust_stored(adjust);
-  e->areas = areas_copy(areas->area, areas->count);
+  e->areas = areas_copy(areas);
   e->outdated = TRUE;
   pthread_mutex_unlock(&e->lock);
   return NULL;
@@ -521,7 +522,7 @@ static void _open(tt_engine *e, const char *path, const dt_imgid_t id)
                         .raw = dt_image_is_rawprepare_supported(image),
                         .monochrome = dt_image_is_monochrome(image),
                         .adjust = *adjust_stored(e->adjust), .start = *adjust_start(e->adjust),
-                        .areas = e->areas->area, .area_count = e->areas->count };
+                        .areas = e->areas->area, .area_count = e->areas->count, .retouch = e->areas->retouch };
   }
   if(e->callbacks.opened) e->callbacks.opened(e->context, error ? NULL : &photo, error);
 }
@@ -999,7 +1000,7 @@ static void _tell_mask(tt_engine *e, const int id, const gboolean small)
 {
   const tt_area *area = _area(e->areas, id);
   if(!area) return;
-  areas_list_t *copy = areas_copy(area, 1);
+  areas_list_t *copy = areas_from(area, 1);
   const uint64_t change = e->change;
   const gboolean range = areas_has_range(area);
   const int size = small ? MASK_SIZE_SMALL : range ? MASK_SIZE_RANGE : MASK_SIZE;
@@ -1032,7 +1033,7 @@ static void _tell_mask(tt_engine *e, const int id, const gboolean small)
 static void _tell_curve(tt_engine *e, const tt_curve curve)
 {
   const tt_area *area = _area(e->areas, e->curves_area);
-  areas_list_t *copy = areas_copy(area, area ? 1 : 0);
+  areas_list_t *copy = areas_from(area, 1);
   const int preserve = roundf((area ? &area->adjust : &e->wanted)->values[TT_PRESERVE_COLOR]);
   const int order = area ? areas_order(adjust_areas(e->adjust), area, curve) : adjust_order(e->adjust, curve);
   pthread_mutex_unlock(&e->lock);
@@ -1812,14 +1813,29 @@ void tt_focus_control(tt_engine *e, const int32_t part)
   pthread_mutex_unlock(&e->lock);
 }
 
+/* called with the lock held; list becomes the engine's, and the one before the caller's */
+static uint64_t _new_areas(tt_engine *e, areas_list_t **list)
+{
+  areas_list_t *before = e->areas;
+  e->areas = *list;
+  *list = before;
+  e->adjusted = e->unstored = TRUE;
+  e->dragged |= e->dragging;
+  library_rest(e->library);
+  if(e->extra) _interrupt(e);
+  pthread_cond_signal(&e->wake);
+  return ++e->change;
+}
+
 uint64_t tt_set_areas(tt_engine *e, const int32_t photo, const tt_area *areas, const int32_t count)
 {
   uint64_t number = 0;
-  areas_list_t *list = areas_copy(areas, count);
+  areas_list_t *list = areas_from(areas, count);
   pthread_mutex_lock(&e->lock);
   if(e->dev && e->imgid == photo && !_leaving(e))
   {
     number = e->change;
+    list->retouch = spots_copy(&e->areas->retouch);
     if(!areas_same(list, e->areas))
     {
       // the next change will probably be to the same thing as this one
@@ -1837,15 +1853,28 @@ uint64_t tt_set_areas(tt_engine *e, const int32_t photo, const tt_area *areas, c
           e->mask_due |= new->id == e->shown_mask;
         }
       }
-      areas_list_t *before = e->areas;
-      e->areas = list;
-      list = before;
-      e->adjusted = e->unstored = TRUE;
-      number = ++e->change;
-      e->dragged |= e->dragging;
-      library_rest(e->library);
-      if(e->extra) _interrupt(e);
-      pthread_cond_signal(&e->wake);
+      number = _new_areas(e, &list);
+    }
+  }
+  pthread_mutex_unlock(&e->lock);
+  areas_free(list);
+  return number;
+}
+
+uint64_t tt_set_retouch(tt_engine *e, const int32_t photo, const tt_retouch *retouch)
+{
+  uint64_t number = 0;
+  areas_list_t *list = NULL;
+  pthread_mutex_lock(&e->lock);
+  if(e->dev && e->imgid == photo && !_leaving(e))
+  {
+    number = e->change;
+    list = areas_from(e->areas->area, e->areas->count);
+    list->retouch = spots_copy(retouch);
+    if(!areas_same(list, e->areas))
+    {
+      g_strlcpy(e->focus, AREAS_RETOUCH, sizeof(e->focus));
+      number = _new_areas(e, &list);
     }
   }
   pthread_mutex_unlock(&e->lock);
