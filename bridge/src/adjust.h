@@ -76,6 +76,10 @@ gboolean adjust_refines(const adjust_t *a); // whether there is any such mask
 gboolean adjust_lean(adjust_t *a, gboolean lean);
 gboolean adjust_is_level(const adjust_t *a); // it is only on because of that
 
+/* The names of the last entry that darktable gives a photo by itself: a raw one, and any other. */
+#define OWN_TONE "_builtin_scene-referred default"
+#define OWN_TURN "_builtin_auto"
+
 /* What only the view needs: if it can be brighter than white, the point color whose
  * range is to be shown, or -1, and if it shows what is around the crop, too. Returns
  * whether that is new; it counts from the next adjust_apply() on. What is stored must be

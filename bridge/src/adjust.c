@@ -357,6 +357,8 @@ void adjust_commit(dt_develop_t *dev, dt_iop_module_t *m, const int basis)
       dev->full.pipe->changed |= DT_DEV_PIPE_SYNCH; // the last entry is not the only new one
       break;
     }
+  // but the photo's own entries stay as they are, or nothing would know any more what it is without changes
+  if((int)g_list_length(dev->history) <= basis) dev->history_sealed = TRUE;
   dt_dev_add_history_item_ext(dev, m, m->enabled, FALSE);
   dt_pthread_mutex_unlock(&dev->history_mutex);
 }
@@ -1960,6 +1962,19 @@ void adjust_begin_library(void)
                " basis INTEGER NOT NULL, controls TEXT NOT NULL)", NULL, NULL, NULL);
 }
 
+/* The last of the photo's own entries is the tone mapping of a raw photo, or the way that another
+ * one is turned. Until December 2026 it was overwritten if that was the first thing to be changed. */
+static void _put_right(dt_develop_t *dev, const int basis)
+{
+  dt_dev_history_item_t *last = basis > 0 ? g_list_nth_data(dev->history, basis - 1) : NULL;
+  if(!last || last->multi_priority) return;
+  const char *name = !strcmp(last->op_name, "sigmoid") ? OWN_TONE : !strcmp(last->op_name, "flip") ? OWN_TURN : NULL;
+  if(!name || (last->enabled && !memcmp(last->params, last->module->default_params, last->module->params_size))) return;
+  last->enabled = TRUE;
+  memcpy(last->params, last->module->default_params, last->module->params_size);
+  g_strlcpy(last->multi_name, name, sizeof(last->multi_name));
+}
+
 adjust_t *adjust_begin(dt_develop_t *dev)
 {
   adjust_t *a = g_malloc0(sizeof(adjust_t));
@@ -1984,6 +1999,7 @@ adjust_t *adjust_begin(dt_develop_t *dev)
     dev->history = g_list_delete_link(dev->history, l);
     l = next;
   }
+  _put_right(dev, a->basis);
   dt_dev_pop_history_items_ext(dev, a->basis);
   for(int k = 0; k < MODULES; k++)
   {

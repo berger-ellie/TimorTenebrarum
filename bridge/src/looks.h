@@ -38,6 +38,9 @@ void looks_correct_unchanged(void);
 /* Once for each library: photos with areas or spots, but without anything changed in Adjust, had no
  * note of where the user's part of their history begins. Before any photo is loaded. */
 void looks_correct_areas(void);
+/* Once for each library, after that: photos whose own tone mapping or turn was overwritten by the first
+ * change, so that it could not be taken back later. */
+void looks_correct_first(void);
 /* Once for each library, after that: photos whose Highlights, Shadows, Whites and Blacks are from the
  * first version, and those with a film and the other grain. What is stored for darktable has to be as
  * the view shows them now. */

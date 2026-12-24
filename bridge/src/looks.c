@@ -225,6 +225,24 @@ void looks_correct_areas(void)
   _do("DROP TABLE IF EXISTS memory.mixed", 0, 0, 0);
 }
 
+void looks_correct_first(void)
+{
+  gboolean good = _do("SAVEPOINT timor_first", 0, 0, 0);
+  _do("INSERT OR IGNORE INTO main.timor_done VALUES ('first')", 0, 0, 0);
+  if(good && sqlite3_changes(_db()))
+  {
+    // adjust_begin() puts them right when they are stored again
+    good = _do("CREATE TABLE IF NOT EXISTS main.timor_again (imgid INTEGER PRIMARY KEY)", 0, 0, 0)
+      && _do("INSERT OR IGNORE INTO main.timor_again SELECT imgid FROM main.history AS h WHERE multi_priority = 0"
+             " AND ((operation = 'sigmoid' AND (enabled = 0 OR IFNULL(multi_name, '') <> '" OWN_TONE "'))"
+             "   OR (operation = 'flip' AND (enabled = 0 OR IFNULL(multi_name, '') <> '" OWN_TURN "')))"
+             " AND num = IFNULL((SELECT basis FROM main.timor_edits AS e WHERE e.imgid = h.imgid),"
+             "                  (SELECT MAX(num) + 1 FROM main.history AS o WHERE o.imgid = h.imgid)) - 1", 0, 0, 0);
+    if(!good) _do("ROLLBACK TO timor_first", 0, 0, 0); // and the next start tries again
+  }
+  _do("RELEASE timor_first", 0, 0, 0);
+}
+
 void looks_correct_light(void)
 {
   gboolean good = _do("SAVEPOINT timor_light", 0, 0, 0);

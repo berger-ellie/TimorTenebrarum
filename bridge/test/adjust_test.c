@@ -350,6 +350,35 @@ static bool equal(const tt_adjust *a, const tt_adjust *b)
   return !memcmp(a->values, b->values, sizeof(a->values)) && !memcmp(a->points, b->points, sizeof(a->points));
 }
 
+/* The first thing that is changed in a photo can be taken back later, too, whatever it is. */
+static void first_changes(const char *path, const tt_adjust *start, const tt_frame *before)
+{
+  static const struct { const char *what; tt_control control; float value; } FIRSTS[] = {
+    { "contrast", TT_CONTRAST, 30 }, { "another tone mapping", TT_TONE, TT_AGX }, { "a turn", TT_TURN, 5 }, { "exposure", TT_EXPOSURE, 1 } };
+  for(size_t k = 0; k < sizeof(FIRSTS) / sizeof(*FIRSTS); k++)
+  {
+    if(!photo.raw && k < 2) continue; // it has no tone mapping to begin with
+    const char *what = FIRSTS[k].what;
+    tt_adjust a = *start;
+    a.values[FIRSTS[k].control] = FIRSTS[k].value;
+    set(&a);
+    tt_frame *with = tt_frame_retain(last);
+    tt_close(e);
+    tt_wait(e);
+    open_photo(path);
+    CHECK(!memcmp(&photo.adjust, &a, sizeof(a)) && !memcmp(&photo.start, start, sizeof(a)), "first %s: the values are there again", what);
+    CHECK(difference(with, last, NULL) == 0, "first %s: opened again, the picture is the same", what);
+    set(start);
+    CHECK(difference(before, last, NULL) == 0, "first %s: taken back, the photo is as it was", what);
+    CHECK(edited == 0, "first %s: and does not count as edited", what);
+    tt_close(e);
+    tt_wait(e);
+    open_photo(path);
+    CHECK(difference(before, last, NULL) == 0, "first %s: nor is anything of it left when it is opened again", what);
+    tt_frame_release(with);
+  }
+}
+
 static void a_photo(const char *path)
 {
   double mean;
@@ -359,6 +388,7 @@ static void a_photo(const char *path)
   printf("%s: %s, as shot %.0f K %+.0f\n", name, photo.raw ? "raw" : "finished", start.values[TT_TEMPERATURE], start.values[TT_TINT]);
   CHECK(!memcmp(&photo.adjust, &start, sizeof(start)), "a new photo has no changes");
   tt_frame *before = tt_frame_retain(last);
+  first_changes(path, &start, before);
 
   // choosing what the camera chose does not change the picture
   tt_adjust a = start;
