@@ -9,6 +9,7 @@
 */
 
 import AppKit
+import TimorBridge
 
 /// Adjust's sidebar from top to bottom in many states, to be looked at: nothing may be cut off or overlap.
 extension SelfTest {
