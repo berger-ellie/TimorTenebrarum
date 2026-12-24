@@ -816,39 +816,54 @@ static void clip(float rgb[3])
   memcpy(rgb, out, sizeof(out));
 }
 
-/* The mean of each of these parts of a picture. A part with more than a few colors at the
-   limit of what the screen shows is -1: a file cuts them off in another way. */
-static void cells(grid means[3])
+/* The mean of each of these parts of a picture, and how much of it is at the limit of what the screen shows */
+static void cells(grid means[4])
 {
-  static int limits[ROWS][COLUMNS];
-  memset(means, 0, 3 * sizeof(grid));
-  memset(limits, 0, sizeof(limits));
-  for(int j = 0; j < 5 * ROWS; j++)
-    for(int i = 0; i < 5 * COLUMNS; i++)
+  static int count[ROWS][COLUMNS];
+  memset(means, 0, 4 * sizeof(grid));
+  memset(count, 0, sizeof(count));
+  for(int y = 0; y < last->height; y++)
+  {
+    const __fp16 *p = (const __fp16 *)((const char *)last->pixels + y * last->bytes_per_row);
+    const int j = y * ROWS / last->height;
+    for(int x = 0; x < last->width; x++, p += 4)
     {
-      float rgb[3];
-      look((i + 0.5) / (5 * COLUMNS), (j + 0.5) / (5 * ROWS), rgb);
-      limits[j / 5][i / 5] += fmaxf(rgb[0], fmaxf(rgb[1], rgb[2])) > 0.999f || fminf(rgb[0], fminf(rgb[1], rgb[2])) < 0.001f;
+      const int i = x * COLUMNS / last->width;
+      float rgb[3] = { p[0], p[1], p[2] };
+      means[3][j][i] += fmaxf(rgb[0], fmaxf(rgb[1], rgb[2])) > 0.999f || fminf(rgb[0], fminf(rgb[1], rgb[2])) < 0.001f;
       clip(rgb);
-      for(int c = 0; c < 3; c++) means[c][j / 5][i / 5] += rgb[c] / 25;
+      for(int c = 0; c < 3; c++) means[c][j][i] += rgb[c];
+      count[j][i]++;
     }
-  for(int c = 0; c < 3; c++)
+  }
+  for(int c = 0; c < 4; c++)
     for(int j = 0; j < ROWS; j++)
-      for(int i = 0; i < COLUMNS; i++)
-        if(limits[j][i] > 3) means[c][j][i] = -1;
+      for(int i = 0; i < COLUMNS; i++) means[c][j][i] /= fmax(count[j][i], 1);
 }
 
-/* the mean difference, where neither picture is at its limit */
-static double cells_differ(grid a[3], grid b[3], double *most)
+/* Without the parts that are mostly at the limit, as a file cuts that off in another way. */
+static double cells_differ(grid a[4], grid b[4], double *most)
 {
   double sum = 0;
   int count = 0;
   *most = 0;
+  if(getenv("DIAG")) for(int step = 0; step < 6; step++)
+  {
+    static const double UP_TO[] = { 0, 0.02, 0.12, 0.25, 0.5, 1 };
+    double all = 0, worst = 0; int n = 0;
+    for(int c = 0; c < 3; c++) for(int j = 0; j < ROWS; j++) for(int i = 0; i < COLUMNS; i++)
+    {
+      if(a[3][j][i] > UP_TO[step] || b[3][j][i] > UP_TO[step]) continue;
+      const double d = fabs(a[c][j][i] - b[c][j][i]);
+      all += d; worst = fmax(worst, d); n++;
+    }
+    printf("DIAG limit up to %.2f: %4d parts, mean %.5f, most %.4f\n", UP_TO[step], n / 3, all / fmax(n, 1), worst);
+  }
   for(int c = 0; c < 3; c++)
     for(int j = 0; j < ROWS; j++)
       for(int i = 0; i < COLUMNS; i++)
       {
-        if(a[c][j][i] < 0 || b[c][j][i] < 0) continue;
+        if(a[3][j][i] > 0.5 || b[3][j][i] > 0.5) continue;
         const double d = fabs(a[c][j][i] - b[c][j][i]);
         sum += d;
         *most = fmax(*most, d);
@@ -883,7 +898,7 @@ static void on_saved(void *c, const char *path, const char *error)
 
 /* As the file that an export makes looks when it is opened. */
 /* what a file shows */
-static void file_cells(const char *file, grid means[3])
+static void file_cells(const char *file, grid means[4])
 {
   if(!open_photo(file)) { failures++; return; }
   tt_adjust a = photo.start;
@@ -892,7 +907,7 @@ static void file_cells(const char *file, grid means[3])
   cells(means);
 }
 
-static void exported(grid means[3])
+static void exported(grid means[4])
 {
   char file[1200];
   snprintf(file, sizeof(file), "%s/exported.tif", work);
@@ -911,7 +926,7 @@ static void on_delivered(void *c, const tt_delivered *result)
 }
 
 /* as the Export tab does it: the edits are written down, and another photo gets them */
-static void queued(const char *path, const int32_t id, grid means[3])
+static void queued(const char *path, const int32_t id, grid means[4])
 {
   char other[1200], settings[1200], file[1200], command[4000];
   const char *ending = strrchr(path, '.');
@@ -995,7 +1010,7 @@ static double parts_apart(tt_frame *a[PARTS], tt_frame *b[PARTS], double *most)
 
 static void stored_areas(const char *path, const unsigned seed)
 {
-  grid view[3], file[3], second[3], plain_view[3], plain_file[3];
+  grid view[4], file[4], second[4], plain_view[4], plain_file[4];
   tt_frame *on_screen[PARTS], *in_file[PARTS];
   double mean, most;
   if(!open_photo(path)) { failures++; return; }
@@ -1046,6 +1061,21 @@ static void stored_areas(const char *path, const unsigned seed)
   CHECK(all, "all %d areas are there again", count);
   tt_frame *again = shot();
   most = difference(with, again, &mean);
+  if(getenv("DIAG"))
+  {
+    for(int k = 0; k < count; k++) printf("DIAG area %d: on %d, dehaze %.0f\n", k + 1, a[k].on, a[k].adjust.values[TT_DEHAZE]);
+    printf("DIAG stored and opened: at most %.5f, mean %.7f\n", most, mean);
+    tt_frame *before_that = again;
+    for(int k = 0; k < 3; k++)
+    {
+      close_photo();
+      open_photo(path);
+      tt_frame *next = shot();
+      double m, d = difference(before_that, next, &m);
+      printf("DIAG opened once more: at most %.5f, mean %.7f\n", d, m);
+    }
+    most = difference(with, again, &mean);
+  }
   // numbers are kept with seven digits
   CHECK(most < 0.004 && mean < 1e-5, "opened again, it is the same picture: at most %.5f, mean %.6f", most, mean);
   const double small_again = thumbnail();
@@ -1759,7 +1789,7 @@ static void many_spots(const char *path)
   enum { MANY = 100 };
   tt_spot spots[MANY];
   float points[MANY][8];
-  grid view[3], file[3], second[3], plain[3];
+  grid view[4], file[4], second[4], plain[4];
   double most, mean;
   if(!open_photo(path)) { failures++; return; }
   printf("%s: a hundred spots\n", path);
@@ -1899,7 +1929,7 @@ static tt_mask thing(const char *name)
 static void objects(void)
 {
   static const bool NONE[2] = { 0, 0 }, FIRST[2] = { 1, 0 }, BOTH[2] = { 1, 1 };
-  grid view[3], file[3], second[3];
+  grid view[4], file[4], second[4];
   double most, mean;
   char path[1100];
   snprintf(path, sizeof(path), "%s/things.pfm", work);
