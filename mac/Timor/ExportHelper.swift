@@ -32,6 +32,7 @@ struct ExportAnswer: Codable {
 
 enum ExportHelper {
     static let option = "--export-helper"
+    static func watermarks(in data: String) -> String { data + "/export/watermarks" }
     /// Our end of the line to the app. The engine writes to the usual one.
     nonisolated(unsafe) private static var out: Int32 = 1
 
@@ -77,17 +78,32 @@ enum ExportHelper {
                 answer(ExportAnswer(problem: "the recipe can’t be read"))
                 continue
             }
-            deliver(order, engine)
+            deliver(order, engine, watermarks(in: data))
         }
         _exit(0) // the app is gone, or does not need this any more: also in the middle of a photo
     }
 
-    private static func deliver(_ order: ExportOrder, _ engine: OpaquePointer) {
-        final class Box { let type: Recipe.FileType; init(_ type: Recipe.FileType) { self.type = type } }
+    private static func deliver(_ order: ExportOrder, _ engine: OpaquePointer, _ watermarks: String) {
+        final class Box {
+            let type: Recipe.FileType, watermark: Watermark?, folder: String
+            init(_ recipe: Recipe, _ folder: String) { type = recipe.type; watermark = recipe.watermark; self.folder = folder }
+        }
+        // a photo without the name on it must not go out
+        if let problem = order.recipe.watermark?.problem(in: watermarks) { return answer(ExportAnswer(problem: problem)) }
         order.recipe.copyright.withCString { copyright in
             var recipe = tt_recipe(order.recipe)
             recipe.copyright = copyright
-            let box = Unmanaged.passRetained(Box(order.recipe.type))
+            let box = Unmanaged.passRetained(Box(order.recipe, watermarks))
+            if order.recipe.watermark?.isEmpty == false {
+                recipe.watermark_context = box.toOpaque() // done comes after it
+                recipe.watermark = { context, width, height, stamp in
+                    let box = Unmanaged<Box>.fromOpaque(context!).takeUnretainedValue()
+                    autoreleasepool {
+                        guard let made = box.watermark?.stamp(width: Int(width), height: Int(height), folder: box.folder) else { return }
+                        stamp!.pointee = tt_stamp(pixels: made.pixels, width: Int32(made.width), height: Int32(made.height), x: Int32(made.x), y: Int32(made.y))
+                    }
+                }
+            }
             let isTaken = tt_deliver(engine, order.photo, order.settings, &recipe, order.path, { context, result in
                 let type = Unmanaged<Box>.fromOpaque(context!).takeRetainedValue().type, result = result!.pointee
                 let path = String(cString: result.path), width = Int(result.width), height = Int(result.height)
@@ -157,6 +173,7 @@ extension tt_recipe {
         case .displayP3: TT_DISPLAY_P3
         case .adobeRGB: TT_ADOBE_RGB
         case .proPhoto: TT_PROPHOTO_RGB
+        case .hdr: TT_HDR_COLOR
         default: TT_SRGB
         }
         metadata = switch r.metadata {
@@ -165,6 +182,14 @@ extension tt_recipe {
         case .none: TT_METADATA_NONE
         }
         location = r.hasLocation
+        border = switch r.border {
+        case .none: TT_NO_BORDER
+        case .even: TT_EVEN_BORDER
+        case .shape: TT_SHAPED_BORDER
+        }
+        border_width = Float(r.borderWidth)
+        (shape_width, shape_height, turn) = (Float(r.shapeWidth), Float(r.shapeHeight), r.turnsShape)
+        border_color = (Float(r.borderColor >> 16 & 255) / 255, Float(r.borderColor >> 8 & 255) / 255, Float(r.borderColor & 255) / 255)
     }
 }
 

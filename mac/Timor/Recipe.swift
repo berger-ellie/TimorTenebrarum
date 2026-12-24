@@ -12,10 +12,11 @@ import Foundation
 
 /// How photos are delivered: what kind of file, how large, and where to.
 struct Recipe: Codable, Equatable, Identifiable {
-    enum Purpose: String, Codable, CaseIterable { case web, print, full, own }
+    enum Purpose: String, Codable, CaseIterable { case web, print, full, hdr, own }
     enum FileType: String, Codable, CaseIterable { case jpeg, tiff, png, avif, heif, jpegxl }
     enum Size: String, Codable, CaseIterable { case full, longEdge, shortEdge, within, percent }
-    enum Space: String, Codable, CaseIterable { case automatic, srgb, displayP3, adobeRGB, proPhoto }
+    enum Space: String, Codable, CaseIterable { case automatic, srgb, displayP3, adobeRGB, proPhoto, hdr }
+    enum Border: String, Codable, CaseIterable { case none, even, shape }
     enum Metadata: String, Codable, CaseIterable { case all, copyright, none }
     /// What to do if there is a file with this name already.
     enum Existing: String, Codable, CaseIterable { case keepBoth, replace, skip }
@@ -34,6 +35,18 @@ struct Recipe: Codable, Equatable, Identifiable {
     var edge = 2048, width = 1080, height = 1350, percent = 50
     var enlarges = false
     var space = Space.automatic
+
+    var border = Border.none
+    /// Of the photo's short edge, in percent.
+    var borderWidth = 3
+    /// How wide and how high, as 4 and 5.
+    var shapeWidth = 4, shapeHeight = 5
+    /// Whether wide photos get the shape lying down, and tall ones standing up.
+    var turnsShape = false
+    /// sRGB, as 0xffffff.
+    var borderColor = 0xffffff
+    /// A copy of one of Recipes.watermarks, so that a job keeps what it was added with.
+    var watermark: Watermark?
 
     /// nil if a photo's file keeps its name.
     var pattern: NamePattern?
@@ -65,6 +78,9 @@ struct Recipe: Codable, Equatable, Identifiable {
         case .full:
             (type, bits, size, space) = (.tiff, 16, .full, .automatic)
             (metadata, hasLocation) = (.all, true)
+        case .hdr:
+            (type, bits, quality, size, space) = (.avif, 10, 90, .full, .automatic)
+            (metadata, hasLocation) = (.all, false)
         case .own: break
         }
     }
@@ -76,19 +92,31 @@ struct Recipe: Codable, Equatable, Identifiable {
         case .web, .own: .srgb
         case .print: .adobeRGB
         case .full: bits > 8 ? .proPhoto : .adobeRGB // 8 bits are too few for ProPhoto
+        case .hdr: type.holdsHDR ? .hdr : .displayP3
         }
     }
 
     mutating func use(_ new: FileType) {
         type = new
-        if !new.depths.contains(bits) { bits = new.depths[0] }
+        if !new.holdsHDR, space == .hdr { space = .automatic }
+        if !new.depths.contains(bits) || realSpace == .hdr { bits = new.depths[0] }
+    }
+    mutating func use(_ new: Space) {
+        space = new
+        if realSpace == .hdr { bits = type.depths[0] } // 8 are too few
     }
 
     static let usual: [Recipe] = {
-        var full = Recipe(name: "Full quality", isOn: true, subfolder: "Full"), web = Recipe(name: "Web", isOn: true, subfolder: "Web")
+        var full = Recipe(name: "Full quality", isOn: true, subfolder: "Full"), web = Recipe(name: "Web with border", isOn: true, subfolder: "Web")
+        var social = Recipe(name: "Portrait feed 4:5", subfolder: "Social"), hdr = Recipe(name: "HDR", subfolder: "HDR")
         full.fill(for: .full)
         web.fill(for: .web)
-        return [full, web]
+        web.border = .even
+        social.fill(for: .web)
+        (social.size, social.width, social.height) = (.within, 1080, 1350)
+        (social.border, social.borderWidth) = (.shape, 0)
+        hdr.fill(for: .hdr)
+        return [full, web, social, hdr]
     }()
 
     // MARK: names
@@ -138,9 +166,20 @@ struct Recipe: Codable, Equatable, Identifiable {
         case .percent: parts.append("\(percent)% of the size")
         }
         if bits > 8 { parts.append("\(bits) bits") }
-        parts.append(realSpace.title)
+        parts.append(realSpace == .hdr ? "HDR" : realSpace.title)
+        switch border {
+        case .none: break
+        case .even: if borderWidth > 0 { parts.append("\(colorName) border") }
+        case .shape: parts.append("\(shapeWidth):\(shapeHeight) on \(colorName)")
+        }
+        if let watermark { parts.append("“\(watermark.name)” on it") }
         return parts.joined(separator: ", ")
     }
+
+    /// White, black and the grays between them have names; the others are a color.
+    static let borderColors: [(name: String, color: Int)] = [("White", 0xffffff), ("Light gray", 0xd9d9d9), ("Dark gray", 0x3a3a3a), ("Black", 0x000000)]
+    private var colorName: String { Self.borderColors.first { $0.color == borderColor }?.name.lowercased() ?? "colored" }
+    static let shapes = [(1, 1), (4, 5), (3, 4), (2, 3), (9, 16), (16, 9)]
 
     /// A folder as a person would write it.
     static func shown(_ folder: String) -> String { (folder as NSString).abbreviatingWithTildeInPath }
@@ -152,6 +191,7 @@ extension Recipe.Purpose {
         case .web: "Web"
         case .print: "Print"
         case .full: "Full quality"
+        case .hdr: "HDR"
         case .own: "Your own"
         }
     }
@@ -199,6 +239,8 @@ extension Recipe.FileType {
         case .avif, .heif: [10, 8]
         }
     }
+    /// Highlights that are brighter than white.
+    var holdsHDR: Bool { self == .avif || self == .heif || self == .jpegxl }
     var hasQuality: Bool { self != .tiff && self != .png }
 }
 
@@ -222,6 +264,17 @@ extension Recipe.Space {
         case .displayP3: "Display P3"
         case .adobeRGB: "Adobe RGB"
         case .proPhoto: "ProPhoto RGB"
+        case .hdr: "HDR (Rec. 2020 PQ)"
+        }
+    }
+}
+
+extension Recipe.Border {
+    var title: String {
+        switch self {
+        case .none: "None"
+        case .even: "Even"
+        case .shape: "Fit to a shape"
         }
     }
 }
@@ -256,6 +309,9 @@ extension Recipe {
         try take(.type, &type); try take(.bits, &bits); try take(.quality, &quality); try take(.size, &size)
         try take(.edge, &edge); try take(.width, &width); try take(.height, &height); try take(.percent, &percent)
         try take(.enlarges, &enlarges); try take(.space, &space)
+        try take(.border, &border); try take(.borderWidth, &borderWidth); try take(.shapeWidth, &shapeWidth); try take(.shapeHeight, &shapeHeight)
+        try take(.turnsShape, &turnsShape); try take(.borderColor, &borderColor)
+        watermark = try values.decodeIfPresent(Watermark.self, forKey: .watermark)
         pattern = try values.decodeIfPresent(NamePattern.self, forKey: .pattern)
         try take(.job, &job)
         folder = try values.decodeIfPresent(String.self, forKey: .folder)
@@ -264,31 +320,49 @@ extension Recipe {
     }
 }
 
-/// The recipes, in the order that they are shown in. They are kept in a file, which is
-/// replaced as a whole.
+/// The recipes, in the order that they are shown in, and the watermarks. They are kept in a
+/// file, which is replaced as a whole.
 struct Recipes {
     private struct Saved: Codable {
         /// Which usual recipes the file has been given.
         var edition = Recipes.edition
         var recipes: [Recipe]
+        var watermarks: [Watermark]?
     }
-    private static let edition = 1
+    private static let edition = 2
 
     var all = Recipe.usual
+    private(set) var watermarks: [Watermark] = []
     private var file: URL?
 
     init() {}
 
     init(_ file: URL) {
         self.file = file
-        if let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(Saved.self, from: data) { all = saved.recipes }
+        guard let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return }
+        all = saved.recipes
+        watermarks = saved.watermarks ?? []
+        // the first edition had no borders and no HDR
+        if saved.edition < 2 {
+            all += Recipe.usual.filter { new in new.name != "Full quality" && !all.contains { $0.name == new.name } }.map { var new = $0; new.isOn = false; return new }
+        }
     }
 
     subscript(id: UUID) -> Recipe? { all.first { $0.id == id } }
 
+    /// Adds it, or changes it here and in the recipes that use it.
+    mutating func set(_ mark: Watermark) {
+        if let k = watermarks.firstIndex(where: { $0.id == mark.id }) { watermarks[k] = mark } else { watermarks.append(mark) }
+        for k in all.indices where all[k].watermark?.id == mark.id { all[k].watermark = mark }
+    }
+    mutating func remove(_ mark: Watermark) {
+        watermarks.removeAll { $0.id == mark.id }
+        for k in all.indices where all[k].watermark?.id == mark.id { all[k].watermark = nil }
+    }
+
     /// Returns whether they are on the disk.
     func save() -> Bool {
-        guard let file, let data = try? JSONEncoder().encode(Saved(recipes: all)) else { return false }
+        guard let file, let data = try? JSONEncoder().encode(Saved(recipes: all, watermarks: watermarks)) else { return false }
         return (try? data.write(to: file, options: .atomic)) != nil
     }
 }

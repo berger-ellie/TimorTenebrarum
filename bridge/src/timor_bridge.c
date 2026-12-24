@@ -1717,6 +1717,7 @@ tt_engine *tt_start(const tt_config *config, const tt_callbacks *callbacks, void
   film_folder(data);
   g_free(data);
 
+  deliver_profiles(config->config_dir);
   GPtrArray *a = e->arguments = g_ptr_array_new_with_free_func(g_free);
   _add(a, "timor");
   _add_folder(a, "--datadir", config->engine_dir, "share/darktable");

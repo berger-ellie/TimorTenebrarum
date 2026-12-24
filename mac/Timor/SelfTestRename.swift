@@ -89,20 +89,19 @@ extension SelfTest {
                                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1).map { NSApp.postEvent($0, atStart: false) }
                 await pause(0.03)
             }
-            model.pattern = .usual; await pause(0.2)
+            model.pattern = .usual; await pause(0.3)
             // if another program came to the front meanwhile, macOS would use the first click only to bring this window back
-            if ProcessInfo.processInfo.environment["TIMOR_AWAY"] != nil { sheet.resignKey(); await pause(0.2) }
-            if !sheet.isKeyWindow { NSApp.activate(ignoringOtherApps: true); sheet.makeKey() }
+            if !sheet.isKeyWindow { NSApp.activate(ignoringOtherApps: true); sheet.makeKeyAndOrderFront(nil) }
             check("the window is in front", await wait(5) { sheet.isKeyWindow })
             if let from = at(.sequence), let to = at(.date) {
                 await mouse(.leftMouseDown, from)
                 for k in 1...8 { let t = Double(k) / 8; await mouse(.leftMouseDragged, NSPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)) }
                 await pictureIfAsked("rename-drag")
-                await mouse(.leftMouseUp, to); await pause(0.2)
+                await mouse(.leftMouseUp, to); _ = await wait(3) { model.pattern.blocks.first?.kind == .sequence }
                 check("a block can be dragged to another place: \(model.pattern.blocks.map(\.kind.title))", model.pattern.blocks.map(\.kind) == [.sequence, .date, .job])
             }
             if let place = at(.date) {
-                await mouse(.leftMouseDown, place); await mouse(.leftMouseUp, place); await pause(0.2)
+                await mouse(.leftMouseDown, place); await mouse(.leftMouseUp, place); _ = await wait(3) { model.pattern.blocks.count == 2 }
                 check("a click takes a block out", model.pattern.blocks.map(\.kind) == [.sequence, .job])
             }
         }
