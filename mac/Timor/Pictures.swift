@@ -191,7 +191,8 @@ final class Pictures {
             let large = Decoder.compact(surface) ?? Picture(surface: surface, turn: 1)
             let shot = Decoder.finish(large, pixels: pixels, peaking: peaking, isComplete: true)
             DispatchQueue.main.async {
-                self.shots[id] = Shot(small: shot.small, large: shot.large, peaking: shot.peaking, detail: .all, isComplete: true, used: self.clock)
+                self.shots[id] = Shot(small: shot.small, large: shot.large, peaking: shot.peaking, detail: .all, isComplete: true, used: self.clock,
+                                      finished: CGSize(width: large.width, height: large.height))
                 self.onChange(id)
                 self.clean()
             }

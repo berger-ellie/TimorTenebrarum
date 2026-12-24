@@ -134,7 +134,7 @@ final class PictureView: NSView {
         } else if case .image(let image)? = library.thumbnails[photo.id] {
             (contents, width, height) = (image, image.width, image.height)
         }
-        let full = fullSize(photo, sizeOf?.0 ?? width, sizeOf?.1 ?? height, turn, max(sizeOf?.0 ?? width, sizeOf?.1 ?? height))
+        let full = shot?.finished ?? fullSize(photo, sizeOf?.0 ?? width, sizeOf?.1 ?? height, turn, max(sizeOf?.0 ?? width, sizeOf?.1 ?? height))
         guard contents != nil, full.width > 0 else {
             picture.contents = nil
             peaking.contents = nil

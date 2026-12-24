@@ -623,6 +623,31 @@ static float _middle_of_pixel(const float at, const int whole)
   return whole > 0 ? (floor((double)at * whole) + 0.5) / whole : at;
 }
 
+/* Where a place of the finished photo is in the file's picture. In a tilted photo the way
+ * there and the way back do not quite fit together, by up to half a pixel, and darktable
+ * will go back from here: so it is this way back that has to end at the place. */
+static void _to_file(tt_engine *e, float place[2])
+{
+  dt_dev_pixelpipe_t *pipe = e->dev->full.pipe;
+  float aim[2] = { place[0], place[1] };
+  for(int k = 0; k < 3; k++)
+  {
+    float there[2] = { aim[0], aim[1] };
+    dt_dev_distort_backtransform_plus(e->dev, pipe, 0, DT_DEV_TRANSFORM_DIR_ALL_GEOMETRY, there, 1);
+    float back[2] = { there[0], there[1] };
+    dt_dev_distort_transform_plus(e->dev, pipe, 0, DT_DEV_TRANSFORM_DIR_ALL_GEOMETRY, back, 1);
+    const float off_x = back[0] - place[0], off_y = back[1] - place[1];
+    if(k == 2 || (fabsf(off_x) < 0.05f && fabsf(off_y) < 0.05f))
+    {
+      place[0] = there[0];
+      place[1] = there[1];
+      return;
+    }
+    aim[0] -= off_x;
+    aim[1] -= off_y;
+  }
+}
+
 /* one picture, or NULL if it was interrupted or failed */
 static tt_frame *_render(tt_engine *e, const tt_view *view, const gboolean whole, const char *focus,
                          const int part)
@@ -651,8 +676,7 @@ static tt_frame *_render(tt_engine *e, const tt_view *view, const gboolean whole
               middle_y = _middle_of_pixel(view->center_y, view->zoom * scale * port->pipe->processed_height);
   float center[2] = { middle_x * port->pipe->processed_width,
                       middle_y * port->pipe->processed_height };
-  if(view->zoom > 0.0f)
-    dt_dev_distort_backtransform_plus(dev, port->pipe, 0, DT_DEV_TRANSFORM_DIR_ALL_GEOMETRY, center, 1);
+  if(view->zoom > 0.0f) _to_file(e, center);
   port->zoom_x = center[0];
   port->zoom_y = center[1];
 

@@ -99,7 +99,7 @@ static int by_value(const void *a, const void *b)
 static int RIM = 16;
 /* How far the last picture is from the export, in the 256 steps of an ordinary picture:
  * what 999 of 1000 pixels stay under, first without a rim of the view and then in the rim */
-static void against(const float *file, const int width, const int height, float inside[2], float *rim)
+static void against(const float *file, const int width, const int height, const int by_x, const int by_y, float inside[2], float *rim)
 {
   float *d[2] = { malloc(sizeof(float) * last->width * last->height), malloc(sizeof(float) * last->width * last->height) };
   size_t n[2] = { 0, 0 };
@@ -108,7 +108,7 @@ static void against(const float *file, const int width, const int height, float 
     const __fp16 *p = (const __fp16 *)((const char *)last->pixels + (size_t)y * last->bytes_per_row);
     for(int x = 0; x < last->width; x++, p += 4)
     {
-      const int at_x = x + last->left, at_y = y + last->top;
+      const int at_x = x + last->left + by_x, at_y = y + last->top + by_y;
       if(at_x < 0 || at_y < 0 || at_x >= width || at_y >= height) continue;
       const float *q = file + 3 * ((size_t)(height - 1 - at_y) * width + at_x);
       const float rgb[3] = { 1.660491f * p[0] - 0.587641f * p[1] - 0.072850f * p[2],
@@ -158,7 +158,16 @@ static void screen_at(const char *text)
   float inside[2] = { 0, 0 }, rim = 0;
   // noise reduction goes by the contrast of what it gets, which is the view here and the
   // whole photo in the export: see the known limits in the README
-  const float most = a.values[TT_NOISE] > 0 ? 3.0f : 2.0f;
+  float most = a.values[TT_NOISE] > 0 ? 3.0f : 2.0f, half = 2.0f;
+  // darktable makes the colors out of the sensor's pattern a little differently if it begins
+  // at an odd column (tools/partdiff), as it may in the export of a part of the photo: other
+  // values in the finest detail, as good as those of the view. What is one pixel beside its
+  // place has half of them far off
+  if(strstr(text, "crop") || strstr(text, "straighten") || strstr(text, "vertical=") || strstr(text, "horizontal="))
+  {
+    most = 25.0f;
+    half = 1.5f;
+  }
   // also the corners, and places right between two pixels
   static const float places[][2] = { { 0.5, 0.5 }, { 0.2, 0.3 }, { 0.8, 0.75 }, { 0, 1 }, { 1, 0 }, { 0.3, 0.7 }, { 0.6, 0.4 } };
   for(size_t k = 0; k < sizeof(places) / sizeof(*places); k++)
@@ -166,13 +175,19 @@ static void screen_at(const char *text)
     tt_set_view(e, &(tt_view){ 1500, 1000, 1, places[k][0], places[k][1] });
     tt_wait(e);
     float here[2] = { 0, 0 };
-    against(file, width, height, here, &rim);
-    if(verbose || here[1] > most) printf("    at %.1f, %.1f: 999 of 1000 under %.2f\n", places[k][0], places[k][1], here[1]);
+    against(file, width, height, 0, 0, here, &rim);
+    if(verbose || here[1] > most || here[0] > half) printf("    at %.1f, %.1f: 999 of 1000 under %.2f\n", places[k][0], places[k][1], here[1]);
+    for(int by = 0; (here[1] > most || here[0] > half) && by < 25; by++)
+    {
+      float moved[2] = { 0, 0 }, other = 0;
+      against(file, width, height, by % 5 - 2, by / 5 - 2, moved, &other);
+      if(moved[1] < here[1] / 2) printf("      but %.2f if it is moved by %d, %d\n", moved[1], by % 5 - 2, by / 5 - 2);
+    }
     for(int i = 0; i < 2; i++) inside[i] = fmaxf(inside[i], here[i]);
   }
   munmap((void *)content, size);
   unlink(path);
-  CHECK(inside[1] <= most, "%s: %.2f steps away", text, inside[1]);
+  CHECK(inside[1] <= most && inside[0] <= half, "%s: %.2f steps away, half under %.2f", text, inside[1], inside[0]);
   printf("  %-50s half under %.2f, 999 of 1000 under %5.2f, at the rim %5.2f steps; export %4.1f s, memory %4.0f to %4.0f MB\n",
          text[0] ? text : "nothing", inside[0], inside[1], rim, took / 1000, before, highest);
 }
