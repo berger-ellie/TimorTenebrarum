@@ -861,9 +861,10 @@ static picture_t _mask_in(const dt_dev_pixelpipe_t *pipe, const dt_iop_module_t 
  * pixels. Exposure and the tone equalizer can be left out. With a module, it is only
  * wanted for that one to run: if it finds an area's mask, this is what is returned, and a
  * haze removal keeps what it finds for itself. With a place it is not turned, straightened or
- * cropped, and that gets which part of what the camera recorded it is, as masks count. */
+ * cropped, and that gets which part of what the camera recorded it is, as masks count.
+ * A rough one begins with the small raw picture that darktable's own preview has. */
 static picture_t _picture_with(tt_engine *e, const int order, const gboolean lights, const int size, const dt_iop_module_t *only,
-                               float place[4])
+                               float place[4], const gboolean rough)
 {
   const gboolean haze = only && dt_iop_module_is(only, "hazeremoval"), mask = only && !haze;
   picture_t picture = { NULL };
@@ -872,7 +873,7 @@ static picture_t _picture_with(tt_engine *e, const int order, const gboolean lig
   e->dev->gui_leaving = FALSE;
   pthread_mutex_unlock(&e->lock);
   dt_mipmap_buffer_t raw;
-  dt_mipmap_cache_get(&raw, e->imgid, DT_MIPMAP_FULL, DT_MIPMAP_BLOCKING, 'r');
+  dt_mipmap_cache_get(&raw, e->imgid, rough ? DT_MIPMAP_F : DT_MIPMAP_FULL, DT_MIPMAP_BLOCKING, 'r');
   dt_dev_pixelpipe_t pipe;
   // straightened and not cropped it can have more pixels than the file
   tt_outline o;
@@ -936,7 +937,7 @@ static picture_t _picture_with(tt_engine *e, const int order, const gboolean lig
 
 static picture_t _picture_before(tt_engine *e, const int order, const gboolean lights, const int size, const dt_iop_module_t *only)
 {
-  return _picture_with(e, order, lights, size, only, NULL);
+  return _picture_with(e, order, lights, size, only, NULL, FALSE);
 }
 
 /* Haze removal looks for the haziest part of the photo, and from that decides about all of
@@ -1184,7 +1185,7 @@ static void _find_object(tt_engine *e, const float *clicks, const int count)
 {
   if(objects_find(e->imgid, clicks, count)) return;
   objects_photo_t photo = { .id = e->imgid, .turned = dt_image_orientation(&e->dev->image_storage) };
-  const picture_t p = _picture_with(e, bridge_module(e->dev, "channelmixerrgb")->iop_order + 1, TRUE, OBJECTS_SIZE, NULL, photo.place);
+  const picture_t p = _picture_with(e, bridge_module(e->dev, "channelmixerrgb")->iop_order + 1, TRUE, OBJECTS_SIZE, NULL, photo.place, FALSE);
   photo.pixels = p.pixels;
   photo.width = p.width;
   photo.height = p.height;
@@ -1302,7 +1303,9 @@ static void _tell_curve(tt_engine *e, const tt_curve curve)
   const int order = area ? areas_order(adjust_areas(e->adjust), area, curve) : adjust_order(e->adjust, curve);
   pthread_mutex_unlock(&e->lock);
 
-  picture_t p = _picture_before(e, order, TRUE, CURVE_SIZE, NULL);
+  // an X-Trans sensor's whole picture keeps the GPU busy for 0.3 seconds, and a drag that begins then has to wait
+  const gboolean rough = e->dev->image_storage.buf_dsc.filters == 9u;
+  picture_t p = _picture_with(e, order, TRUE, CURVE_SIZE, NULL, NULL, rough);
   if(p.pixels)
   {
     // only what is in the area counts for its histogram
