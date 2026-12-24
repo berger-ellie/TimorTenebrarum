@@ -715,6 +715,8 @@ events that only the app gets, writes a report, and closes.
 - Thumbnails in the background wait until nothing was changed for a while.
 - Straightening and perspective need another part of the photo for each angle, and darktable would read the raw file
   again for each. A drag keeps one picture that is a little larger instead, and turns that.
+- A change in an area only does again what comes after it. What is kept is checked by `areas_test steps`: after a drag
+  the picture has to be the one that the photo has when it is opened again.
 - Masks are not blurred in a drag's picture if it is so small that this can't be seen. What is saved
   and exported always has it.
 - During a drag, a picture goes to the screen without waiting for its next refresh.
@@ -767,8 +769,8 @@ events that only the app gets, writes a report, and closes.
   the screen, also at 100 % (Apple M4). With every curve, three point colors and every
   slider in use it is 95 %, and 82 % if the point colors overlap. Slowest are Noise reduction with everything else
   in use and the print settings of a film at 100 %: about 95 ms on average. The drag then shows a third of the size.
-- Areas take longer. With two of them a step takes about 90 ms (at most 124) with the whole photo in the window, and about 130 ms at 100 %.
-  With all sliders in use as well it is about 120 ms, and 180 to 240 ms at 100 %.
+- In an area, Highlights, Shadows, Whites and Blacks take 40 to 60 ms from the mouse to the screen, and 95 % of the steps less than 80 ms,
+  with 30 and 46 megapixels, also at 100 %. More areas with more sliders in use take longer.
 - At 100 % the scopes wait until the mouse rests, if a picture for them takes too long.
 - If a crop begins at an odd column of the sensor, the finest detail in the export is not quite the same as in the
   whole photo: half of one of 256 steps on average, and more at single edges. darktable reads the sensor's color pattern from the
