@@ -237,7 +237,8 @@ final class GridView: NSView {
         case (.rightArrow, _): library.step(by: 1)
         case (_, "z"): if !event.isARepeat { editor.toggleZoom() }
         case (_, "o"): if !event.isARepeat { editor.setOriginal(!editor.showsOriginal) }
-        case (_, "\u{1b}") where editor.isPicking: editor.setPicking(false)
+        case (_, "\u{1b}") where editor.picking != nil: editor.stopPicking()
+        case (.delete, _), (.deleteForward, _): if !event.isARepeat { editor.removeSelectedPoint() }
         default: super.keyDown(with: event)
         }
     }

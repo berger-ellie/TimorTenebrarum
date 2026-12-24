@@ -25,23 +25,9 @@ struct ControlSlider: View {
     var spoken: String?
 
     var body: some View {
-        let value = editor.adjust[control], isReady = editor.opened != nil
-        VStack(spacing: isSmall ? 0 : 1) {
-            HStack(spacing: 4) {
-                Text(name).font(.system(size: isSmall ? 11 : 13)).lineLimit(1).fixedSize()
-                    .contentShape(Rectangle())
-                    .onTapGesture(count: 2) { editor.reset([control]) }
-                    .help([help, "Double-click to reset."].filter { !$0.isEmpty }.joined(separator: " "))
-                Spacer(minLength: 2)
-                NumberField(value: value, format: Self.format(control), name: spoken ?? name, isSmall: isSmall) { editor.set(control, to: $0) }
-                    .frame(width: isSmall ? 44 : 74, height: 18)
-            }
-            TrackHolder(value: value, range: Adjust.range(control), look: look, name: spoken ?? name, words: Self.format(control).text(value),
-                        begin: { editor.begin(control) }, change: { editor.set([(control, $0)]) }, end: { editor.end() },
-                        hover: { editor.focus(control) })
-                .frame(height: 18)
-        }
-        .disabled(!isReady).opacity(isReady ? 1 : 0.45)
+        ValueSlider(editor: editor, name: name, value: editor.adjust[control], range: Adjust.range(control), format: Self.format(control),
+                    look: look, help: help, isSmall: isSmall, spoken: spoken, drag: { editor.set([(control, $0)]) },
+                    type: { editor.set(control, to: $0) }, reset: { editor.reset([control]) }, hover: { editor.focus(control) })
     }
 
     static func format(_ control: tt_control) -> NumberFormat {
@@ -53,8 +39,38 @@ struct ControlSlider: View {
     }
 }
 
-enum NumberFormat {
+/// A name, a number to type, and a slider.
+struct ValueSlider: View {
+    @ObservedObject var editor: Editor
+    let name: String, value: Float, range: ClosedRange<Float>, format: NumberFormat
+    var look = Track.Look.plain, help = "", isSmall = false, spoken: String?
+    let drag: (Float) -> Void, type: (Float) -> Void, reset: () -> Void, hover: () -> Void
+
+    var body: some View {
+        let isReady = editor.opened != nil
+        VStack(spacing: isSmall ? 0 : 1) {
+            HStack(spacing: 4) {
+                Text(name).font(.system(size: isSmall ? 11 : 13)).lineLimit(1).fixedSize()
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2, perform: reset)
+                    .help([help, "Double-click to reset."].filter { !$0.isEmpty }.joined(separator: " "))
+                Spacer(minLength: 2)
+                NumberField(value: value, format: format, name: spoken ?? name, isSmall: isSmall, commit: type)
+                    .frame(width: isSmall ? 44 : 74, height: 18)
+            }
+            TrackHolder(value: value, range: range, look: look, name: spoken ?? name, words: format.text(value),
+                        begin: { editor.begin() }, change: drag, end: { editor.end() }, hover: hover)
+                .frame(height: 18)
+        }
+        .disabled(!isReady).opacity(isReady ? 1 : 0.45)
+    }
+}
+
+enum NumberFormat: Equatable {
     case signed, plain, stops, kelvin, degrees
+    /// With one digit after the point.
+    case exact(unit: String, signed: Bool)
+    static let exactDegrees = exact(unit: "°", signed: true)
 
     func text(_ value: Float) -> String {
         switch self {
@@ -63,6 +79,7 @@ enum NumberFormat {
         case .stops: abs(value) < 0.005 ? "0 stops" : String(format: "%+.2f stops", value)
         case .kelvin: "\(Int(value.rounded())) K"
         case .degrees: "\(Int(value.rounded()))°"
+        case .exact(let unit, let signed): (abs(value) < 0.05 ? "0" : String(format: signed ? "%+.1f" : "%.1f", value)) + unit
         }
     }
 
@@ -356,7 +373,7 @@ struct WheelView: View {
                 .onTapGesture(count: 2) { editor.reset([wheel.hue, wheel.strength, wheel.brightness]) }
                 .help("Drag inside the circle to give the \(description) a color. Double-click the name to reset it.")
             DiscHolder(hue: editor.adjust[wheel.hue], strength: editor.adjust[wheel.strength], name: wheel.rawValue,
-                       begin: { editor.begin(wheel.strength) },
+                       begin: { editor.begin() },
                        change: { editor.set([(wheel.strength, $1), (wheel.hue, $0)]) }, end: { editor.end() },
                        hover: { editor.focus(wheel.strength) })
                 .frame(width: 108, height: 108)

@@ -17,7 +17,8 @@ import TimorBridge
 @MainActor
 final class Editor: ObservableObject {
     enum Panel: String, CaseIterable, Codable {
-        case whiteBalance = "White balance", light = "Light", color = "Color"
+        case whiteBalance = "White balance", light = "Light", toneCurves = "Tone curves"
+        case color = "Color", colorCurves = "Color curves", pointColor = "Point color"
     }
 
     private let engine: Engine
@@ -33,11 +34,22 @@ final class Editor: ObservableObject {
     /// Something to tell about the last action, until the next one.
     @Published private(set) var notice: String?
     @Published private(set) var showsOriginal = false
-    @Published private(set) var isPicking = false
+    /// What the next click into the photo is for.
+    @Published private(set) var picking: Picking?
+    enum Picking: Equatable { case white, curve(Curve), color }
     @Published private(set) var isFit = true
     /// How much brighter than white the screen can go, 1 if it can't.
     @Published private(set) var brightest = 1.0
-    @Published var openPanels: Set<Panel> = Set(Panel.allCases) { didSet { if openPanels != oldValue { onSettings() } } }
+    @Published var openPanels: Set<Panel> = Set(Panel.allCases) { didSet { if openPanels != oldValue { onSettings(); watchCurves() } } }
+    /// The tabs of the two panels with curves.
+    @Published var toneTab = Curve.rgb { didSet { tabChanged() } }
+    @Published var colorTab = Curve.hueHue { didSet { tabChanged() } }
+    /// The panel whose curve is shown larger.
+    @Published var largePanel: Panel?
+    /// The point of a curve that can be typed or deleted.
+    @Published private(set) var selection: (curve: Curve, point: Int)?
+    /// The point color whose sliders show.
+    @Published private var chosenColor = 0
     @Published var showsRanges = false
     @Published var showsStrip = true { didSet { if showsStrip != oldValue { onSettings() } } }
 
@@ -54,7 +66,11 @@ final class Editor: ObservableObject {
     private var pending: (photo: Int32, adjust: Adjust)? // for a photo that is not open yet
     private var isVisible = false
     private var closing: DispatchWorkItem?
-    private var asksForWhite = false
+    private var asksForWhite = false, asksForColor = false
+    /// Where the open photo is on the curves that show.
+    private(set) var curvePhotos: [Curve: CurvePhoto] = [:]
+    let graphs = NSHashTable<CurveGraph>.weakObjects()
+    private var hoveredRange: Int?, shownRange: Int?
 
     init(engine: Engine) {
         self.engine = engine
@@ -63,6 +79,8 @@ final class Editor: ObservableObject {
         engine.onOpened = { [weak self] in self?.opened($0, $1) }
         engine.onFrame = { [weak self] in self?.show($0) }
         engine.onWhite = { [weak self] in self?.found($1, of: $0) }
+        engine.onCurve = { [weak self] in self?.told($0) }
+        engine.onColor = { [weak self] in self?.found(color: $1, of: $0) }
         headroom.onChange = { [weak self] in
             self?.engine.setHeadroom($0)
             self?.look()
@@ -76,6 +94,7 @@ final class Editor: ObservableObject {
             look()
         }
         view?.onTouched = { [weak self] in self?.onTouched() }
+        view?.onHover = { [weak self] place in self?.graphs.allObjects.forEach { $0.mark(place) } }
     }
 
     func watch(_ window: NSWindow) {
@@ -102,8 +121,10 @@ final class Editor: ObservableObject {
         if visible {
             engine.setScopes(scopes.kinds)
             show(photo)
+            watchCurves()
         } else {
             finish()
+            watchCurves()
             let work = DispatchWorkItem { [weak self] in self?.close() }
             closing = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: work)
@@ -126,7 +147,7 @@ final class Editor: ObservableObject {
     /// For the panels while there is no photo.
     private static let nothing: Adjust = {
         var new = Adjust()
-        for control in [TT_LIGHT, TT_WHITE_BALANCE, TT_COLOR] { new[control] = 1 }
+        for control in Panel.allCases.map(\.power) + [TT_PRESERVE_COLOR] { new[control] = 1 }
         new[TT_TONE] = Float(TT_SMOOTH.rawValue)
         new[TT_TEMPERATURE] = 5000
         return new
@@ -147,6 +168,7 @@ final class Editor: ObservableObject {
         pending = nil
         view?.clear()
         scopes.clear()
+        forgetCurves()
         engine.close()
     }
 
@@ -159,6 +181,7 @@ final class Editor: ObservableObject {
             if let pending, pending.photo == new.id { apply(pending.adjust) }
             pending = nil
             updateHDR()
+            watchCurves()
             look()
             onOpened()
         } else if let error, opened == nil, photo != nil {
@@ -210,8 +233,8 @@ final class Editor: ObservableObject {
 
     // MARK: changes
 
-    /// A slider or a wheel is held down. Everything until end() is one step.
-    func begin(_ control: tt_control) {
+    /// A slider, a wheel or a point is held down. Everything until end() is one step.
+    func begin() {
         guard opened != nil, before == nil else { return }
         prepare()
         before = adjust
@@ -220,7 +243,7 @@ final class Editor: ObservableObject {
 
     func set(_ values: [(tt_control, Float)]) {
         guard opened != nil else { return }
-        if before == nil, let first = values.first?.0 { begin(first) } // undo in the middle of a drag has ended it
+        if before == nil { begin() } // undo in the middle of a drag has ended it
         var new = adjust
         for (control, value) in values {
             let range = Adjust.range(control)
@@ -235,6 +258,7 @@ final class Editor: ObservableObject {
         before = nil
         engine.dragEnded()
         remember(old)
+        updateRange()
     }
 
     var isDragging: Bool { before != nil }
@@ -263,7 +287,13 @@ final class Editor: ObservableObject {
     private func turnOn(_ control: tt_control, _ new: inout Adjust) {
         if let panel = Panel.allCases.first(where: { $0.controls.contains(control) }) { new[panel.power] = 1 }
         if control == TT_TEMPERATURE || control == TT_TINT { new[TT_WHITE_CHOSEN] = 1 }
+        if control == TT_SOFTNESS { mixLast(&new) }
     }
+
+    /// In black and white the color curves and point color need the colors that are
+    /// still there before the gray mix. Photos from before there were any keep their
+    /// mix until one of them is changed; without changes both look the same.
+    private func mixLast(_ new: inout Adjust) { if new[TT_BLACK_AND_WHITE] != 0 { new[TT_GRAY_LAST] = 1 } }
 
     private func prepare() {
         notice = nil
@@ -272,8 +302,10 @@ final class Editor: ObservableObject {
 
     private func send(_ new: Adjust) {
         guard new != adjust, let opened else { return }
+        let wasGray = isGray
         adjust = new
         updateHDR()
+        if isGray != wasGray { watchCurves() }
         lastChange = engine.set(new, of: opened.id)
         onChange?(lastChange)
     }
@@ -286,9 +318,10 @@ final class Editor: ObservableObject {
     /// End everything that is half done.
     private func finish() {
         end()
-        isPicking = false
-        view?.onPick = nil
-        asksForWhite = false
+        stopPicking()
+        selection = nil
+        chosenColor = 0
+        hoverRange(nil)
         notice = nil
         setOriginal(false)
         showsOriginal = false
@@ -297,6 +330,7 @@ final class Editor: ObservableObject {
     private func apply(_ new: Adjust) {
         adjust = new
         updateHDR()
+        watchCurves()
         if let opened { lastChange = engine.set(new, of: opened.id) }
     }
 
@@ -331,6 +365,8 @@ final class Editor: ObservableObject {
     private func reset(_ panel: Panel, _ new: inout Adjust, _ start: Adjust) {
         // only what shows: color keeps its settings while the photo is black and white
         for control in panel.controls where panel != .color || Self.gray.contains(control) == isGray { new[control] = start[control] }
+        for curve in panel.curves where !isGray || Curve.grays.contains(curve) { new[curve.raw] = start[curve.raw] }
+        if panel == .pointColor { for k in 0..<Adjust.mostColors { new[point: k] = start[point: k] } }
         new[panel.power] = 1
         if panel == .light { // the one for black and white or the one for color, whichever shows
             new[toneControl] = start[TT_TONE]
@@ -357,6 +393,7 @@ final class Editor: ObservableObject {
     func setGray(_ gray: Bool) {
         change {
             $0[TT_BLACK_AND_WHITE] = gray ? 1 : 0
+            $0[TT_GRAY_LAST] = gray ? 1 : 0
             $0[TT_COLOR] = 1
             // the first time it begins with what color has; after that it has its own
             if gray, $0[TT_GRAY_TONE] == 0 {
@@ -406,39 +443,248 @@ final class Editor: ObservableObject {
     func findWhite() {
         guard opened != nil else { return }
         end()
-        setPicking(false)
+        stopPicking()
         prepare()
         asksForWhite = true
         engine.findWhite(at: nil)
-    }
-
-    func setPicking(_ picks: Bool) {
-        guard opened != nil else { return }
-        isPicking = picks
-        notice = picks ? "Click something in the photo that should be neutral gray or white." : nil
-        view?.onPick = picks ? { [weak self] place in
-            guard let self else { return }
-            asksForWhite = true
-            engine.findWhite(at: place)
-        } : nil
     }
 
     private func found(_ white: (temperature: Float, tint: Float)?, of id: Int32) {
         guard asksForWhite, id == opened?.id else { return }
         asksForWhite = false
         if let white {
-            setPicking(false)
+            stopPicking()
             setWhite(white.temperature, white.tint)
         } else {
-            notice = isPicking ? "This place is too dark, too bright or too colorful to tell. Click another one."
+            notice = picking == .white ? "This place is too dark, too bright or too colorful to tell. Click another one."
                 : "Nothing in this photo tells the color of the light."
         }
+    }
+
+    // MARK: picking in the photo
+
+    /// The next click into the photo is for this; for the same again it stops.
+    func pick(_ what: Picking) {
+        guard opened != nil else { return }
+        if picking == what { return stopPicking() }
+        end()
+        stopPicking()
+        prepare()
+        picking = what
+        notice = switch what {
+        case .white: "Click something in the photo that should be neutral gray or white."
+        case .curve: "Click a place in the photo to get a point for it on the curve."
+        case .color: "Click the color in the photo that you want to change."
+        }
+        view?.onPick = { [weak self] place in self?.picked(place) }
+    }
+
+    func stopPicking() {
+        if picking != nil { notice = nil }
+        picking = nil
+        view?.onPick = nil
+        asksForWhite = false
+        asksForColor = false
+    }
+
+    private func picked(_ place: CGPoint) {
+        switch picking {
+        case .white:
+            asksForWhite = true
+            engine.findWhite(at: place)
+        case .curve(let curve):
+            guard let photo = curvePhotos[curve] else { return } // it comes in a moment
+            guard let x = photo.place(at: place) else {
+                notice = "This place has no color. Click another one."
+                return
+            }
+            stopPicking()
+            let y = curve.value(at: x, adjust[curve.raw], softness: adjust[TT_SOFTNESS])
+            begin()
+            addPoint(Curve.Point(x, y), to: curve, withNeighbors: true)
+            end()
+        case .color:
+            asksForColor = true
+            engine.findColor(at: place)
+        case nil: break
+        }
+    }
+
+    // MARK: curves
+
+    /// In black and white only some of them do anything.
+    var toneCurve: Curve { isGray ? .rgb : toneTab }
+    var colorCurve: Curve { !isGray || Curve.grays.contains(colorTab) ? colorTab : .hueLum }
+
+    private var curvesOnScreen: [Curve] {
+        guard isVisible, opened != nil else { return [] }
+        return (openPanels.contains(.toneCurves) ? [toneCurve] : []) + (openPanels.contains(.colorCurves) ? [colorCurve] : [])
+    }
+
+    private func watchCurves() {
+        let shown = curvesOnScreen
+        if let selection, !shown.contains(selection.curve) { self.selection = nil }
+        if case .curve(let curve) = picking, !shown.contains(curve) { stopPicking() }
+        engine.watch(shown.map(\.raw))
+    }
+
+    private func tabChanged() { watchCurves() }
+
+    private func told(_ news: CurvePhoto) {
+        guard news.photo == photo?.id, let curve = Curve(news.curve) else { return }
+        curvePhotos[curve] = news
+        for graph in graphs.allObjects where graph.curve == curve { graph.photoChanged() }
+    }
+
+    private func forgetCurves() {
+        curvePhotos = [:]
+        graphs.allObjects.forEach { $0.photoChanged() }
+    }
+
+    func selectedPoint(of curve: Curve) -> Int? {
+        guard let selection, selection.curve == curve, curve.shown(adjust[curve.raw]).indices.contains(selection.point) else { return nil }
+        return selection.point
+    }
+
+    func selectPoint(_ k: Int?, of curve: Curve) { selection = k.map { (curve, $0) } }
+
+    private func setPoints(_ points: [Curve.Point], of curve: Curve) {
+        guard opened != nil else { return }
+        if before == nil { begin() }
+        var new = adjust
+        new[curve.raw] = curve.stored(points)
+        new[curve.control] = 1
+        if !curve.isDiagonal { mixLast(&new) }
+        send(new)
+    }
+
+    /// Between begin() and end(). Selects the point, or one that is there already.
+    @discardableResult
+    func addPoint(_ point: Curve.Point, to curve: Curve, withNeighbors: Bool = false) -> Bool {
+        let old = curve.shown(adjust[curve.raw])
+        guard let (points, k) = curve.adding(point, to: adjust[curve.raw], withNeighbors: withNeighbors, softness: adjust[TT_SOFTNESS]) else {
+            notice = "This curve has \(Adjust.mostPoints) points, which is as many as it can have."
+            return false
+        }
+        if points != old { setPoints(points, of: curve) }
+        selection = (curve, k)
+        return true
+    }
+
+    /// While it is dragged.
+    func movePoint(_ k: Int, of curve: Curve, to point: Curve.Point) {
+        var points = curve.shown(adjust[curve.raw])
+        guard points.indices.contains(k) else { return }
+        points[k] = point
+        setPoints(points, of: curve)
+    }
+
+    /// To numbers that somebody has typed.
+    func setPoint(_ k: Int, of curve: Curve, x: Float? = nil, y: Float? = nil) {
+        var points = curve.shown(adjust[curve.raw])
+        guard points.indices.contains(k) else { return }
+        let top = ToneAxis(isHDR: isHDR).top
+        if let x {
+            let room = curve.room(for: k, in: points, top: top)
+            points[k].x = min(max(x, room.lowerBound), room.upperBound)
+        }
+        if let y { points[k].y = min(max(y, curve.isDiagonal ? 0 : -1), curve.isTone ? top : 1) }
+        end()
+        begin()
+        setPoints(points, of: curve)
+        end()
+    }
+
+    func removePoint(_ k: Int, of curve: Curve) {
+        var points = curve.shown(adjust[curve.raw])
+        guard points.indices.contains(k) else { return }
+        end()
+        if curve.isDiagonal, k == 0 || k == points.count - 1 {
+            notice = "The two ends of this curve always stay. They can be moved."
+            return
+        }
+        points.remove(at: k)
+        if !curve.isDiagonal, points.allSatisfy({ $0.y == 0 }) { points = [] } // only neighbors that hold nothing any more
+        begin()
+        setPoints(points, of: curve)
+        end()
+        selection = nil
+    }
+
+    /// The Delete key.
+    func removeSelectedPoint() { if let selection, selectedPoint(of: selection.curve) != nil { removePoint(selection.point, of: selection.curve) } }
+
+    func isChanged(_ curve: Curve) -> Bool { opened.map { adjust[curve.raw] != $0.start[curve.raw] } ?? false }
+    func reset(_ curve: Curve) {
+        guard let start = opened?.start else { return }
+        selection = nil
+        change { $0[curve.raw] = start[curve.raw] }
+    }
+
+    // MARK: point color
+
+    /// The colors that have been picked, in that order.
+    var colors: [tt_point] { (0..<Adjust.mostColors).map { adjust[point: $0] }.filter { $0.state != Int32(TT_NO_POINT.rawValue) } }
+    var selectedColor: Int? { colors.isEmpty ? nil : min(chosenColor, colors.count - 1) }
+    func selectColor(_ k: Int) { chosenColor = k }
+
+    private func found(color: (hue: Float, chroma: Float, lightness: Float)?, of id: Int32) {
+        guard asksForColor, id == opened?.id else { return }
+        asksForColor = false
+        guard let color else {
+            notice = "The color of this place can’t be told. Click another one."
+            return
+        }
+        stopPicking()
+        let k = colors.count
+        guard k < Adjust.mostColors else { return }
+        change {
+            $0[point: k] = tt_point(state: Int32(TT_POINT_ON.rawValue), hue: color.hue, chroma: color.chroma, lightness: color.lightness,
+                                    turn: 0, saturation: 0, light: 0, range: 50)
+            $0[TT_POINT_COLOR] = 1
+            mixLast(&$0)
+        }
+        chosenColor = k
+    }
+
+    /// While a slider is dragged.
+    func setColor(_ k: Int, _ value: WritableKeyPath<tt_point, Float>, to number: Float) {
+        guard opened != nil else { return }
+        if before == nil { begin() }
+        var new = adjust
+        new[point: k][keyPath: value] = number
+        new[TT_POINT_COLOR] = 1
+        mixLast(&new)
+        send(new)
+    }
+
+    func turnColor(_ k: Int, on: Bool) { change { $0[point: k].state = Int32((on ? TT_POINT_ON : TT_POINT_OFF).rawValue) } }
+
+    func removeColor(_ k: Int) {
+        hoverRange(nil)
+        change {
+            for next in k..<Adjust.mostColors { $0[point: next] = next + 1 < Adjust.mostColors ? $0[point: next + 1] : tt_point() }
+        }
+    }
+
+    /// The mouse is over the Range slider of this color: show what it reaches.
+    func hoverRange(_ k: Int?) {
+        hoveredRange = k
+        updateRange()
+    }
+
+    private func updateRange() {
+        // the mouse may leave the slider while it holds it
+        guard hoveredRange != shownRange, hoveredRange != nil || !isDragging else { return }
+        shownRange = hoveredRange
+        engine.showRange(of: hoveredRange)
     }
 
     // MARK: speed
 
     /// The control the mouse is over will probably move next.
-    func focus(_ control: tt_control) { if opened != nil { engine.focus(control) } }
+    func focus(_ control: tt_control) { focus(.control(control)) }
+    func focus(_ part: Engine.Part) { if opened != nil { engine.focus(part) } }
 }
 
 extension Editor.Panel {
@@ -447,7 +693,10 @@ extension Editor.Panel {
         switch self {
         case .whiteBalance: TT_WHITE_BALANCE
         case .light: TT_LIGHT
+        case .toneCurves: TT_TONE_CURVES
         case .color: TT_COLOR
+        case .colorCurves: TT_COLOR_CURVES
+        case .pointColor: TT_POINT_COLOR
         }
     }
 
@@ -456,10 +705,15 @@ extension Editor.Panel {
         switch self {
         case .whiteBalance: [TT_WHITE_CHOSEN, TT_TEMPERATURE, TT_TINT]
         case .light: [TT_EXPOSURE, TT_HIGHLIGHTS, TT_SHADOWS, TT_WHITES, TT_BLACKS]
+        case .toneCurves: [TT_PRESERVE_COLOR]
+        case .colorCurves: [TT_SOFTNESS]
+        case .pointColor: []
         case .color: Wheel.allCases.flatMap { [$0.hue, $0.strength, $0.brightness] }
             + [TT_VIBRANCE, TT_SATURATION, TT_MIDDLE, TT_SHADOWS_REACH, TT_HIGHS_REACH, TT_GRAY_RED, TT_GRAY_GREEN, TT_GRAY_BLUE]
         }
     }
+
+    var curves: [Curve] { self == .toneCurves ? Curve.tones : self == .colorCurves ? Curve.colors : [] }
 }
 
 enum Wheel: String, CaseIterable {
