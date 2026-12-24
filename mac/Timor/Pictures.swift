@@ -43,6 +43,7 @@ final class Pictures {
         var isComplete = false
         /// There is nothing in the file to show.
         fileprivate var isEmpty = false
+        var isMissing: Bool { isEmpty && small == nil }
         fileprivate var used = 0
         /// How large the photo is with its edits, once the engine has made it: it may be cropped.
         var finished: CGSize?

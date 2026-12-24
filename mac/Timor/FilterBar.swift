@@ -19,7 +19,6 @@ struct FilterBar: View {
 
     @ObservedObject var library: Library
     @State private var field = Filter.Field.date
-    @State private var place = Filter.Field.folder
     @State private var valuesHeight = 26.0
     @State private var name = ""
     @FocusState private var focus: Focus?
@@ -47,9 +46,9 @@ struct FilterBar: View {
             case .text: text
             case .attribute: attribute
             case .metadata: values(Filter.Field.metadata, $field)
-            case .location: values(Filter.Field.location, $place)
+            case .location: values(Filter.Field.location, $library.openLocation)
             }
-            let parts = filter.parts { Photo.Label(rawValue: $0)?.name ?? "" }
+            let parts = filter.parts { library.words(for: Photo.Label(rawValue: $0) ?? .none) }
             if !parts.isEmpty {
                 Flow {
                     ForEach(parts) { part in
@@ -119,10 +118,10 @@ struct FilterBar: View {
                         HStack(spacing: 6) {
                             if label == .none { Circle().strokeBorder(isOn ? Color.window : .secondaryText, lineWidth: 1.5).frame(width: 12, height: 12) }
                             else { Image(nsImage: label.picture) }
-                            Text(label.name)
+                            Text(library.name(of: label))
                         }
                     }
-                        .buttonStyle(SmallButton(isOn: isOn))
+                        .buttonStyle(SmallButton(isOn: isOn)).help(library.words(for: label))
                 }
             }
             row("State") {
@@ -188,6 +187,10 @@ struct FilterBar: View {
             .frame(height: min(max(valuesHeight, 26), 122))
             .overlay(alignment: .leading) {
                 if choices.isEmpty { Text("No photos are shown, so there is nothing to choose.").foregroundStyle(Color.secondaryText) }
+            }
+            if open.wrappedValue == .town, choices.map(\.value) == [Filter.unknown] {
+                Text("None of these photos says where it was taken. Phones write that into a photo, and so do cameras with GPS or an app that tells them.")
+                    .foregroundStyle(Color.secondaryText)
             }
         }
         .focusable(false)

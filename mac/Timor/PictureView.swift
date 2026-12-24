@@ -125,8 +125,10 @@ final class PictureView: NSView {
 
     func place() {
         guard let photo, bounds.width > 1, bounds.height > 1 else { return }
-        library.pictures.setView(Int(max(bounds.width, bounds.height) * backing))
-        let shot = library.pictures[photo.id]
+        library.visiblePictures.setView(Int(max(bounds.width, bounds.height) * backing))
+        let own = library.visiblePictures[photo.id]
+        // until the original is there, the photo stays as it is
+        let shot = own?.small == nil && own?.large == nil ? library.pictures[photo.id] : own
         var contents: Any?, width = 0, height = 0, turn = 1, sizeOf: (Int, Int)?
         if let small = shot?.small ?? shot?.large {
             (contents, width, height, turn) = (small.surface, small.width, small.height, small.turn)
@@ -141,8 +143,8 @@ final class PictureView: NSView {
             clipping.contents = nil
             size = .zero
             isSharp = false
-            say(shot)
-            library.pictures.needsMore(photo.id, true)
+            say(own)
+            library.visiblePictures.needsMore(photo.id, true)
             return
         }
         let view = CGSize(width: bounds.width * backing, height: bounds.height * backing)
@@ -169,8 +171,8 @@ final class PictureView: NSView {
             part.position = CGPoint(x: corner.x + size.width / 2, y: corner.y + size.height / 2)
             part.opacity = photo.marks.rejected ? 0.45 : 1
         }
-        say(shot)
-        library.pictures.needsMore(photo.id, !isSharp)
+        say(own)
+        library.visiblePictures.needsMore(photo.id, !isSharp)
     }
 
     /// As close to this point as the photo's edges allow.
@@ -199,6 +201,7 @@ final class PictureView: NSView {
     private func say(_ shot: Pictures.Shot?) {
         let text: String? = switch shot?.detail {
         case .problem(let problem): problem
+        case _ where library.showsOriginal: shot?.isMissing ?? false ? "The camera left no picture in this file" : "Original"
         case .all: nil
         default: isSharp ? nil : "Loading full detail…"
         }

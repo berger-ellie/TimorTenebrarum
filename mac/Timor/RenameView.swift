@@ -14,11 +14,11 @@ import SwiftUI
 /// The window for new names while it is open: the pattern, and what comes out.
 @MainActor
 final class RenameModel: ObservableObject, Identifiable {
-    let photos: [Photo], known: [String: Int32]
+    private(set) var photos: [Photo], known: [String: Int32]
     /// Without counting several versions of one photo.
-    let asked: Int
-    @Published var pattern: NamePattern { didSet { if pattern != oldValue { update() } } }
-    @Published var job: String { didSet { if job != oldValue { update() } } }
+    @Published private(set) var asked: Int
+    @Published var pattern: NamePattern { didSet { if pattern != oldValue { isAgreed = false; update() } } }
+    @Published var job: String { didSet { if job != oldValue { isAgreed = false; update() } } }
     @Published private(set) var source: RenameSource?
     @Published private(set) var plan = RenamePlan()
     /// Why the last try did nothing.
@@ -30,11 +30,23 @@ final class RenameModel: ObservableObject, Identifiable {
     /// The names on screen are those of the pattern on screen.
     @Published private(set) var isCurrent = false
 
+    /// The photos are still being imported, and more of them come. Nothing gets a new name before all are there.
+    let isImport: Bool
+    @Published var progress = (done: 0, total: 0)
+    @Published var isComplete: Bool { didSet { if isComplete != oldValue { look() } } }
+    /// These names are right, as soon as everything is there.
+    @Published var isAgreed = false
+    var onReady: () -> Void = {}
+
     private let queue = DispatchQueue(label: "new names", qos: .userInteractive)
     private var turn = 0
+    /// While it looks at the files, and whether there are more by now.
+    private var isLooking = false, hasMore = false
 
-    init(_ photos: [Photo], known: [String: Int32], _ patterns: NamePatterns) {
+    init(_ photos: [Photo], known: [String: Int32], _ patterns: NamePatterns, isImport: Bool = false) {
         self.photos = photos
+        self.isImport = isImport
+        isComplete = !isImport
         asked = Set(photos.map(\.path)).count
         self.known = known
         var last = patterns.last
@@ -44,14 +56,29 @@ final class RenameModel: ObservableObject, Identifiable {
         look()
     }
 
-    var canRename: Bool { isCurrent && plan.canRename }
+    var canRename: Bool { isComplete && isCurrent && plan.canRename }
 
-    /// Look at the files again.
+    func add(_ photos: [Photo], known: [String: Int32]) {
+        self.photos = photos
+        self.known = known
+        asked = Set(photos.map(\.path)).count
+        look()
+    }
+
+    /// Look at the files again. While photos arrive this is not done for each of them.
     func look() {
+        if isLooking { hasMore = true; return }
+        isLooking = true
         let photos = photos, known = known
         queue.async { [weak self] in
             let source = RenameSource(photos, known: known)
-            DispatchQueue.main.async { self?.source = source; self?.update() }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.source = source
+                self.isLooking = false
+                self.update()
+                if self.hasMore { self.hasMore = false; self.look() }
+            }
         }
     }
 
@@ -74,6 +101,10 @@ final class RenameModel: ObservableObject, Identifiable {
                 guard let self, self.turn == turn else { return }
                 self.plan = plan
                 self.isCurrent = true
+                // all photos are there, and somebody has said that these are the names
+                guard self.isAgreed, self.isComplete, !self.isLooking else { return }
+                self.isAgreed = false
+                if plan.canRename { self.onReady() }
             }
         }
     }
@@ -94,10 +125,20 @@ struct RenameView: View {
 
     private func photos(_ n: Int) -> String { n == 1 ? "1 photo" : "\(n.formatted()) photos" }
 
+    private var title: String {
+        if !model.isImport { return "Rename \(photos(model.asked))" }
+        switch model.asked {
+        case 0: return "Rename the imported photos"
+        case 1: return "Rename 1 imported photo"
+        default: return "Rename \(model.asked.formatted()) imported photos"
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Rename \(photos(model.asked))").font(.system(size: 20, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 20, weight: .semibold)).monospacedDigit()
                 Spacer()
                 patterns
             }
@@ -107,12 +148,26 @@ struct RenameView: View {
             preview
             messages
             HStack(spacing: 10) {
-                Text("Only the names change. The photos themselves, their dates and their marks stay as they are.").foregroundStyle(Color.secondaryText)
+                if model.isComplete {
+                    Text("Only the names change. The photos themselves, their dates and their marks stay as they are.").foregroundStyle(Color.secondaryText)
+                } else {
+                    Text(model.progress.total == 0 ? "Looking for photos…" : "Importing: \(model.progress.done.formatted()) of \(model.progress.total.formatted())")
+                        .foregroundStyle(Color.secondaryText).monospacedDigit()
+                    ProgressView(value: Double(model.progress.done), total: Double(max(model.progress.total, 1))).progressViewStyle(.linear).tint(.accent).frame(width: 160)
+                }
                 Spacer()
-                Button("Cancel") { library.closeRenaming() }.buttonStyle(SmallButton()).keyboardShortcut(.cancelAction)
-                Button(library.isRenaming ? "Renaming…" : "Rename \(photos(model.plan.photos))") { library.rename(model) }
-                    .buttonStyle(MainButton()).disabled(!model.canRename || library.isRenaming)
-                    .keyboardShortcut(.return, modifiers: .command) // not only Return, which ends typing
+                Button(model.isImport ? "Keep the names" : "Cancel") { library.closeRenaming() }.buttonStyle(SmallButton()).keyboardShortcut(.cancelAction)
+                Group {
+                    if model.isComplete {
+                        Button(library.isRenaming ? "Renaming…" : "Rename \(photos(model.plan.photos))") { library.rename(model) }
+                            .disabled(!model.canRename || library.isRenaming)
+                    } else { // with these names, once everything is there
+                        Button(model.isAgreed ? "Waiting for the import…" : "Rename when the import is done") { model.isAgreed = true }
+                            .disabled(model.isAgreed || model.pattern.blocks.isEmpty)
+                    }
+                }
+                .buttonStyle(MainButton())
+                .keyboardShortcut(.return, modifiers: .command) // not only Return, which ends typing
             }
         }
         .padding(20)
@@ -193,7 +248,7 @@ struct RenameView: View {
                 .padding(.vertical, 4)
             }
             .overlay {
-                if model.source == nil { Text("Looking at the files…").foregroundStyle(Color.secondaryText) }
+                if model.source == nil || !model.isComplete && rows.isEmpty { Text("Looking at the files…").foregroundStyle(Color.secondaryText) }
                 else if rows.isEmpty { Text("No photo can be renamed.").foregroundStyle(Color.secondaryText) }
             }
         }

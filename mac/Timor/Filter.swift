@@ -29,10 +29,10 @@ struct Filter: Codable, Equatable {
     /// What photos can be sorted into groups by.
     enum Field: String, Codable, CaseIterable, CodingKeyRepresentable {
         case date = "Date", camera = "Camera", lens = "Lens", focalLength = "Focal length", aperture = "Aperture"
-        case shutter = "Shutter speed", iso = "ISO", orientation = "Orientation", folder = "Folder", imported = "Import"
+        case shutter = "Shutter speed", iso = "ISO", orientation = "Orientation", folder = "Folder", town = "Place", imported = "Import"
 
         static let metadata: [Field] = [.date, .camera, .lens, .focalLength, .aperture, .shutter, .iso, .orientation]
-        static let location: [Field] = [.folder, .imported]
+        static let location: [Field] = [.folder, .town, .imported]
     }
 
     /// Photos that fit nothing the file tells.
@@ -79,7 +79,9 @@ struct Filter: Codable, Equatable {
         return counts.map { ($0.key, $0.value) }.sorted { a, b in
             if (a.value == Self.unknown) != (b.value == Self.unknown) { return b.value == Self.unknown }
             let x = order[a.value] ?? 0, y = order[b.value] ?? 0
-            return x != y ? x < y : a.value.localizedStandardCompare(b.value) == .orderedAscending
+            if x != y { return x < y }
+            return (field == .town ? field.shown(a.value).localizedStandardCompare(field.shown(b.value))
+                    : a.value.localizedStandardCompare(b.value)) == .orderedAscending
         }
     }
 
@@ -90,8 +92,8 @@ struct Filter: Codable, Equatable {
         let without: Filter
     }
 
-    /// Each thing that is set, and the filter without it.
-    func parts(_ labelName: (Int) -> String) -> [Part] {
+    /// Each thing that is set, and the filter without it. `label` says a color label in words.
+    func parts(_ label: (Int) -> String) -> [Part] {
         var parts: [Part] = []
         func add(_ id: String, _ words: String, _ remove: (inout Filter) -> Void) {
             var filter = self
@@ -102,7 +104,7 @@ struct Filter: Codable, Equatable {
             add("text", (place == .anywhere ? "" : place.rawValue + ": ") + "“\(text)”") { $0.text = ""; $0.place = .anywhere }
         }
         if stars > 0 { add("stars", stars == 5 ? "5 stars" : stars == 1 ? "At least 1 star" : "At least \(stars) stars") { $0.stars = 0 } }
-        for label in labels.sorted() { add("label\(label)", label == 0 ? "No color label" : "\(labelName(label)) label") { $0.labels.remove(label) } }
+        for color in labels.sorted() { add("label\(color)", label(color)) { $0.labels.remove(color) } }
         if let edited { add("edited", edited ? "Edited" : "Not edited") { $0.edited = nil } }
         if let exported { add("exported", exported ? "Exported" : "Not exported") { $0.exported = nil } }
         for field in Field.allCases {
@@ -171,6 +173,7 @@ extension Filter.Field {
             if p.width == p.height { return "Square" }
             return (p.width > p.height) == (p.orientation < 5) ? "Landscape" : "Portrait"
         case .folder: return p.folder
+        case .town: return p.place.isEmpty ? Filter.unknown : p.place
         case .imported: return "\(Int(p.imported.timeIntervalSince1970))"
         }
     }
@@ -192,8 +195,17 @@ extension Filter.Field {
         case .date: Self.day.date(from: value).map(Self.longDay.string) ?? value
         case .imported: Double(value).map { Self.moment.string(from: Date(timeIntervalSince1970: $0)) } ?? value
         case .folder: (value as NSString).lastPathComponent
+        case .town: Self.town(value)
         default: value
         }
+    }
+
+    /// "NO//Bergen" is "Bergen, Norway", and "US/Ohio/Dayton" is "Dayton, Ohio, United States". A town can have a slash in its name.
+    private static func town(_ value: String) -> String {
+        let parts = value.split(separator: "/", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 3 else { return value }
+        let country = Locale(identifier: "en_US").localizedString(forRegionCode: parts[0]) ?? parts[0]
+        return [parts[2], parts[1], country].filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     static func short(_ v: Double) -> String {
