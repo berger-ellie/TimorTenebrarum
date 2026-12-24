@@ -31,7 +31,7 @@ rpaths=(-Wl,-rpath,$ENGINE_PREFIX/lib/darktable -Wl,-rpath,$DEPS_PREFIX/lib)
 xcrun clang++ -arch arm64 -dynamiclib -install_name @rpath/libtimorbridge.dylib \
   $out/timor_bridge.o $out/adjust.o $out/curves.o $out/library.o $out/lut.o $out/film.o $out/live_scopes.o $out/complete.o $out/previews.o $out/deliver.o $out/border.o $out/metadata.o \
   -o $out/libtimorbridge.dylib $ENGINE_PREFIX/lib/darktable/libdarktable.dylib \
-  -L$DEPS_PREFIX/lib -lglib-2.0 -lgobject-2.0 -lomp -lintl -lcairo -lgtk-3 -lgdk-3 -lpangocairo-1.0 -lpango-1.0 -lsqlite3 -lpng16 -lexiv2 $rpaths
+  -L$DEPS_PREFIX/lib -lglib-2.0 -lgobject-2.0 -lomp -lintl -lcairo -lgtk-3 -lgdk-3 -lpangocairo-1.0 -lpango-1.0 -lsqlite3 -lpng16 -lexiv2 -llcms2 $rpaths
 for test in bridge_test library_test adjust_test curves_test finish_test deliver_test; do
   xcrun clang -arch arm64 -O2 -Wall -Wno-unused-function -Iinclude test/$test.c -o $out/$test -L$out -ltimorbridge -Wl,-rpath,$out
 done

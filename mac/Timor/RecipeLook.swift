@@ -40,7 +40,7 @@ extension EditorRows {
         .focusable(false)
     }
 
-    func slider(_ name: String, _ value: Binding<Int>, _ range: ClosedRange<Int>, unit: String = "") -> some View {
+    @MainActor func slider(_ name: String, _ value: Binding<Int>, _ range: ClosedRange<Int>, unit: String = "") -> some View {
         HStack(spacing: 10) {
             TrackHolder(value: Float(value.wrappedValue), range: Float(range.lowerBound)...Float(range.upperBound), look: .plain, name: name,
                         words: "\(value.wrappedValue)\(unit)", begin: {}, change: { value.wrappedValue = Int($0.rounded()) }, end: {}, hover: {}).frame(height: 18)
