@@ -345,10 +345,16 @@ static void a_photo(const char *path)
       a.curves[TT_HUE_LUM] = (tt_shape){ 3, { 0.05, 0.15, 0.3 }, { -0.8, 0.8, -0.5 } };
     if(c == TT_POINT_COLOR) a.points[0] = (tt_point){ TT_POINT_ON, 0.15, 0.006, 0.006, 40, 20, 40, 100 };
     if(c == TT_GRAY_LAST) a.values[TT_BLACK_AND_WHITE] = 1;
+    if(c == TT_NOISE_BRIGHTNESS || c == TT_NOISE_COLOR) a.values[TT_NOISE] = 100;
+    if(c == TT_SHARP_RADIUS || c == TT_SHARP_THRESHOLD) a.values[TT_SHARPNESS] = 100;
+    if(c == TT_GRAIN_SIZE) a.values[TT_GRAIN] = 100;
+    if(c == TT_VIGNETTE_SIZE || c == TT_VIGNETTE_SOFTNESS) a.values[TT_VIGNETTE] = 100;
+    if(c == TT_LUT_STRENGTH || (c >= TT_FILM_EXPOSURE && c <= TT_PRINT_TINT)) continue; // see finish_test.c
+    if(c == TT_PRESENCE || c == TT_FINISH) a.values[TT_TEXTURE] = a.values[TT_DEHAZE] = a.values[TT_NOISE] = a.values[TT_GRAIN] = 50;
     if(high - low == 1 && start.values[c] == 1) a.values[TT_EXPOSURE] = a.values[TT_SATURATION] = 1, a.values[TT_WHITE_CHOSEN] = 1, a.values[TT_TEMPERATURE] = 9000;
     set(&a);
     tt_frame *without = tt_frame_retain(last);
-    a.values[c] = high - low == 1 ? 1 - start.values[c] : c == TT_PRESERVE_COLOR ? TT_EACH_COLOR : c == TT_TONE || c == TT_GRAY_TONE ? TT_AGX : low + 0.8f * (high - low);
+    a.values[c] = high - low == 1 ? 1 - start.values[c] : c == TT_PRESERVE_COLOR ? TT_EACH_COLOR : c == TT_NOISE_BRIGHTNESS || c == TT_NOISE_COLOR ? 0 : c == TT_TONE || c == TT_GRAY_TONE ? TT_AGX : low + 0.8f * (high - low);
     set(&a);
     CHECK(difference(without, last, &mean) > 0 && mean > 0.0001, "%s changes the picture: %.4f on average", control, mean);
     tt_frame_release(without);
@@ -381,6 +387,7 @@ static void a_photo(const char *path)
   // a place that was picked becomes neutral
   a = start;
   a.values[TT_TONE] = photo.raw ? TT_SMOOTH : TT_AS_IN_FILE;
+  set(&a);
   for(int k = 0; k < 3; k++)
   {
     const float x = 0.25f + 0.25f * k, y = 0.4f + 0.1f * k;
@@ -714,7 +721,10 @@ static void all_scopes(const char *path, const unsigned seed)
   tt_set_view(e, &(tt_view){ 1600, 1000, 1, 0.3f, 0.4f });
   tt_wait(e);
   scopes_copy zoomed = take();
-  CHECK(!memcmp(zoomed.histogram, settled.histogram, sizeof(zoomed.histogram)), "zoomed in they are the same");
+  // haze is only looked for at full size at 100 %
+  float most = 0;
+  for(int c = 0; c < 3; c++) most = fmaxf(most, away(zoomed.histogram, settled.histogram, c));
+  CHECK(most <= (a.values[TT_DEHAZE] ? 0.5f : 0.0f), "zoomed in they are the same: %.2f steps away", most);
   tt_adjust b = a;
   tt_drag_began(e);
   scopes_came = 0;

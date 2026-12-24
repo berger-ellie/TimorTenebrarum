@@ -54,6 +54,9 @@ gboolean adjust_view(adjust_t *a, gboolean hdr, int shown);
 /* What to multiply the values with that the tone curves' modules get now. */
 float adjust_scale(const adjust_t *a);
 
+/* How many pixels of the photo around it can change what a pixel becomes. */
+float adjust_around(const adjust_t *a);
+
 /* The module a part changes, as bridge_module() knows it. It may not be there yet. */
 void adjust_module(const adjust_t *a, const tt_adjust *values, int part, char name[64]);
 

@@ -19,6 +19,7 @@ import QuartzCore
 ///                             [--pictures] [--compare FILE] [--kill]
 ///                             [--adjust] [--adjust-speed] [--adjust-looks PHOTOS [--edges X/Y,X/Y]]
 ///                             [--adjust-many N] [--adjusted FILE] [--adjust-files]
+///                             [--finish] [--finish-speed]
 ///
 /// Keys are events that only this app gets, so it needs no permission from
 /// macOS. OUT_DIR gets report.txt, marks.txt with all marks at the end, and
@@ -249,6 +250,8 @@ final class SelfTest: NSObject {
         if options["--adjust-files"] != nil { await odd() }
         if options["--curves"] != nil { await curving() }
         if options["--curves-speed"] != nil { await curveSpeed() }
+        if options["--finish"] != nil { await finishing() }
+        if options["--finish-speed"] != nil { await finishSpeed() }
         if options["--adjust-speed"] != nil { await adjustSpeed() }
         if let names = options["--adjust-looks"] { await looks(names) }
         if let n = options["--adjust-many"].flatMap({ Int($0) }) { await many(n) }

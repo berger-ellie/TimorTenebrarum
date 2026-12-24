@@ -205,10 +205,12 @@ private struct PanelView: View {
                     switch panel {
                     case .whiteBalance: WhitePanel(editor: editor)
                     case .light: LightPanel(editor: editor)
+                    case .presence: PresencePanel(editor: editor)
                     case .toneCurves: ToneCurvesPanel(editor: editor)
                     case .color: ColorPanel(editor: editor)
                     case .colorCurves: ColorCurvesPanel(editor: editor)
                     case .pointColor: PointColorPanel(editor: editor)
+                    case .finish: FinishPanel(editor: editor)
                     }
                 }
                 .opacity(editor.isOn(panel) || !isReady ? 1 : 0.5)
@@ -221,7 +223,7 @@ private struct PanelView: View {
 }
 
 /// A menu that looks like the other buttons.
-private struct Pick: View {
+struct Pick: View {
     let title: String, items: [(name: String, action: () -> Void)?]
     @Environment(\.isEnabled) private var isEnabled
 
@@ -249,6 +251,28 @@ private struct Pick: View {
         }
         .menuStyle(.button).buttonStyle(Plain()).menuIndicator(.hidden).focusable(false)
         .opacity(isEnabled ? 1 : 0.45)
+    }
+}
+
+/// Settings that few people need, one step deeper.
+struct Deeper<Content: View>: View {
+    @ObservedObject var editor: Editor
+    let detail: Editor.Detail, title: String
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let isOpen = editor.openDetails.contains(detail)
+        Button { if isOpen { editor.openDetails.remove(detail) } else { editor.openDetails.insert(detail) } } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).rotationEffect(.degrees(isOpen ? 90 : 0))
+                Text(title)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(Color.secondaryText).frame(height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title), \(isOpen ? "open" : "closed")")
+        if isOpen { VStack(alignment: .leading, spacing: 8) { content }.padding(.leading, 16) }
     }
 }
 
@@ -303,20 +327,24 @@ private struct LightPanel: View {
 
     var body: some View {
         let isReady = editor.opened != nil, isRaw = editor.opened?.isRaw ?? true
+        // a film has a tone mapping of its own
+        let isFilm = editor.hasFilmTone, hasNone = isReady && (isFilm || tone == Self.inFile)
         let names = (isRaw ? [] : [(value: TT_AS_IN_FILE, name: Self.inFile)]) + Self.tones
         HStack {
-            Text("Tone mapping").opacity(isReady ? 1 : 0.45).help("How the light in the scene is fitted into what a screen or paper can show")
+            Text("Tone mapping").opacity(isReady && !isFilm ? 1 : 0.45).help("How the light in the scene is fitted into what a screen or paper can show")
             Spacer()
             Pick(title: isReady ? tone : "Smooth", items: names.map { tone in
                 (tone.name, { editor.set(editor.toneControl, to: Float(tone.value.rawValue)) })
             })
             .frame(width: 150)
         }
-        .disabled(!isReady)
-        if isReady, tone == Self.inFile { note("This picture was finished before, so it has no tone mapping of ours, and Contrast has nothing to work on. Choose one to use it.") }
+        .disabled(!isReady || isFilm)
+        if isReady, isFilm {
+            note("The film look “\(editor.film?.name ?? "")” takes the place of Tone mapping and Contrast. They come back as they were when you choose None under Detail and finish.")
+        } else if isReady, tone == Self.inFile { note("This picture was finished before, so it has no tone mapping of ours, and Contrast has nothing to work on. Choose one to use it.") }
         ControlSlider(editor: editor, name: "Exposure", control: TT_EXPOSURE, help: "The brightness of everything. One stop is twice or half the light.")
         ControlSlider(editor: editor, name: "Contrast", control: editor.contrastControl, help: "The difference between dark and bright.")
-            .disabled(isReady && tone == Self.inFile).opacity(isReady && tone == Self.inFile ? 0.45 : 1)
+            .disabled(hasNone).opacity(hasNone ? 0.45 : 1)
         ControlSlider(editor: editor, name: "Highlights", control: TT_HIGHLIGHTS, help: "Bright parts, like a sky.")
         ControlSlider(editor: editor, name: "Shadows", control: TT_SHADOWS, help: "Dark parts that still have detail.")
         ControlSlider(editor: editor, name: "Whites", control: TT_WHITES, help: "The very brightest parts.")
@@ -345,22 +373,10 @@ private struct ColorPanel: View {
             .padding(.vertical, 4)
             ControlSlider(editor: editor, name: "Vibrance", control: TT_VIBRANCE, help: "Strengthens weak colors more than strong ones.")
             ControlSlider(editor: editor, name: "Saturation", control: TT_SATURATION, help: "The strength of all colors.")
-            Button { editor.showsRanges.toggle() } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).rotationEffect(.degrees(editor.showsRanges ? 90 : 0))
-                    Text("Where shadows and highlights begin")
-                    Spacer(minLength: 0)
-                }
-                .foregroundStyle(Color.secondaryText).frame(height: 24).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            if editor.showsRanges {
-                VStack(spacing: 8) {
-                    ControlSlider(editor: editor, name: "Middle", control: TT_MIDDLE, help: "The brightness where the Shadows wheel ends and the Highs wheel begins.")
-                    ControlSlider(editor: editor, name: "Reach of the shadows", control: TT_SHADOWS_REACH, help: "How far the Shadows wheel goes into the middle tones.")
-                    ControlSlider(editor: editor, name: "Reach of the highlights", control: TT_HIGHS_REACH, help: "How far the Highs wheel goes into the middle tones.")
-                }
-                .padding(.leading, 16)
+            Deeper(editor: editor, detail: .ranges, title: "Where shadows and highlights begin") {
+                ControlSlider(editor: editor, name: "Middle", control: TT_MIDDLE, help: "The brightness where the Shadows wheel ends and the Highs wheel begins.")
+                ControlSlider(editor: editor, name: "Reach of the shadows", control: TT_SHADOWS_REACH, help: "How far the Shadows wheel goes into the middle tones.")
+                ControlSlider(editor: editor, name: "Reach of the highlights", control: TT_HIGHS_REACH, help: "How far the Highs wheel goes into the middle tones.")
             }
         }
     }

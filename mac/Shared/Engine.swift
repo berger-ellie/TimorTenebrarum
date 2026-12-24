@@ -141,19 +141,56 @@ struct Adjust: Equatable {
         set { withUnsafeMutableBytes(of: &raw) { $0.storeBytes(of: newValue, toByteOffset: Self.points + k * MemoryLayout<tt_point>.stride, as: tt_point.self) } }
     }
 
+    /// The engine's name for a look from a file, or "" for none.
+    var lut: String {
+        get { text(raw.lut) }
+        set { write(newValue, to: &raw.lut) }
+    }
+    /// The film's and the paper's id, or "" for none and for the film's usual paper.
+    var film: String {
+        get { text(raw.film) }
+        set { write(newValue, to: &raw.film) }
+    }
+    var paper: String {
+        get { text(raw.paper) }
+        set { write(newValue, to: &raw.paper) }
+    }
+
     static let mostPoints = Int(TT_CURVE_POINTS), mostColors = Int(TT_POINTS)
     private static let curves = MemoryLayout<tt_adjust>.offset(of: \.curves)!, points = MemoryLayout<tt_adjust>.offset(of: \.points)!
 
     static func == (a: Adjust, b: Adjust) -> Bool {
         (0..<TT_CONTROLS.rawValue).allSatisfy { a[tt_control($0)] == b[tt_control($0)] }
             && (0..<TT_CURVES.rawValue).allSatisfy { a[tt_curve($0)] == b[tt_curve($0)] }
-            && (0..<mostColors).allSatisfy { a[point: $0] == b[point: $0] }
+            && (0..<mostColors).allSatisfy { a[point: $0] == b[point: $0] } && a.lut == b.lut && a.film == b.film && a.paper == b.paper
     }
 
     static func range(_ control: tt_control) -> ClosedRange<Float> {
         var low: Float = 0, high: Float = 0
         _ = tt_control_name(control, &low, &high)
         return low...high
+    }
+}
+
+/// C keeps a text as a row of bytes that ends with 0.
+private func text<Bytes>(_ bytes: Bytes) -> String {
+    withUnsafeBytes(of: bytes) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+}
+private func write<Bytes>(_ text: String, to bytes: inout Bytes) {
+    withUnsafeMutableBytes(of: &bytes) { bytes in
+        bytes.initializeMemory(as: UInt8.self, repeating: 0)
+        bytes.copyBytes(from: text.utf8.prefix(bytes.count - 1))
+    }
+}
+
+/// A film, or a paper that films are printed on.
+struct Stock: Equatable {
+    let id: String, name: String
+    let isPaper: Bool, isSlide: Bool, isGray: Bool
+
+    fileprivate init(_ raw: tt_stock) {
+        (id, name) = (text(raw.id), text(raw.name))
+        (isPaper, isSlide, isGray) = (raw.paper, raw.slide, raw.gray)
     }
 }
 
@@ -344,12 +381,37 @@ final class Engine {
         var raw = adjust.raw
         return handle.map { tt_set_adjust($0, photo, &raw) } ?? 0
     }
+    /// Keep a copy of a .cube or .png file. Returns its name for Adjust, or why it can't be used.
+    func addLUT(_ file: String) -> (name: String, problem: String?) {
+        var adjust = Adjust()
+        guard let handle else { return ("", nil) }
+        let problem = withUnsafeMutableBytes(of: &adjust.raw.lut) { tt_add_lut(handle, file, $0.baseAddress!.assumingMemoryBound(to: CChar.self)) }
+        return (adjust.lut, problem.map { String(cString: $0) })
+    }
+    func hasLUT(_ name: String) -> Bool { handle.map { tt_has_lut($0, name) } ?? false }
+    /// All the copies.
+    var luts: [String] {
+        guard let handle else { return [] }
+        var adjust = Adjust(), names: [String] = []
+        while withUnsafeMutableBytes(of: &adjust.raw.lut, { tt_lut(handle, Int32(names.count), $0.baseAddress!.assumingMemoryBound(to: CChar.self)) }) {
+            names.append(adjust.lut)
+        }
+        return names
+    }
+    /// The films and papers that there is data for, in the order to show them in.
+    var stocks: [Stock] {
+        guard let handle else { return [] }
+        return (0...).lazy.map { tt_film(handle, $0) }.prefix { $0 != nil }.map { Stock($0!.pointee) }
+    }
+    /// What this film is printed on if nothing else is chosen.
+    func usualPaper(of film: String) -> Stock? { handle.flatMap { tt_film_paper($0, film) }.map { Stock($0.pointee) } }
     /// What will probably move next.
     func focus(_ part: Part) { handle.map { tt_focus_control($0, part.number) } }
     enum Part {
         case control(tt_control), curve(tt_curve)
         case point(Int) // what a point color does
         case range(Int) // and to which colors
+        case lut, film, paper
 
         fileprivate var number: Int32 {
             let curves = Int32(TT_CONTROLS.rawValue), points = curves + Int32(TT_CURVES.rawValue)
@@ -358,6 +420,9 @@ final class Engine {
             case .curve(let curve): curves + Int32(curve.rawValue)
             case .point(let k): points + Int32(k)
             case .range(let k): points + TT_POINTS + Int32(k)
+            case .lut: points + 2 * TT_POINTS
+            case .film: points + 2 * TT_POINTS + 1
+            case .paper: points + 2 * TT_POINTS + 2
             }
         }
     }

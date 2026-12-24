@@ -1,0 +1,114 @@
+Haze removal and grain that look in the view as they will in the export.
+
+Why: haze removal finds the haziest part of the image it gets and goes by that. An
+export gets the whole image; a view at 100 % only has a part of it and looked very
+different, by up to 54 of 256 steps in our tests. darktable's window takes the values
+from its small preview, which a program without that window does not have, and which
+are only about right. The grain's pattern depended on the width of what is shown.
+
+- A program can let a module's data pointer lead to the haze values for the whole
+  image. They are used if they are known, and otherwise calculated and left there.
+- While a view is rendered (gui_attached), the grain's pattern goes by the width of
+  the whole image, as in an export.
+
+Exports set neither and are identical.
+
+diff --git a/src/iop/grain.c b/src/iop/grain.c
+index 13ffc2327..733372938 100644
+--- a/src/iop/grain.c
++++ b/src/iop/grain.c
+@@ -447,6 +447,14 @@ static unsigned int _hash_string(char *str)
+   return hash;
+ }
+ 
++// what is shown can be a part of the image or a small version of it, and must have the same
++// grain as the image will have when it is exported
++static int _pattern_width(const dt_dev_pixelpipe_iop_t *piece,
++                          const dt_iop_roi_t *const roi_out)
++{
++  return piece->module->dev->gui_attached ? piece->buf_out.width : roi_out->width;
++}
++
+ void process(dt_iop_module_t *self,
+              dt_dev_pixelpipe_iop_t *piece,
+              const void *const ivoid,
+@@ -462,7 +470,7 @@ void process(dt_iop_module_t *self,
+   dt_iop_grain_data_t *data = piece->data;
+ 
+   const unsigned int hash =
+-    _hash_string(piece->pipe->image.filename) % (int)fmax(roi_out->width * 0.3, 1.0);
++    _hash_string(piece->pipe->image.filename) % (int)fmax(_pattern_width(piece, roi_out) * 0.3, 1.0);
+ 
+   const gboolean fastmode = dt_pipe_is_fast(piece->pipe);
+   // Apply grain to image
+@@ -552,7 +560,7 @@ static int _noise_coords(const dt_dev_pixelpipe_iop_t *piece,
+ 
+   // the same world space coordinates as process(), see there
+   const unsigned int hash =
+-    _hash_string(piece->pipe->image.filename) % (int)fmax(roi_out->width * 0.3, 1.0);
++    _hash_string(piece->pipe->image.filename) % (int)fmax(_pattern_width(piece, roi_out) * 0.3, 1.0);
+   const gboolean fastmode = dt_pipe_is_fast(piece->pipe);
+   const double wd = fminf(piece->buf_in.width, piece->buf_in.height);
+   const double zoom = (1.0 + 8 * data->scale / 100) / 800.0;
+diff --git a/src/iop/hazeremoval.c b/src/iop/hazeremoval.c
+index 67f363a98..d58f51627 100644
+--- a/src/iop/hazeremoval.c
++++ b/src/iop/hazeremoval.c
+@@ -575,6 +575,27 @@ static float _ambient_light(const const_rgb_image img,
+     : logf(FLT_MAX) / 2; // return the maximal depth
+ }
+ 
++/*  A program that shows a part of the image without darktable's own interface has no
++    preview pipe to take A0 and distance_max from. It can let self->data point to four
++    floats with these values for the whole image. While they are NAN the next pipe
++    calculates them and leaves them there. Nobody else sets self->data.
++*/
++static void _recall_whole(const dt_iop_module_t *self, rgb_pixel *A0, float *distance_max)
++{
++  const float *const whole = self->data;
++  if(!whole || !dt_isnan(*distance_max)) return;
++  for(int c = 0; c < 3; c++) (*A0)[c] = whole[c];
++  *distance_max = whole[3];
++}
++
++static void _keep_whole(dt_iop_module_t *self, const rgb_pixel A0, const float distance_max)
++{
++  float *const whole = self->data;
++  if(!whole) return;
++  for(int c = 0; c < 3; c++) whole[c] = A0[c];
++  whole[3] = distance_max;
++}
++
+ void process(dt_iop_module_t *self,
+              dt_dev_pixelpipe_iop_t *piece,
+              const void *const ivoid,
+@@ -660,10 +681,14 @@ void process(dt_iop_module_t *self,
+   if(dt_pipe_is_image(piece->pipe) && !hq)
+     dt_control_log(_("inconsistent output"));
+ 
++  _recall_whole(self, &A0, &distance_max);
++
+   // In all other cases we calculate distance_max and A0 here.
+   if(dt_isnan(distance_max))
+     distance_max = _ambient_light(img_in, w1, &A0, compatibility_mode);
+ 
++  _keep_whole(self, A0, distance_max);
++
+   if(storing)
+   {
+     dt_hash_t hash = dt_dev_hash_plus(self->dev, piece->pipe,
+@@ -1110,10 +1135,14 @@ int process_cl(dt_iop_module_t *self,
+   if(dt_pipe_is_image(piece->pipe) && !hq)
+     dt_control_log(_("inconsistent output"));
+ 
++  _recall_whole(self, &A0, &distance_max);
++
+   // In all other cases we calculate distance_max and A0 here.
+   if(dt_isnan(distance_max))
+     distance_max = _ambient_light_cl(self, devid, img_in, w1, &A0, compatibility_mode);
+ 
++  _keep_whole(self, A0, distance_max);
++
+   if(storing)
+   {
+     dt_hash_t hash = dt_dev_hash_plus(self->dev, piece->pipe,

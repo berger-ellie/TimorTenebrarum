@@ -108,11 +108,16 @@ extension SelfTest {
         ("Shadows: brightness", TT_SHADOWS_BRIGHTNESS, 30), ("Mids: brightness", TT_MIDS_BRIGHTNESS, -25),
         ("Highs: brightness", TT_HIGHS_BRIGHTNESS, 25), ("Overall: brightness", TT_OVERALL_BRIGHTNESS, 20),
         ("Vibrance", TT_VIBRANCE, 50), ("Saturation", TT_SATURATION, -30), ("Middle", TT_MIDDLE, 1),
-        ("Reach of the shadows", TT_SHADOWS_REACH, 40), ("Reach of the highlights", TT_HIGHS_REACH, -40)]
+        ("Reach of the shadows", TT_SHADOWS_REACH, 40), ("Reach of the highlights", TT_HIGHS_REACH, -40),
+        ("Texture", TT_TEXTURE, 60), ("Clarity", TT_CLARITY, 50), ("Dehaze", TT_DEHAZE, 40), ("Noise reduction", TT_NOISE, 60),
+        ("Noise reduction: brightness", TT_NOISE_BRIGHTNESS, 40), ("Noise reduction: color", TT_NOISE_COLOR, 70),
+        ("Sharpening", TT_SHARPNESS, 50), ("Width of the edges", TT_SHARP_RADIUS, 3), ("Leave out weak edges", TT_SHARP_THRESHOLD, 30),
+        ("Grain: amount", TT_GRAIN, 40), ("Grain: size", TT_GRAIN_SIZE, 70), ("Vignette: amount", TT_VIGNETTE, 60),
+        ("Vignette: size", TT_VIGNETTE_SIZE, 70), ("Vignette: softness", TT_VIGNETTE_SOFTNESS, 30)]
 
     func openEverything() async {
         editor.openPanels = Set(Editor.Panel.allCases)
-        editor.showsRanges = true
+        editor.openDetails = [.ranges, .noise, .sharpness]
         editor.showsStrip = true
         if editor.isGray { editor.setGray(false) }
         await pause(0.2)
@@ -721,6 +726,10 @@ extension SelfTest {
             for name in ["Exposure", "Shadows", "Vibrance"] {
                 if let track = track(name) { await drag(track, to: name == "Exposure" ? Float(k % 5) * 0.4 - 0.8 : Float(k % 7) * 12 - 30, steps: 6) }
             }
+            // and the heavier ones in turn
+            let heavy = ["Clarity", "Dehaze", "Noise reduction", "Sharpening", "Grain: amount"][k % 5]
+            if let track = track(heavy) { await drag(track, to: Float(20 + k % 6 * 10), steps: 6) }
+            if k % 4 == 1, let film = editor.films.dropFirst(k % max(editor.films.count, 1)).first { editor.useFilm(film) }
             if k % 2 == 0 { await someCurves(k) }
             if k % 5 == 2 { press("z"); _ = await ready(8); press("z") }
             if (k + 1) % 10 == 0 { say("  after \(k + 1) photos: \(memory())") }
@@ -754,6 +763,17 @@ extension SelfTest {
                 let p = editor.adjust[point: k]
                 return " \(p.state),\(p.hue),\(p.chroma),\(p.lightness),\(p.turn),\(p.saturation),\(p.light),\(p.range)"
             }.joined()
+            + " lut:" + editor.adjust.lut.replacingOccurrences(of: " ", with: "_")
+            + " film:" + editor.adjust.film + "/" + editor.adjust.paper
+    }
+
+    /// The parts of such a line. Earlier versions wrote less: fewer numbers, no LUT, no film, and the first one no curves.
+    private func parts(_ line: String) -> (numbers: [String], curves: [String], looks: [String]) {
+        var all = line.split(separator: " ", omittingEmptySubsequences: false).dropFirst().map(String.init)
+        let film = all.last?.hasPrefix("film:") ?? false ? all.removeLast() : "film:/"
+        let lut = all.last?.hasPrefix("lut:") ?? false ? all.removeLast() : "lut:"
+        let curves = all.last?.contains(",") ?? false ? Array(all.suffix(Curve.allCases.count + Adjust.mostColors)) : []
+        return (Array(all.dropLast(curves.count)), curves, [lut, film])
     }
 
     func afterRestart(_ file: String) async {
@@ -766,19 +786,16 @@ extension SelfTest {
             library.select(photo.id); await settle()
             _ = await ready()
             // an earlier version knew fewer settings: they come first, and the others are as in a new photo
-            let old = wanted.split(separator: " "), new = line().split(separator: " ")
-            let isNew = old.count > Int(TT_CONTROLS.rawValue)
+            let old = parts(wanted)
+            var new = parts(line())
             // the first version with curves had only one way to preserve color. A photo with no
             // RGB curve, for which it means nothing, gets today's; all others must still have theirs
-            var now = line()
-            let preserve = Int(TT_PRESERVE_COLOR.rawValue) + 1
-            if isNew, old[preserve] == "1.0", new[preserve] == "2.0", editor.adjust[TT_CURVE_RGB].isEmpty {
-                var parts = now.split(separator: " ", omittingEmptySubsequences: false)
-                parts[preserve] = "1.0"
-                now = parts.joined(separator: " ")
-            }
-            let same = isNew ? now == wanted : new.starts(with: old) && Curve.allCases.allSatisfy { editor.adjust[$0.raw].isEmpty }
-                && editor.colors.isEmpty && editor.adjust[TT_GRAY_LAST] == 0
+            let preserve = Int(TT_PRESERVE_COLOR.rawValue)
+            if old.numbers.count > preserve, old.numbers[preserve] == "1.0", new.numbers[preserve] == "2.0", editor.adjust[TT_CURVE_RGB].isEmpty { new.numbers[preserve] = "1.0" }
+            let start = editor.opened?.start ?? Adjust()
+            let same = new.numbers.starts(with: old.numbers) && new.looks == old.looks
+                && (old.numbers.count..<Int(TT_CONTROLS.rawValue)).allSatisfy { editor.adjust[tt_control(UInt32($0))] == start[tt_control(UInt32($0))] }
+                && (old.curves.isEmpty ? Curve.allCases.allSatisfy { editor.adjust[$0.raw].isEmpty } && editor.colors.isEmpty : new.curves == old.curves)
             if photo.edited, same { good += 1 } else { say("  other than before: \(line()) instead of \(wanted)") }
         }
         check("all \(lines.count) edited photos have their numbers from before", good == lines.count && good > 0 && library.photos.filter(\.edited).count == good)
@@ -793,8 +810,16 @@ extension SelfTest {
             library.select(library.photo(at: k).id)
             await go(.adjust); _ = await ready()
             await openEverything()
-            for (name, _, to) in [Self.sliders[k - 2], Self.sliders[k]] { if let track = track(name) { await drag(track, to: to) } }
+            for (name, _, to) in [Self.sliders[k - 2], Self.sliders[k], Self.sliders[k + 13], Self.sliders[k + 18]] { if let track = track(name) { await drag(track, to: to) } }
             await someCurves(k)
+            if k == 4, let film = editor.films.first(where: { !$0.isSlide }) {
+                editor.useFilm(film); editor.usePaper(editor.papers.last); await settle()
+                check("a film", editor.adjust.film == film.id && !editor.adjust.paper.isEmpty)
+            }
+            if k == 5, let file = writeLUT("Written before the restart") {
+                editor.addLUT(file)
+                check("a LUT", await wait(5) { !editor.adjust.lut.isEmpty })
+            }
         }
         await writeEdits()
         library.select(library.photo(at: 5).id); _ = await ready()
