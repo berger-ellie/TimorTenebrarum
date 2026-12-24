@@ -61,6 +61,9 @@ final class Editor: ObservableObject {
     enum Detail { case ranges, noise, sharpness, film, perspective, lens }
     /// Why the last file was no LUT, until another one is chosen.
     @Published private(set) var lutProblem: String?
+    /// Those that fit the camera of the open photo, once somebody has asked.
+    @Published var isChoosingLens = false { didSet { if isChoosingLens { findLenses() } } }
+    @Published private(set) var lenses: (camera: String, all: [Lens])?
     /// The copy of this photo's LUT is gone.
     @Published private(set) var isLUTMissing = false
     /// The films there is data for, and the papers to print them on.
@@ -365,6 +368,7 @@ final class Editor: ObservableObject {
         hoverRange(nil)
         notice = nil
         lutProblem = nil
+        isChoosingLens = false
         setOriginal(false)
         showsOriginal = false
     }
@@ -422,6 +426,7 @@ final class Editor: ObservableObject {
         for control in panel.controls where panel != .color || Self.gray.contains(control) == isGray { new[control] = start[control] }
         for curve in panel.curves where !isGray || Curve.grays.contains(curve) { new[curve.raw] = start[curve.raw] }
         if panel == .finish { (new.lut, new.film, new.paper) = (start.lut, start.film, start.paper) }
+        if panel == .frame { new.lens = start.lens }
         if panel == .pointColor { for k in 0..<Adjust.mostColors { new[point: k] = start[point: k] } }
         new[panel.power] = 1
         if panel == .light { // the one for black and white or the one for color, whichever shows
@@ -583,7 +588,7 @@ final class Editor: ObservableObject {
         crop?.refresh()
     }
 
-    private static let ways = [TT_FRAME, TT_LENS, TT_TURN, TT_STRAIGHTEN, TT_VERTICAL, TT_HORIZONTAL]
+    private static let ways = [TT_FRAME, TT_LENS, TT_LENS_FOCAL, TT_TURN, TT_STRAIGHTEN, TT_VERTICAL, TT_HORIZONTAL]
 
     /// Where the crop is in the picture with this change.
     func outline(at change: UInt64) -> Outline? {
@@ -929,6 +934,31 @@ final class Editor: ObservableObject {
         if missing != isLUTMissing { isLUTMissing = missing }
     }
 
+    // MARK: the lens
+
+    /// Ask for the lenses that fit the open photo. They come a moment later.
+    func findLenses() {
+        guard let opened, lenses?.camera != opened.camera else { return }
+        lenses = nil
+        let engine = engine
+        Task { [weak self] in
+            let all = await Task.detached { engine.lenses(for: opened.id) }.value
+            guard let self, self.opened?.camera == opened.camera else { return }
+            lenses = (opened.camera, all)
+        }
+    }
+
+    /// Correct the photo as one that was taken with this lens, or with nil as the file says.
+    func useLens(_ lens: Lens?) {
+        change {
+            $0.lens = lens?.id ?? ""
+            $0[TT_LENS] = lens == nil ? opened?.start[TT_LENS] ?? 0 : 1
+            // a zoom could have been at any length
+            $0[TT_LENS_FOCAL] = lens.map { $0.zooms && (opened?.focalLength ?? 0) <= 0 ? $0.lengths.lowerBound : 0 } ?? 0
+            if lens != nil { $0[TT_FRAME] = 1 }
+        }
+    }
+
     // MARK: film
 
     /// The photo's film. One that there is no data for changes nothing.
@@ -990,7 +1020,7 @@ extension Editor.Panel {
     /// All that Reset sets back.
     var controls: [tt_control] {
         switch self {
-        case .frame: [TT_LENS, TT_TURN, TT_STRAIGHTEN, TT_VERTICAL, TT_HORIZONTAL, TT_CROP_SHAPE, TT_SHAPE_WIDTH, TT_SHAPE_HEIGHT,
+        case .frame: [TT_LENS, TT_LENS_FOCAL, TT_TURN, TT_STRAIGHTEN, TT_VERTICAL, TT_HORIZONTAL, TT_CROP_SHAPE, TT_SHAPE_WIDTH, TT_SHAPE_HEIGHT,
                       TT_CROP_ASPECT, TT_CROP_SIZE, TT_CROP_X, TT_CROP_Y]
         case .whiteBalance: [TT_WHITE_CHOSEN, TT_TEMPERATURE, TT_TINT]
         case .light: [TT_EXPOSURE, TT_HIGHLIGHTS, TT_SHADOWS, TT_WHITES, TT_BLACKS]

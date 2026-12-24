@@ -255,6 +255,7 @@ final class SelfTest: NSObject {
         if options["--curves-speed"] != nil { await curveSpeed() }
         if options["--finish"] != nil { await finishing() }
         if options["--frame"] != nil { await framing() }
+        if options["--lens"] != nil { await choosingLens() }
         if options["--looks"] != nil { await pastingLooks() }
         if let n = options["--looks-many"].flatMap({ Int($0) }) { await pastingToMany(n) }
         if options["--finish-speed"] != nil { await finishSpeed() }

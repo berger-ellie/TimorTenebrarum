@@ -158,6 +158,7 @@ typedef enum tt_control {
 
   TT_FRAME,                // the switch of Frame, see below
   TT_LENS,                 // 1: what is known about the lens is corrected
+  TT_LENS_FOCAL,           // mm, for a lens that was chosen, or 0: what the file says
   TT_TURN,                 // which way up, see tt_turn()
   TT_STRAIGHTEN,           // -45 to 45 degrees, to the right
   TT_VERTICAL, TT_HORIZONTAL, // perspective: more than 0 makes the top wider, or the left side higher
@@ -229,6 +230,7 @@ typedef struct tt_adjust {
   // and its contrast, whose values stay as they are for when it is taken out again
   char film[TT_STOCK];
   char paper[TT_STOCK];    // "" for the one the film is usually printed on
+  char lens[TT_NAME];      // the id of a tt_lens that was chosen, or "" for what the file says
 } tt_adjust;
 
 /* A part of the adjustments: a tt_control, or one of these. */
@@ -238,7 +240,8 @@ typedef struct tt_adjust {
 #define TT_PART_LUT TT_PART_RANGE(TT_POINTS) // which one
 #define TT_PART_FILM (TT_PART_LUT + 1)
 #define TT_PART_PAPER (TT_PART_LUT + 2)
-#define TT_PARTS (TT_PART_LUT + 3)
+#define TT_PART_LENS (TT_PART_LUT + 3)
+#define TT_PARTS (TT_PART_LUT + 4)
 
 /* ---- Frame. The three numbers of the crop and its shape are a wish: what is kept is
  * the largest crop of that shape, up to the wished size, without any empty corners
@@ -288,6 +291,14 @@ typedef enum tt_lens_state {
   TT_LENS_IN_FILE          // the camera has written into the file what to correct
 } tt_lens_state;
 
+/* A lens to choose if the file does not say which one it was. */
+typedef struct tt_lens {
+  const char *id;          // for tt_adjust
+  const char *maker, *model;
+  float shortest, longest; // mm; the same if it does not zoom
+  bool adapter;            // it is not made for this camera's mount
+} tt_lens;
+
 /* The panels that adjustments belong to. */
 typedef enum tt_panel {
   TT_PANEL_FRAME, TT_PANEL_WHITE_BALANCE, TT_PANEL_LIGHT, TT_PANEL_PRESENCE, TT_PANEL_TONE_CURVES,
@@ -326,6 +337,7 @@ typedef struct tt_photo {
   tt_sheet sheet;
   tt_lens_state lens;
   const char *lens_name;   // "" if it is not told
+  float focal_length, aperture; // 0 if they are not told
   tt_adjust adjust;        // as it is now
   tt_adjust start;         // what the photo looks like without any changes
 } tt_photo;
@@ -509,6 +521,10 @@ void tt_xy_to_white(float x, float y, float *temperature, float *tint);
 /* A look from a .cube or .png file. The engine keeps a copy in its own folder and gives
  * it a name for tt_adjust, which ends with the file's own name after a "/". Returns
  * NULL, or in plain words why the file can't be used. Any thread. */
+/* All lenses that there is data for and that fit this photo's camera, or by an adapter one
+ * with a sensor of its size. Everything is only valid during the call of each. */
+void tt_lenses(tt_engine *engine, int32_t photo, void (*each)(void *context, const tt_lens *lens), void *context);
+
 const char *tt_add_lut(tt_engine *engine, const char *path, char name[TT_NAME]);
 bool tt_has_lut(tt_engine *engine, const char *name); // or has the copy been deleted?
 bool tt_lut(tt_engine *engine, int number, char name[TT_NAME]); // all there are, from 0 on

@@ -302,16 +302,16 @@ struct FramePanel: View {
 }
 
 /// Straight lines, even brightness and no colored edges, for the lens the photo was taken with.
-private struct LensPart: View {
+struct LensPart: View {
     @ObservedObject var editor: Editor
 
     var body: some View {
         if let opened = editor.opened {
-            let canCorrect = opened.lens == TT_LENS_KNOWN || opened.lens == TT_LENS_IN_FILE
-            if canCorrect {
+            let isKnown = opened.lens == TT_LENS_KNOWN || opened.lens == TT_LENS_IN_FILE
+            if isKnown || !editor.adjust.lens.isEmpty {
                 Choice(values: [(true, "On"), (false, "Off")], selected: editor.adjust[TT_LENS] != 0, width: 60) { editor.set(TT_LENS, to: $0 ? 1 : 0) }
             }
-            note(words(opened))
+            if isKnown { note(words(opened)) } else { ChosenLens(editor: editor, opened: opened, words: words(opened)).id(opened.id) }
         }
     }
 
@@ -320,8 +320,92 @@ private struct LensPart: View {
         return switch photo.lens {
         case TT_LENS_KNOWN: "Lens found: \(name). It straightens bent lines and evens out dark corners and colored edges."
         case TT_LENS_IN_FILE: "\(name.isEmpty ? "The camera" : "Lens found: \(name). The camera") has written into the file what to correct."
-        case TT_LENS_UNKNOWN: "No data for this lens was found: \(name). So there is nothing to correct."
-        default: "The file does not say which lens was used, so none was found."
+        case TT_LENS_UNKNOWN: "No data for this lens was found: \(name). If it is in the list under another name, you can choose it."
+        default: "No lens was found, as the file does not say which one it was. You can choose it."
         }
+    }
+}
+
+/// For a file that does not say what is needed.
+private struct ChosenLens: View {
+    @ObservedObject var editor: Editor
+    let opened: OpenPhoto, words: String
+    @State private var search = ""
+
+    var body: some View {
+        let id = editor.adjust.lens, lens = editor.lenses?.all.first { $0.id == id }
+        Group {
+            if id.isEmpty { note(words) } else { chosen(id, lens) }
+            HStack(spacing: 6) {
+                Button(editor.isChoosingLens ? "Close the list" : id.isEmpty ? "Choose lens" : "Choose another") { editor.isChoosingLens.toggle() }
+                    .buttonStyle(SmallButton(isOn: editor.isChoosingLens))
+                if !id.isEmpty { Button("No lens") { editor.useLens(nil) }.buttonStyle(SmallButton()).help("Back to no correction") }
+            }
+            if editor.isChoosingLens { list }
+        }
+        .onAppear { editor.findLenses() }
+        .onChange(of: editor.isChoosingLens) { search = "" }
+    }
+
+    @ViewBuilder private func chosen(_ id: String, _ lens: Lens?) -> some View {
+        let parts = id.split(separator: "|", maxSplits: 1).map(String.init)
+        note("Chosen by you: \(lens.map { "\($0.maker) \($0.name)" } ?? parts.last ?? id)")
+        if editor.lenses != nil, lens == nil { note("There is no data for it here, so nothing is corrected.") }
+        if let lens, lens.zooms, opened.focalLength <= 0 {
+            HStack {
+                Text("Focal length")
+                Spacer()
+                NumberField(value: editor.adjust[TT_LENS_FOCAL], format: .millimeters, name: "Focal length") {
+                    editor.set(TT_LENS_FOCAL, to: min(max($0, lens.lengths.lowerBound), lens.lengths.upperBound))
+                }
+                .frame(width: 70, height: 18).padding(.horizontal, 6).frame(height: 26)
+                .background(RoundedRectangle(cornerRadius: 5).fill(Color.window))
+            }
+            note("The file does not tell it. This lens goes from \(NumberFormat.ratio.text(lens.lengths.lowerBound)) to \(NumberFormat.millimeters.text(lens.lengths.upperBound)).")
+        }
+        if opened.aperture <= 0 { note("The file does not tell the aperture either, so dark corners stay as they are.") }
+    }
+
+    private var list: some View {
+        let found = editor.lenses?.all.filter { $0.matches(search) } ?? []
+        return VStack(alignment: .leading, spacing: 6) {
+            Entry(words: "Search maker or model", text: $search, commit: { if found.count == 1 { use(found[0]) } }, cancel: { editor.isChoosingLens = false })
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if editor.lenses == nil { note("Looking for lenses…").padding(8) }
+                    else if found.isEmpty { note("No lens with these words.").padding(8) }
+                    let own = found.filter { !$0.needsAdapter }, others = found.filter(\.needsAdapter)
+                    if !own.isEmpty { group("For this camera", own) }
+                    if !others.isEmpty { group("With an adapter", others) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(height: 240)
+            .background(RoundedRectangle(cornerRadius: 5).fill(Color.window))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color(nsColor: Look.color(0x4c4c4c))))
+        }
+    }
+
+    @ViewBuilder private func group(_ title: String, _ lenses: [Lens]) -> some View {
+        Text(title).font(.system(size: 12, weight: .semibold)).padding(.horizontal, 8).padding(.top, 8)
+        ForEach(lenses.indices, id: \.self) { k in
+            let lens = lenses[k]
+            if k == 0 || lenses[k - 1].maker != lens.maker {
+                Text(lens.maker).font(.system(size: 11)).foregroundStyle(Color.secondaryText).padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 2)
+            }
+            let isOn = lens.id == editor.adjust.lens
+            Button { use(lens) } label: {
+                Text(lens.name).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(isOn ? Color.window : .primaryText)
+                    .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+                    .background(isOn ? Color.secondaryText : .clear).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).help("\(lens.maker) \(lens.name)").accessibilityAddTraits(isOn ? .isSelected : [])
+        }
+    }
+
+    private func use(_ lens: Lens) {
+        editor.useLens(lens)
+        editor.isChoosingLens = false
     }
 }

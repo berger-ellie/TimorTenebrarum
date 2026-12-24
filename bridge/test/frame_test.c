@@ -12,6 +12,8 @@
  *   numbers       only the numbers: crops, handles, shapes, turning and level lines, many at random
  *   sizes PHOTO   whether the engine's pictures have the size that the numbers say, and show that part
  *   lens PHOTO... what is known about each photo's lens, and if correcting it changes anything
+ *   choose PHOTO... all lenses that can be chosen for a photo, and what some of them do; one that the
+ *                 engine finds by itself has to do the same if it is chosen
  *   paste PHOTO...  the look of the first one for the others, back, again, stopped, and reset
  */
 
@@ -277,6 +279,103 @@ static void lens(const char *path)
   tt_frame_release(first);
 }
 
+static struct { int count, adapters; char id[4000][TT_NAME]; float shortest[4000], longest[4000]; } lenses;
+
+static void on_lens(void *c, const tt_lens *lens)
+{
+  if(lenses.count >= 4000) return;
+  if(verbose) printf("    %s, %s, %g-%g\n", lens->maker, lens->model, lens->shortest, lens->longest);
+  CHECK(*lens->maker && *lens->model, "“%s” has no name", lens->id);
+  CHECK(lens->shortest > 0 && lens->longest >= lens->shortest, "“%s”: %g to %g mm", lens->id, lens->shortest, lens->longest);
+  strcpy(lenses.id[lenses.count], lens->id);
+  lenses.shortest[lenses.count] = lens->shortest;
+  lenses.longest[lenses.count++] = lens->longest;
+  lenses.adapters += lens->adapter;
+}
+
+static void choose(const char *path)
+{
+  if(!open_photo(path)) { failures++; return; }
+  const char *name = strrchr(path, '/') + 1;
+  const int32_t id = photo.id;
+  const tt_lens_state state = photo.lens;
+  const float focal = photo.focal_length;
+  const tt_adjust start = photo.start;
+  char own[TT_NAME];
+  snprintf(own, sizeof(own), "%s", photo.lens_name);
+  tt_set_view(e, &(tt_view){ 1200, 900, 0, 0.5, 0.5 });
+  tt_wait(e);
+  lenses.count = lenses.adapters = 0;
+  double began = now_ms();
+  tt_lenses(e, id, on_lens, NULL);
+  printf("  %s: %d lenses in %.0f ms, %d with an adapter, %g mm, f/%g\n", name, lenses.count, now_ms() - began, lenses.adapters, focal, photo.aperture);
+
+  tt_adjust a = start;
+  a.values[TT_LENS] = 0;
+  set(&a);
+  tt_frame *off = tt_frame_retain(last);
+  if(state == TT_LENS_KNOWN && start.values[TT_LENS] == 1)
+  {
+    set(&start);
+    tt_frame *found = tt_frame_retain(last);
+    int same = 0;
+    for(int k = 0; k < lenses.count && !same; k++)
+    {
+      const char *model = strchr(lenses.id[k], '|') + 1;
+      if(strcasecmp(model, own)) continue;
+      same++;
+      a = start;
+      strcpy(a.lens, lenses.id[k]);
+      set(&a);
+      double mean = 0;
+      const double most = difference(found, last, &mean);
+      CHECK(most < 1e-4, "“%s” chosen is not what was found: %g", a.lens, most);
+    }
+    printf("    the one that was found: %s\n", same ? "compared" : "has another name in the list");
+    tt_frame_release(found);
+  }
+  int does = 0, tried = 0;
+  double slowest = 0;
+  for(int n = 0; n < 12 && lenses.count; n++, tried++)
+  {
+    const int k = lrand48() % lenses.count;
+    a = start;
+    a.values[TT_LENS] = 1;
+    if(focal <= 0 || focal < lenses.shortest[k] || focal > lenses.longest[k]) a.values[TT_LENS_FOCAL] = lenses.shortest[k];
+    strcpy(a.lens, lenses.id[k]);
+    began = now_ms();
+    set(&a);
+    slowest = fmax(slowest, now_ms() - began);
+    double mean = 0;
+    difference(off, last, &mean);
+    does += mean > 1e-5;
+    if(verbose || mean <= 1e-5) printf("    %s at %g mm changes %.4f\n", a.lens, a.values[TT_LENS_FOCAL] ?: focal, mean);
+    // it is still there when the photo is opened again
+    char *look = tt_copy_look(e, id);
+    CHECK(strstr(look, "lens-name="), "“%s” does not name the lens", look);
+    free(look);
+    if(n) continue;
+    tt_frame *before = tt_frame_retain(last);
+    if(!open_photo(path)) { failures++; return; }
+    tt_wait(e);
+    CHECK(!strcmp(photo.adjust.lens, a.lens) && photo.adjust.values[TT_LENS_FOCAL] == a.values[TT_LENS_FOCAL], "opened again it is “%s”", photo.adjust.lens);
+    CHECK(difference(before, last, &mean) < 1e-4, "opened again it looks different");
+    tt_frame_release(before);
+  }
+  printf("    %d of %d change the photo, the slowest took %.0f ms\n", does, tried, slowest);
+  CHECK(does == tried, "%d do nothing", tried - does);
+  // one that is not there
+  a = start;
+  a.values[TT_LENS] = 1;
+  strcpy(a.lens, "Nobody|Nothing 50mm");
+  set(&a);
+  double mean = 0;
+  difference(off, last, &mean);
+  CHECK(mean < 1e-5, "a lens that does not exist changes %g", mean);
+  set(&start);
+  tt_frame_release(off);
+}
+
 /* ----------------------------------------------------------- many photos */
 
 static struct { int step, calls, done, total, changed, failed, open; bool over; tt_adjust now; } news;
@@ -309,6 +408,37 @@ static bool as_before(char **before, const int count, const char *what)
   }
   CHECK(!other, "%s: %d of %d are different", what, other, count);
   return !other;
+}
+
+/* a lens that was chosen goes to photos whose files don't tell theirs, and only to them */
+static void pasted_lens(char **paths, const int count)
+{
+  const char *lens = "Nikon|Nikkor AI-S 50mm f/1.2";
+  tt_adjust a = photo.start;
+  a.values[TT_LENS] = 1;
+  strcpy(a.lens, lens);
+  set(&a);
+  char *look = tt_copy_look(e, photo.id);
+  const int step = tt_paste_look(e, ids, count, look, 1u << TT_PANEL_FRAME);
+  tt_wait(e);
+  int with = 0;
+  for(int k = 0; k < count; k++)
+  {
+    if(!open_photo(paths[k])) continue;
+    const bool known = photo.lens >= TT_LENS_KNOWN;
+    with += !known;
+    CHECK(!strcmp(photo.adjust.lens, known ? "" : lens), "%d (%s) has the lens “%s”", k, known ? "known" : "not known", photo.adjust.lens);
+    CHECK(!known || photo.adjust.values[TT_LENS] == photo.start.values[TT_LENS] || !photo.raw, "%d is corrected as before", k);
+  }
+  printf("  a chosen lens went to %d of %d\n", with, count);
+  // another frame from a photo whose lens is known leaves it there
+  tt_paste_look(e, ids, count, "straighten=2", 1u << TT_PANEL_FRAME);
+  tt_wait(e);
+  for(int k = 0; k < count; k++)
+    if(open_photo(paths[k]) && photo.lens < TT_LENS_KNOWN)
+      CHECK(!strcmp(photo.adjust.lens, lens) && photo.adjust.values[TT_STRAIGHTEN] == 2, "%d keeps its lens: “%s”", k, photo.adjust.lens);
+  tt_forget_looks(e, step);
+  free(look);
 }
 
 static void paste(char **paths, const int count)
@@ -402,6 +532,7 @@ static void paste(char **paths, const int count)
   tt_wait(e);
   as_before(before, count, "reset undone");
   tt_forget_looks(e, step);
+  pasted_lens(paths, count);
   for(int k = 0; k < count; k++) { free(before[k]); free(after[k]); }
   free(look);
 }
@@ -434,6 +565,7 @@ int main(int count, char **words)
     {
       if(!strcmp(suite, "sizes")) { printf("%s\n", strrchr(words[k], '/') + 1); sizes(words[k]); }
       else if(!strcmp(suite, "lens")) lens(words[k]);
+      else if(!strcmp(suite, "choose")) choose(words[k]);
       else { printf("what is %s?\n", suite); return 2; }
     }
     tt_stop(e);

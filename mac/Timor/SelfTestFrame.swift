@@ -248,4 +248,57 @@ extension SelfTest {
         await openEverything()
         await go(.culling)
     }
+
+    /// A photo whose file does not say which lens it was.
+    func choosingLens() async {
+        library.filter = Filter()
+        await go(.adjust)
+        await openEverything()
+        editor.openPanels = [.frame]
+        editor.openDetails = [.lens]
+        var isThere = false
+        for photo in library.photos where !isThere {
+            library.select(photo.id); await settle()
+            guard await wait(25, until: { self.editor.opened?.id == photo.id && self.editor.view?.isSharp ?? false || self.editor.problem != nil }), editor.problem == nil else { continue }
+            isThere = editor.opened?.lens == TT_LENS_NOT_TOLD || editor.opened?.lens == TT_LENS_UNKNOWN
+        }
+        guard isThere, let photo = editor.opened else { return check("a photo without a known lens", false) }
+        editor.change { $0 = photo.start }
+        await settle(); _ = await ready()
+        await pictureIfAsked("lens-none")
+        let plain = await kept()
+        editor.isChoosingLens = true
+        check("the list of lenses comes", await wait(8) { !(self.editor.lenses?.all.isEmpty ?? true) })
+        await settle()
+        await pictureIfAsked("lens-list")
+        let all = editor.lenses?.all ?? []
+        let words = ["35mm f1.4", "35 MM F/1.4", "voigtlander", "nothing like this"].map { word in all.filter { $0.matches(word) }.count }
+        check("\(all.count) lenses, \(all.filter(\.needsAdapter).count) with an adapter; found by words: \(words)", words[0] > 3 && words[0] == words[1] && words[2] > 3 && words[3] == 0)
+        check("sorted by maker", zip(all, all.dropFirst()).allSatisfy { $0.maker.localizedStandardCompare($1.maker) != .orderedDescending })
+        guard let lens = all.first(where: { !$0.zooms && $0.lengths.contains(24) }), let zoom = all.first(where: { $0.zooms && $0.lengths.contains(28) }) else { return check("a lens to choose", false) }
+        editor.useLens(lens); editor.isChoosingLens = false
+        await settle(); _ = await ready()
+        let corrected = await kept()
+        check("\(lens.model) changes the photo: \(text(difference(plain, corrected), 1)) steps", difference(plain, corrected) > 1 && editor.adjust[TT_LENS] == 1)
+        await pictureIfAsked("lens-chosen")
+        editor.set(TT_LENS, to: 0); await settle(); _ = await ready()
+        check("Off", difference(plain, await kept()) < 0.5 && editor.adjust.lens == lens.id)
+        press("z", .command); await settle(); _ = await ready()
+        check("one undo and it is back", difference(corrected, await kept()) < 0.5)
+        editor.useLens(zoom); await settle(); _ = await ready()
+        check("a zoom takes the file's focal length, or its own shortest: \(text(Double(editor.adjust[TT_LENS_FOCAL])))",
+              editor.adjust[TT_LENS_FOCAL] == (photo.focalLength > 0 ? 0 : zoom.lengths.lowerBound))
+        let changed = editor.adjust
+        arrow(NSRightArrowFunctionKey); await settle(); _ = await ready()
+        if editor.photo?.id == photo.id { arrow(NSLeftArrowFunctionKey); await settle(); _ = await ready() }
+        check("another photo has its own", editor.photo?.id != photo.id && editor.adjust.lens.isEmpty)
+        library.select(photo.id); await settle(); _ = await ready()
+        check("and this one keeps it", editor.photo?.id == photo.id && editor.adjust == changed)
+        editor.useLens(nil); await settle(); _ = await ready()
+        let again = await kept()
+        check("No lens: as it was", editor.adjust == photo.start && difference(plain, again) < 0.5)
+        editor.openDetails = []
+        await openEverything()
+        await go(.culling)
+    }
 }

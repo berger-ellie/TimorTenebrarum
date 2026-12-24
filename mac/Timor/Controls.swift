@@ -75,6 +75,7 @@ enum NumberFormat: Equatable {
     static let exactDegrees = exact(unit: "°", signed: true)
     /// One side of a shape.
     case ratio
+    case millimeters
 
     func text(_ value: Float) -> String {
         switch self {
@@ -84,6 +85,7 @@ enum NumberFormat: Equatable {
         case .kelvin: "\(Int(value.rounded())) K"
         case .degrees: "\(Int(value.rounded()))°"
         case .ratio: String(format: "%.4g", value)
+        case .millimeters: String(format: "%.4g mm", value)
         case .exact(let unit, let signed): (abs(value) < 0.05 ? "0" : String(format: signed ? "%+.1f" : "%.1f", value)) + unit
         }
     }

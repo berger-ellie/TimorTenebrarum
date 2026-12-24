@@ -117,6 +117,7 @@ static const struct { const char *name; float low, high, start; } CONTROLS[TT_CO
   [TT_PRINT_TINT] = { "print-tint", -100, 100, 0 },
   [TT_FRAME] = { "frame", 0, 1, 1 },
   [TT_LENS] = { "lens", 0, 1, 0 },
+  [TT_LENS_FOCAL] = { "lens-focal", 0, 5000, 0 },
   [TT_TURN] = { "turn", 0, 7, 0 },
   [TT_STRAIGHTEN] = { "straighten", -45, 45, 0 },
   [TT_VERTICAL] = { "vertical", -100, 100, 0 },
@@ -138,6 +139,7 @@ static const char *CURVES[TT_CURVES] = {
 #define POINT "point-" // and its number from 1
 #define LUT_NAME "lut"
 #define FILM_NAME "film"
+#define LENS_NAME "lens-name"
 #define PAPER_NAME "paper"
 
 /* darktable's own modules, and then the copies in the order they work in. Those
@@ -603,6 +605,7 @@ void adjust_valid(tt_adjust *v)
   lut_valid(v->lut);
   _valid_stock(v->film);
   _valid_stock(v->paper);
+  v->lens[TT_NAME - 1] = '\0';
 }
 
 /* the panels' switches, and what else is in them */
@@ -647,6 +650,7 @@ static void _effective(const adjust_t *a, const tt_adjust *from, tt_adjust *to)
 
   if(v[TT_FINISH] == 0.0f || v[TT_LUT_STRENGTH] == 0.0f) to->lut[0] = '\0';
   if(v[TT_FINISH] == 0.0f || !film_find(to->film, FALSE)) to->film[0] = '\0';
+  if(v[TT_FRAME] == 0.0f) to->lens[0] = '\0';
 
   const gboolean gray = v[TT_BLACK_AND_WHITE] != 0.0f;
   for(int c = 0; c < TT_CURVES; c++)
@@ -1220,7 +1224,7 @@ static gboolean _settings(const adjust_t *a, const _which_t which, const tt_adju
     case GRAINS: return _put_grain(m, params, v) || on;
     case VIGNETTE: return !a->whole && (_put_vignette(m, params, v) || on);
 
-    case LENS: return v[TT_LENS] != 0.0f;
+    case LENS: return v[TT_LENS] != 0.0f && (!all->lens[0] || lens_put(m, params, all->lens, v[TT_LENS_FOCAL]));
     case PERSPECTIVE: return _put_perspective(a, m, params, all) || on;
     case TURN:
       if(v[TT_TURN] != 0.0f) _put(m, params, "orientation", crop_turned(a->sheet.turned, v[TT_TURN]));
@@ -1362,6 +1366,7 @@ static _which_t _which(const adjust_t *a, const tt_adjust *values, const int par
   tt_adjust v;
   if(part == TT_PART_LUT) return LUT;
   if(part == TT_PART_FILM || part == TT_PART_PAPER) return FILM;
+  if(part == TT_PART_LENS) return LENS;
   if(part >= TT_PART_RANGE(0))
   {
     // most point colors find their range themselves, see _blending()
@@ -1408,7 +1413,7 @@ static _which_t _which(const adjust_t *a, const tt_adjust *values, const int par
     case TT_VIGNETTE: case TT_VIGNETTE_SIZE: case TT_VIGNETTE_SOFTNESS: return VIGNETTE;
     case TT_FILM_EXPOSURE: case TT_FILM_PUSH: case TT_FILM_GLOW: case TT_FILM_GRAIN:
     case TT_PRINT_BRIGHTNESS: case TT_PRINT_CONTRAST: case TT_PRINT_WARMTH: case TT_PRINT_TINT: return FILM;
-    case TT_FRAME: case TT_LENS: return LENS;
+    case TT_FRAME: case TT_LENS: case TT_LENS_FOCAL: return LENS;
     case TT_STRAIGHTEN: case TT_VERTICAL: case TT_HORIZONTAL: return PERSPECTIVE;
     case TT_TURN: return TURN;
     case TT_CROP_SHAPE: case TT_SHAPE_WIDTH: case TT_SHAPE_HEIGHT: case TT_CROP_ASPECT: case TT_CROP_SIZE:
@@ -1533,6 +1538,12 @@ static char *_as_text(const adjust_t *a, const tt_adjust *values)
     g_string_append_printf(text, "%s" LUT_NAME "=%s", text->len ? " " : "", name);
     g_free(name);
   }
+  if(values->lens[0])
+  {
+    char *name = g_uri_escape_string(values->lens, "/|", TRUE);
+    g_string_append_printf(text, "%s" LENS_NAME "=%s", text->len ? " " : "", name);
+    g_free(name);
+  }
   if(values->film[0]) g_string_append_printf(text, "%s" FILM_NAME "=%s", text->len ? " " : "", values->film);
   if(values->paper[0]) g_string_append_printf(text, "%s" PAPER_NAME "=%s", text->len ? " " : "", values->paper);
   for(int p = 0; p < TT_POINTS; p++)
@@ -1597,6 +1608,12 @@ static void _from_text(const char *text, tt_adjust *values)
       lut_valid(values->lut);
       g_free(name);
     }
+    if(!strcmp(*p, LENS_NAME))
+    {
+      char *name = g_uri_unescape_string(number, NULL);
+      g_strlcpy(values->lens, name ? name : "", TT_NAME);
+      g_free(name);
+    }
     char *stock = !strcmp(*p, FILM_NAME) ? values->film : !strcmp(*p, PAPER_NAME) ? values->paper : NULL;
     if(stock)
     {
@@ -1640,6 +1657,7 @@ uint32_t tt_look_panels(const char *look)
       if(!strcmp(*p, CURVES[c])) panel = c <= TT_CURVE_CHROMA ? TT_PANEL_TONE_CURVES : TT_PANEL_COLOR_CURVES;
     if(g_str_has_prefix(*p, POINT) && g_ascii_isdigit((*p)[strlen(POINT)])) panel = TT_PANEL_POINT_COLOR;
     if(!strcmp(*p, LUT_NAME) || !strcmp(*p, FILM_NAME) || !strcmp(*p, PAPER_NAME)) panel = TT_PANEL_FINISH;
+    if(!strcmp(*p, LENS_NAME)) panel = TT_PANEL_FRAME;
     if(panel >= 0) panels |= 1u << panel;
   }
   g_strfreev(parts);
@@ -1655,7 +1673,21 @@ void adjust_paste(const adjust_t *a, const tt_adjust *now, const char *look, con
   if(a->raw && from.values[TT_TONE] == TT_AS_IN_FILE) from.values[TT_TONE] = a->start.values[TT_TONE];
   if(a->monochrome) from.values[TT_WHITE_CHOSEN] = a->start.values[TT_WHITE_CHOSEN];
   char name[TT_NAME];
-  if(lens_find(a->original[LENS].module, name) < TT_LENS_KNOWN) from.values[TT_LENS] = a->start.values[TT_LENS];
+  if(lens_find(a->original[LENS].module, name) >= TT_LENS_KNOWN)
+  {
+    from.lens[0] = '\0'; // the file knows better
+    from.values[TT_LENS_FOCAL] = 0.0f;
+  }
+  else if(from.lens[0])
+  {
+    if(!lens_put(a->original[LENS].module, NULL, from.lens, from.values[TT_LENS_FOCAL])) from.values[TT_LENS] = 0.0f;
+  }
+  else if(look[0]) // the other photo's lens needed no choice, so this one's stays
+  {
+    memcpy(from.lens, now->lens, sizeof(from.lens));
+    for(int c = TT_LENS; c <= TT_LENS_FOCAL; c++) from.values[c] = now->values[c];
+  }
+  else from.values[TT_LENS] = a->start.values[TT_LENS];
   *to = *now;
   for(int c = 0; c < TT_CONTROLS; c++)
   {
@@ -1671,6 +1703,7 @@ void adjust_paste(const adjust_t *a, const tt_adjust *now, const char *look, con
     memcpy(to->film, from.film, sizeof(to->film));
     memcpy(to->paper, from.paper, sizeof(to->paper));
   }
+  if(PASTES(TT_PANEL_FRAME)) memcpy(to->lens, from.lens, sizeof(to->lens));
   // color curves and point color need colors that are still there, see TT_GRAY_LAST
   if((tt_look_panels(look) & panels & (1u << TT_PANEL_COLOR_CURVES | 1u << TT_PANEL_POINT_COLOR)) && to->values[TT_BLACK_AND_WHITE] != 0.0f)
     to->values[TT_GRAY_LAST] = 1.0f;

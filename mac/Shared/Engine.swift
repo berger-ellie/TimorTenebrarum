@@ -155,6 +155,11 @@ struct Adjust: Equatable {
         get { text(raw.paper) }
         set { write(newValue, to: &raw.paper) }
     }
+    /// The id of the lens that was chosen, or "" for what the file says.
+    var lens: String {
+        get { text(raw.lens) }
+        set { write(newValue, to: &raw.lens) }
+    }
 
     static let mostPoints = Int(TT_CURVE_POINTS), mostColors = Int(TT_POINTS)
     private static let curves = MemoryLayout<tt_adjust>.offset(of: \.curves)!, points = MemoryLayout<tt_adjust>.offset(of: \.points)!
@@ -162,7 +167,7 @@ struct Adjust: Equatable {
     static func == (a: Adjust, b: Adjust) -> Bool {
         (0..<TT_CONTROLS.rawValue).allSatisfy { a[tt_control($0)] == b[tt_control($0)] }
             && (0..<TT_CURVES.rawValue).allSatisfy { a[tt_curve($0)] == b[tt_curve($0)] }
-            && (0..<mostColors).allSatisfy { a[point: $0] == b[point: $0] } && a.lut == b.lut && a.film == b.film && a.paper == b.paper
+            && (0..<mostColors).allSatisfy { a[point: $0] == b[point: $0] } && a.lut == b.lut && a.film == b.film && a.paper == b.paper && a.lens == b.lens
     }
 
     static func range(_ control: tt_control) -> ClosedRange<Float> {
@@ -228,8 +233,42 @@ struct OpenPhoto {
     let isRaw: Bool, isMonochrome: Bool
     let sheet: tt_sheet
     let lens: tt_lens_state, lensName: String
+    /// As the file tells them, in mm and as f-number, or 0.
+    let focalLength: Float, aperture: Float
     /// As it was stored, and without any changes.
     let adjust: Adjust, start: Adjust
+}
+
+/// One that can be chosen if the file does not say which it was.
+struct Lens: Identifiable, Equatable {
+    let id: String, maker: String, model: String
+    /// In mm.
+    let lengths: ClosedRange<Float>
+    let needsAdapter: Bool
+    var zooms: Bool { lengths.lowerBound < lengths.upperBound }
+
+    init(_ lens: tt_lens) {
+        id = String(cString: lens.id)
+        maker = String(cString: lens.maker)
+        model = String(cString: lens.model)
+        lengths = lens.shortest...max(lens.shortest, lens.longest)
+        needsAdapter = lens.adapter
+    }
+
+    /// Without the maker, if the model begins with it.
+    var name: String {
+        guard model.lowercased().hasPrefix(maker.lowercased() + " ") else { return model }
+        return String(model.dropFirst(maker.count + 1))
+    }
+
+    /// Whether all these words are in its name; "35mm f1.4" finds "35 mm f/1.4", too.
+    func matches(_ words: String) -> Bool {
+        let own = Self.plain("\(maker) \(model)").filter { $0 != " " }
+        return Self.plain(words).split(separator: " ").allSatisfy { own.contains($0) }
+    }
+    private static func plain(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).replacingOccurrences(of: "/", with: "")
+    }
 }
 
 /// What is kept of the photo, in its own pixels.
@@ -334,6 +373,7 @@ final class Engine {
                 OpenPhoto(id: p.pointee.id, width: Int(p.pointee.width), height: Int(p.pointee.height),
                           camera: String(cString: p.pointee.camera), isRaw: p.pointee.raw, isMonochrome: p.pointee.monochrome,
                           sheet: p.pointee.sheet, lens: p.pointee.lens, lensName: String(cString: p.pointee.lens_name),
+                          focalLength: p.pointee.focal_length, aperture: p.pointee.aperture,
                           adjust: Adjust(raw: p.pointee.adjust), start: Adjust(raw: p.pointee.start))
             }
             let error = error.map { String(cString: $0) }
@@ -459,13 +499,29 @@ final class Engine {
     }
     /// What this film is printed on if nothing else is chosen.
     func usualPaper(of film: String) -> Stock? { handle.flatMap { tt_film_paper($0, film) }.map { Stock($0.pointee) } }
+    /// The lenses that can be chosen for this photo. This takes up to a second.
+    func lenses(for photo: Int32) -> [Lens] {
+        guard let handle else { return [] }
+        final class All { var lenses: [Lens] = [] }
+        let all = All()
+        withExtendedLifetime(all) {
+            tt_lenses(handle, photo, { context, lens in
+                guard let context, let lens = lens?.pointee else { return }
+                Unmanaged<All>.fromOpaque(context).takeUnretainedValue().lenses.append(Lens(lens))
+            }, Unmanaged.passUnretained(all).toOpaque())
+        }
+        return all.lenses.sorted {
+            let order = $0.maker.localizedStandardCompare($1.maker)
+            return order == .orderedSame ? $0.model.localizedStandardCompare($1.model) == .orderedAscending : order == .orderedAscending
+        }
+    }
     /// What will probably move next.
     func focus(_ part: Part) { handle.map { tt_focus_control($0, part.number) } }
     enum Part {
         case control(tt_control), curve(tt_curve)
         case point(Int) // what a point color does
         case range(Int) // and to which colors
-        case lut, film, paper
+        case lut, film, paper, lens
 
         fileprivate var number: Int32 {
             let curves = Int32(TT_CONTROLS.rawValue), points = curves + Int32(TT_CURVES.rawValue)
@@ -477,6 +533,7 @@ final class Engine {
             case .lut: points + 2 * TT_POINTS
             case .film: points + 2 * TT_POINTS + 1
             case .paper: points + 2 * TT_POINTS + 2
+            case .lens: points + 2 * TT_POINTS + 3
             }
         }
     }

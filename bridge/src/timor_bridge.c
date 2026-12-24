@@ -561,6 +561,7 @@ static void _open(tt_engine *e, const char *path, const dt_imgid_t id)
                         .monochrome = dt_image_is_monochrome(image),
                         .sheet = *adjust_sheet(e->adjust),
                         .lens = lens_find(bridge_module(e->dev, "lens"), lens), .lens_name = lens,
+                        .focal_length = image->exif_focal_length, .aperture = image->exif_aperture,
                         .adjust = *adjust_stored(e->adjust), .start = *adjust_start(e->adjust) };
   }
   if(e->callbacks.opened) e->callbacks.opened(e->context, error ? NULL : &photo, error);
@@ -1831,6 +1832,7 @@ static gboolean _same(const tt_adjust *a, const tt_adjust *b, const int part)
   if(part == TT_PART_LUT) return !strcmp(a->lut, b->lut);
   if(part == TT_PART_FILM) return !strcmp(a->film, b->film);
   if(part == TT_PART_PAPER) return !strcmp(a->paper, b->paper);
+  if(part == TT_PART_LENS) return !strcmp(a->lens, b->lens);
   if(part >= TT_PART_RANGE(0)) return a->points[part - TT_PART_RANGE(0)].range == b->points[part - TT_PART_RANGE(0)].range;
   if(part >= TT_PART_POINT(0))
   {
@@ -1841,6 +1843,15 @@ static gboolean _same(const tt_adjust *a, const tt_adjust *b, const int part)
   const tt_shape *s = &a->curves[part - TT_CONTROLS], *t = &b->curves[part - TT_CONTROLS];
   const int count = CLAMP(s->count, 0, TT_CURVE_POINTS);
   return s->count == t->count && !memcmp(s->x, t->x, count * sizeof(float)) && !memcmp(s->y, t->y, count * sizeof(float));
+}
+
+void tt_lenses(tt_engine *e, const int32_t photo, void (*each)(void *context, const tt_lens *lens), void *context)
+{
+  dt_image_t *stored = dt_image_cache_get(photo, 'r');
+  if(!stored) return;
+  dt_image_t image = *stored;
+  dt_image_cache_read_release(stored);
+  lens_each(&image, each, context);
 }
 
 const char *tt_add_lut(tt_engine *e, const char *path, char name[TT_NAME])

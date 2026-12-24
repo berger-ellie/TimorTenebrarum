@@ -25,4 +25,12 @@ void lens_end(void);
 /* About the photo that darktable's module for lenses was made for. */
 tt_lens_state lens_find(dt_iop_module_t *module, char name[TT_NAME]);
 
+/* Correct this photo as if it was made with this lens (the id of a tt_lens) at this focal
+ * length, or 0 for the one in the file. FALSE if nothing can be corrected; params may be
+ * NULL to only find that out. */
+gboolean lens_put(dt_iop_module_t *module, void *params, const char *chosen, float focal);
+
+/* see tt_lenses() */
+void lens_each(const dt_image_t *image, void (*each)(void *context, const tt_lens *lens), void *context);
+
 #endif
