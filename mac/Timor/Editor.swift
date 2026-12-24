@@ -99,6 +99,7 @@ final class Editor: ObservableObject {
         engine.onOpened = { [weak self] in self?.opened($0, $1) }
         engine.onFrame = { [weak self] in self?.show($0) }
         engine.onWhite = { [weak self] in self?.found($1, of: $0) }
+        engine.onUpright = { [weak self] in self?.found(upright: $1, of: $0) }
         engine.onCurve = { [weak self] in self?.told($0) }
         engine.onColor = { [weak self] in self?.found(color: $1, of: $0) }
         headroom.onChange = { [weak self] in
@@ -369,6 +370,7 @@ final class Editor: ObservableObject {
         notice = nil
         lutProblem = nil
         isChoosingLens = false
+        asksForUpright = false
         setOriginal(false)
         showsOriginal = false
     }
@@ -601,6 +603,28 @@ final class Editor: ObservableObject {
 
     /// Lines to compare with show while one of these moves.
     private(set) var isStraightening = false
+
+    /// Straighten the photo and its perspective by the lines that are in it.
+    func findUpright() {
+        guard opened != nil, !isLocked else { return }
+        end()
+        stopPicking()
+        prepare()
+        asksForUpright = true
+        engine.findUpright()
+    }
+    private var asksForUpright = false
+
+    private func found(upright: (straighten: Float, vertical: Float, horizontal: Float)?, of id: Int32) {
+        guard asksForUpright, id == opened?.id else { return }
+        asksForUpright = false
+        guard let upright else { notice = "There are not enough straight lines in this photo to go by."; return }
+        change {
+            $0[TT_FRAME] = 1
+            ($0[TT_STRAIGHTEN], $0[TT_VERTICAL], $0[TT_HORIZONTAL]) = upright
+        }
+        notice = nil
+    }
 
     func setCropping(_ crops: Bool) {
         guard crops != isCropping, opened != nil && !isLocked || !crops else { return }

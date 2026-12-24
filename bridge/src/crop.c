@@ -201,6 +201,20 @@ static _place_t _from_whole(const _way_t *way, const _place_t p)
   return _turn_place(way->turned, _through(way->back, box), way->file_width, way->file_height);
 }
 
+void crop_to_whole(const tt_sheet *sheet, const tt_adjust *values, double (*places)[2], const int count)
+{
+  _way_t way;
+  _find_way(sheet, values, &way);
+  const gboolean swap = (way.turned & SWAP) != 0;
+  for(int k = 0; k < count; k++)
+  {
+    const _place_t p = _turn_place(way.turned, _through(way.there, (_place_t){ places[k][0], places[k][1] }),
+                                   swap ? way.box_height : way.box_width, swap ? way.box_width : way.box_height);
+    places[k][0] = p.x;
+    places[k][1] = p.y;
+  }
+}
+
 /* how much larger things get around this place of the photo */
 static double _scale_at(const _way_t *way, const _place_t p)
 {

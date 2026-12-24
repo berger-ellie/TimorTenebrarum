@@ -14,6 +14,9 @@
  *   lens PHOTO... what is known about each photo's lens, and if correcting it changes anything
  *   choose PHOTO... all lenses that can be chosen for a photo, and what some of them do; one that the
  *                 engine finds by itself has to do the same if it is chosen
+ *   upright PHOTO...  what Auto finds, and that it finds the same when the photo is tilted, and nothing
+ *                 more to do in a photo that it has straightened.  LOOK=FOLDER: with pictures there,
+ *                 ONCE=1: only the first of these
  *   paste PHOTO...  the look of the first one for the others, back, again, stopped, and reset
  */
 
@@ -376,6 +379,77 @@ static void choose(const char *path)
   tt_frame_release(off);
 }
 
+static struct { int calls; bool found; float x[3]; } lines;
+
+static void on_upright(void *c, int32_t id, bool found, float straighten, float vertical, float horizontal)
+{
+  lines.calls++;
+  lines.found = found;
+  lines.x[0] = straighten;
+  lines.x[1] = vertical;
+  lines.x[2] = horizontal;
+}
+
+static void picture(const char *name)
+{
+  const char *folder = getenv("LOOK");
+  if(!folder) return;
+  char path[1200];
+  snprintf(path, sizeof(path), "%s/%s.look", folder, name);
+  FILE *f = fopen(path, "wb"); // its size, and then the pixels as they are
+  if(!f) return;
+  fwrite(&(int32_t[]){ last->width, last->height }, sizeof(int32_t), 2, f);
+  for(int y = 0; y < last->height; y++) fwrite((const char *)last->pixels + y * last->bytes_per_row, 8, last->width, f);
+  fclose(f);
+}
+
+static void upright(const char *path, const int number)
+{
+  if(!open_photo(path)) { failures++; return; }
+  char name[100];
+  tt_adjust a = photo.start;
+  set(&a);
+  snprintf(name, sizeof(name), "%d-before", number);
+  picture(name);
+  const double began = now_ms();
+  lines.calls = 0;
+  tt_find_upright(e);
+  tt_wait(e);
+  CHECK(lines.calls == 1, "%d answers", lines.calls);
+  printf("  photo %d: %s in %.0f ms: %.2f, %.0f, %.0f\n", number, lines.found ? "found" : "nothing", now_ms() - began, lines.x[0], lines.x[1], lines.x[2]);
+  if(!lines.found || getenv("ONCE")) return;
+  const float first[3] = { lines.x[0], lines.x[1], lines.x[2] };
+  for(int k = 0; k < 3; k++) a.values[TT_STRAIGHTEN + k] = first[k];
+  set(&a);
+  snprintf(name, sizeof(name), "%d-after", number);
+  picture(name);
+  // what is set already is of no matter
+  tt_find_upright(e);
+  tt_wait(e);
+  CHECK(lines.found && !memcmp(first, lines.x, sizeof(first)), "a second time it finds %.2f, %.0f, %.0f", lines.x[0], lines.x[1], lines.x[2]);
+  // the straightened photo as a file, and one that leans in another way
+  static const float more[][3] = { { 0, 0, 0 }, { 4, 0, 0 }, { -3, 25, 0 }, { 2, -30, 0 } };
+  for(int k = 0; k < 4; k++)
+  {
+    char file[1200];
+    snprintf(file, sizeof(file), "%s/upright-%d-%d.tif", work, number, k);
+    if(!open_photo(path)) return;
+    tt_adjust b = a;
+    for(int c = 0; c < 3; c++) b.values[TT_STRAIGHTEN + c] += more[k][c];
+    set(&b);
+    tt_export(e, file);
+    tt_wait(e);
+    if(!open_photo(file)) { failures++; return; }
+    tt_find_upright(e);
+    tt_wait(e);
+    printf("    made to lean by %.0f, %.0f: %s %.2f, %.0f, %.0f\n", more[k][0], more[k][1], lines.found ? "found" : "nothing", lines.x[0], lines.x[1], lines.x[2]);
+    CHECK(lines.found && fabsf(lines.x[0] + more[k][0]) < 0.6 && fabsf(lines.x[1] + more[k][1]) < 9, "it should be %.0f, %.0f", -more[k][0], -more[k][1]);
+    tt_close(e);
+    tt_wait(e);
+    remove(file);
+  }
+}
+
 /* ----------------------------------------------------------- many photos */
 
 static struct { int step, calls, done, total, changed, failed, open; bool over; tt_adjust now; } news;
@@ -555,17 +629,19 @@ int main(int count, char **words)
     snprintf(library, sizeof(library), "%s/library.db", words[2]);
     const tt_config where = { .engine_dir = words[1], .config_dir = config, .cache_dir = cache, .library = library };
     const tt_callbacks callbacks = { .started = on_started, .opened = on_opened, .frame = on_frame, .adjusted = on_adjusted,
-                                     .white = on_white, .pasting = on_pasting };
+                                     .white = on_white, .upright = on_upright, .pasting = on_pasting };
     e = tt_start(&where, &callbacks, NULL);
     if(!e) { printf("no engine\n"); return 2; }
     tt_set_view(e, &(tt_view){ 1200, 900, 0, 0.5, 0.5 });
     tt_wait(e);
+    int number = 0;
     if(!strcmp(suite, "paste")) paste(words + k, count - k);
     else for(; k < count; k++)
     {
       if(!strcmp(suite, "sizes")) { printf("%s\n", strrchr(words[k], '/') + 1); sizes(words[k]); }
       else if(!strcmp(suite, "lens")) lens(words[k]);
       else if(!strcmp(suite, "choose")) choose(words[k]);
+      else if(!strcmp(suite, "upright")) upright(words[k], ++number);
       else { printf("what is %s?\n", suite); return 2; }
     }
     tt_stop(e);

@@ -39,6 +39,12 @@ static bool values_from(const char *text, tt_adjust *a)
     if(is) *is++ = 0;
     for(int c = 0; is && c < TT_CONTROLS; c++)
       if(!strcmp(word, tt_control_name(c, NULL, NULL))) { a->values[c] = atof(is); known = true; }
+    if(is && !strcmp(word, "lens-name")) // with _ for spaces
+    {
+      snprintf(a->lens, sizeof(a->lens), "%s", is);
+      for(char *c = a->lens; *c; c++) if(*c == '_') *c = ' ';
+      continue;
+    }
     if(is && !strcmp(word, "lut"))
     {
       const char *problem = tt_add_lut(e, is, a->lut);

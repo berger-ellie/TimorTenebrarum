@@ -414,6 +414,8 @@ typedef struct tt_callbacks {
   void (*unsaved)(void *context, int32_t id); // marks could not be stored
   // the photo's adjustments are in the library now; edited as in tt_item
   void (*adjusted)(void *context, int32_t id, bool edited, const char *error);
+  // the answer to tt_find_upright(); found is false if there are too few lines to go by
+  void (*upright)(void *context, int32_t id, bool found, float straighten, float vertical, float horizontal);
   // the answer to tt_find_white(); found is false if there is nothing to go by
   void (*white)(void *context, int32_t id, bool found, float temperature, float tint);
   // see tt_watch_curves(); only valid during the call
@@ -492,6 +494,8 @@ void tt_forget_looks(tt_engine *engine, int32_t step); // it will not be undone 
  * 0 to 1 over the whole photo as shown, or, if x is negative, what is probably
  * gray in the photo. The answer comes to white(). */
 void tt_find_white(tt_engine *engine, float x, float y);
+/* Look for lines in the open photo that should be upright or level. */
+void tt_find_upright(tt_engine *engine);
 
 /* Tell curve() about these curves now and whenever the photo has changed, but not
  * during a drag. One bit for each: 1 << TT_HUE_LUM. */

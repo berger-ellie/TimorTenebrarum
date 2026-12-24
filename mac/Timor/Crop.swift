@@ -283,6 +283,8 @@ struct FramePanel: View {
         }
         .disabled(!isReady).opacity(isReady ? 1 : 0.45)
         Deeper(editor: editor, detail: .perspective, title: "Perspective") {
+            Button("Auto") { editor.findUpright() }.buttonStyle(SmallButton()).disabled(!isReady)
+                .help("Look for lines in the photo and make them upright and level. This also sets Straighten.")
             ControlSlider(editor: editor, name: "Vertical", control: TT_VERTICAL, help: "For walls that lean together: to the right the top gets wider.",
                           spoken: "Perspective: vertical")
             ControlSlider(editor: editor, name: "Horizontal", control: TT_HORIZONTAL, help: "To the right the left side gets higher.",

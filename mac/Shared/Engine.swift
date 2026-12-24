@@ -348,6 +348,8 @@ final class Engine {
     var onScopes: ((UnsafePointer<tt_scopes>) -> Void)?
     /// What findWhite() asked for; nil if the place or the photo has no answer.
     var onWhite: (_ photo: Int32, (temperature: Float, tint: Float)?) -> Void = { _, _ in }
+    /// The answer to findUpright(), or nil if there are no lines to go by.
+    var onUpright: (_ photo: Int32, (straighten: Float, vertical: Float, horizontal: Float)?) -> Void = { _, _ in }
 
     var onPasting: (Pasting) -> Void = { _ in }
     var onCurve: (CurvePhoto) -> Void = { _ in }
@@ -385,6 +387,9 @@ final class Engine {
         }
         callbacks.white = { context, id, isFound, temperature, tint in
             Engine.main(context) { $0.onWhite(id, isFound ? (temperature, tint) : nil) }
+        }
+        callbacks.upright = { context, id, isFound, straighten, vertical, horizontal in
+            Engine.main(context) { $0.onUpright(id, isFound ? (straighten, vertical, horizontal) : nil) }
         }
         callbacks.curve = { context, curve in
             guard let c = curve?.pointee, let histogram = c.histogram, let places = c.places else { return }
@@ -548,6 +553,8 @@ final class Engine {
     func showWhole(_ whole: Bool) { handle.map { tt_show_whole($0, whole) } }
     /// The light in which this place would be gray, from 0 to 1, or the whole photo.
     func findWhite(at place: CGPoint?) { handle.map { tt_find_white($0, Float(place?.x ?? -1), Float(place?.y ?? -1)) } }
+    /// Lines in the photo that should be upright or level.
+    func findUpright() { handle.map { tt_find_upright($0) } }
     func export(to path: String) { handle.map { tt_export($0, path) } }
     func saveSettings(to path: String) { handle.map { tt_save_settings($0, path) } }
     func focus(_ module: String) { handle.map { tt_focus($0, module) } }

@@ -18,6 +18,7 @@
 #include "library.h"
 #include "looks.h"
 #include "lut.h"
+#include "upright.h"
 
 #include "common/colorspaces.h"
 #include "common/darktable.h"
@@ -279,7 +280,7 @@ struct tt_engine
   gboolean unstored; // they are not in the library yet
   gboolean original; // show the photo without them
   gboolean whole;    // and with what is around the crop
-  gboolean find_white;
+  gboolean find_white, find_upright;
   int scopes_kinds;
   gboolean scopes_due; // they are not from darktable's own picture for them yet
   float white_x, white_y;
@@ -468,7 +469,7 @@ static void _close_photo(tt_engine *e)
   e->dev = NULL;
   e->adjust = NULL;
   e->imgid = NO_IMGID;
-  e->adjusted = e->unstored = e->original = e->whole = e->find_white = e->find_color = e->scopes_due = FALSE;
+  e->adjusted = e->unstored = e->original = e->whole = e->find_white = e->find_upright = e->find_color = e->scopes_due = FALSE;
   e->shown_range = -1;
   e->curves_of = NO_IMGID;
   g_array_set_size(e->changes, 0);
@@ -941,6 +942,20 @@ static void _find_white(tt_engine *e, const float at_x, const float at_y)
   }
   if(found) tt_xy_to_white(x, y, &temperature, &tint);
   if(e->callbacks.white) e->callbacks.white(e->context, e->imgid, found, temperature, tint);
+}
+
+/* The lines are looked for before anything is straightened, so it does not matter what is
+ * set already. */
+#define LINES_SIZE 1600
+
+static void _find_upright(tt_engine *e)
+{
+  float straighten = 0.0f, vertical = 0.0f, horizontal = 0.0f;
+  dt_iop_module_t *m = bridge_module(e->dev, "ashift");
+  picture_t p = m ? _picture_before(e, m->iop_order, TRUE, LINES_SIZE, FALSE) : (picture_t){ NULL };
+  const gboolean found = p.pixels && upright_find(adjust_sheet(e->adjust), &e->shown, p.pixels, p.width, p.height, &straighten, &vertical, &horizontal);
+  g_free(p.pixels);
+  if(e->callbacks.upright) e->callbacks.upright(e->context, e->imgid, found, straighten, vertical, horizontal);
 }
 
 static void _find_color(tt_engine *e, const float x, const float y)
@@ -1583,6 +1598,13 @@ static void *_run(void *data)
       _find_white(e, x, y);
       pthread_mutex_lock(&e->lock);
     }
+    else if(e->find_upright && e->dev)
+    {
+      e->find_upright = FALSE;
+      pthread_mutex_unlock(&e->lock);
+      _find_upright(e);
+      pthread_mutex_lock(&e->lock);
+    }
     // the sharp picture after a drag and what the next drag needs come first
     else if(reason == _SETTLE || (reason == _KEEP && strcmp(e->kept, e->focus)))
       _render_next(e, reason, part);
@@ -1954,6 +1976,15 @@ void tt_show_whole(tt_engine *e, const bool whole)
   pthread_mutex_unlock(&e->lock);
 }
 
+void tt_find_upright(tt_engine *e)
+{
+  pthread_mutex_lock(&e->lock);
+  e->find_upright = TRUE;
+  if(e->extra) _interrupt(e);
+  pthread_cond_signal(&e->wake);
+  pthread_mutex_unlock(&e->lock);
+}
+
 void tt_find_white(tt_engine *e, const float x, const float y)
 {
   pthread_mutex_lock(&e->lock);
@@ -2171,7 +2202,7 @@ void tt_wait(tt_engine *e)
   pthread_mutex_lock(&e->lock);
   while(!e->over && (e->busy || _leaving(e) || !g_queue_is_empty(e->files) || !g_queue_is_empty(e->works)
                      || (!g_queue_is_empty(e->pastings) && !e->dragging)
-                     || (e->unstored && !e->dragging) || (e->find_white && e->dev)
+                     || (e->unstored && !e->dragging) || ((e->find_white || e->find_upright) && e->dev)
                      || (e->find_color && e->dev) || _curve_waits(e)
                      || (e->scopes_due && e->scopes_kinds && !e->dragging)
                      || _next_render(e, &(int){ 0 }) != _NOTHING))

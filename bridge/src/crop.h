@@ -24,4 +24,7 @@ int crop_turned(int first, int then);
  * lies in its file. */
 void crop_straighten(const tt_sheet *sheet, const tt_adjust *values, double *rotation, double *vertical, double *horizontal);
 
+/* Where places in the file's picture are in the whole, as it is with these values. */
+void crop_to_whole(const tt_sheet *sheet, const tt_adjust *values, double (*places)[2], int count);
+
 #endif
