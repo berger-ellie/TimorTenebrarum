@@ -694,7 +694,7 @@ static void _find_color(tt_engine *e, const float x, const float y)
   if(e->callbacks.color) e->callbacks.color(e->context, e->imgid, found, hue, chroma, lightness);
 }
 
-static void _tell_curve(tt_engine *e, const tt_curve curve, const gboolean preserve)
+static void _tell_curve(tt_engine *e, const tt_curve curve, const int preserve)
 {
   picture_t p = _picture_before(e, adjust_order(e->adjust, curve), TRUE, CURVE_SIZE);
   if(!p.pixels) return;
@@ -1072,7 +1072,7 @@ static void *_run(void *data)
     else if(_curve_waits(e))
     {
       const tt_curve curve = __builtin_ctz(e->curves_due);
-      const gboolean preserve = e->wanted.values[TT_PRESERVE_COLOR] != 0.0f;
+      const int preserve = roundf(e->wanted.values[TT_PRESERVE_COLOR]);
       e->curves_due &= ~(1u << curve);
       pthread_mutex_unlock(&e->lock);
       _tell_curve(e, curve, preserve);

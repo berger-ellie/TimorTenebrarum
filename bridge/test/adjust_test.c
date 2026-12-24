@@ -274,7 +274,8 @@ static void random_values(tt_adjust *a, const unsigned seed)
   a->values[TT_HDR] = 0;
   a->values[TT_TONE] = 1 + seed % 3;
   a->values[TT_GRAY_TONE] = seed % 4;
-  a->values[TT_GRAY_LAST] = a->values[TT_PRESERVE_COLOR] = seed % 2;
+  a->values[TT_GRAY_LAST] = seed % 2;
+  a->values[TT_PRESERVE_COLOR] = seed / 2 % 3;
   a->values[TT_SOFTNESS] = seed % 4 ? 25 * (seed % 4) : 0;
   // about half of the curves, and some point colors
   for(int c = 0; c < TT_CURVES; c++)
@@ -347,7 +348,7 @@ static void a_photo(const char *path)
     if(high - low == 1 && start.values[c] == 1) a.values[TT_EXPOSURE] = a.values[TT_SATURATION] = 1, a.values[TT_WHITE_CHOSEN] = 1, a.values[TT_TEMPERATURE] = 9000;
     set(&a);
     tt_frame *without = tt_frame_retain(last);
-    a.values[c] = high - low == 1 ? 1 - start.values[c] : c == TT_TONE || c == TT_GRAY_TONE ? TT_AGX : low + 0.8f * (high - low);
+    a.values[c] = high - low == 1 ? 1 - start.values[c] : c == TT_PRESERVE_COLOR ? TT_EACH_COLOR : c == TT_TONE || c == TT_GRAY_TONE ? TT_AGX : low + 0.8f * (high - low);
     set(&a);
     CHECK(difference(without, last, &mean) > 0 && mean > 0.0001, "%s changes the picture: %.4f on average", control, mean);
     tt_frame_release(without);

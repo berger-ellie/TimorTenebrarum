@@ -116,7 +116,8 @@ static double tone_error(const tt_adjust *a, int *where)
     const tt_shape *all = &a->curves[TT_CURVE_RGB];
     if(all->count && a->values[TT_PRESERVE_COLOR])
     {
-      const float l = 0.2790f * in[0] + 0.6753f * in[1] + 0.0456f * in[2]; // as darktable, of BT.2020 at D50
+      const float l = a->values[TT_PRESERVE_COLOR] == TT_PRESERVE_BY_BRIGHTEST ? fmaxf(in[0], fmaxf(in[1], in[2]))
+        : 0.2790f * in[0] + 0.6753f * in[1] + 0.0456f * in[2]; // as darktable, of BT.2020 at D50
       const float more = tt_curve_to_light(curve_at(TT_CURVE_RGB, all, tt_curve_from_light(l))) / l;
       for(int c = 0; c < 3; c++) in[c] *= more;
     }
@@ -158,13 +159,13 @@ static void tone(void)
     for(int k = 0; k < FIELDS; k++) field(k, COLUMNS, ROWS, without[k]);
     CHECK(fabsf(without[FIELDS - 1][0] / field_light(FIELDS - 1) - 1) < (warm ? 0.3f : 0.002f), "the brightest field is %.2f", without[FIELDS - 1][0]);
     for(size_t k = 0; k < sizeof(shapes) / sizeof(*shapes); k++)
-      for(int kind = 0; kind < 4; kind++)
+      for(int kind = 0; kind < 5; kind++)
       {
-        static const char *kinds[] = { "RGB", "RGB, color preserved", "blue", "RGB and red" };
-        if(kind == 1 && !warm) continue;
+        static const char *kinds[] = { "RGB", "RGB, color preserved", "blue", "RGB and red", "RGB, color preserved as in the first version" };
+        if((kind == 1 || kind == 4) && !warm) continue;
         tt_adjust a = start;
         const tt_shape s = shape(shapes[k].count, shapes[k].xy);
-        a.values[TT_PRESERVE_COLOR] = kind == 1;
+        a.values[TT_PRESERVE_COLOR] = kind == 1 ? TT_PRESERVE_BY_BRIGHTEST : kind == 4 ? TT_PRESERVE_BY_LOOKS : TT_EACH_COLOR;
         a.curves[kind == 2 ? TT_CURVE_BLUE : TT_CURVE_RGB] = s;
         if(kind == 3) a.curves[TT_CURVE_RED] = SHAPE(0, 0, 0.4, 0.5, 1, 1);
         set(&a);

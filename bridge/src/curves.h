@@ -42,7 +42,7 @@ void curves_color_nodes(tt_curve which, const tt_shape *shape, float softness, n
 
 /* Where the pixels of a picture lie on a curve's axis, and how often each place
  * is used. rgb has 4 floats a pixel, linear and BT.2020; white is 1 / scale. */
-void curves_find_places(dt_develop_t *dev, tt_curve which, gboolean preserve, const float *rgb, size_t count,
+void curves_find_places(dt_develop_t *dev, tt_curve which, int preserve, const float *rgb, size_t count,
                         float scale, float top, float *places, float *histogram);
 
 /* a picked color in the terms of darktable's parametric masks */

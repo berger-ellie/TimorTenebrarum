@@ -389,7 +389,7 @@ static float _colorfulness(const float *gamut, const float *rgb)
   return CLAMP(HCB[1] / HCB[2] / fmaxf(HSB[1], FLT_MIN), 0.0f, 1.0f);
 }
 
-void curves_find_places(dt_develop_t *dev, const tt_curve which, const gboolean preserve, const float *rgb,
+void curves_find_places(dt_develop_t *dev, const tt_curve which, const int preserve, const float *rgb,
                         const size_t count, const float scale, const float top, float *places, float *histogram)
 {
   const dt_iop_order_iccprofile_info_t *work =
@@ -405,7 +405,8 @@ void curves_find_places(dt_develop_t *dev, const tt_curve which, const gboolean 
     dt_aligned_pixel_t XYZ, Lab;
     float x;
     if(which == TT_CURVE_RGB)
-      x = tt_curve_from_light(scale * fmaxf(preserve ? dt_ioppr_get_rgb_matrix_luminance
+      x = tt_curve_from_light(scale * fmaxf(preserve == TT_PRESERVE_BY_BRIGHTEST ? max3f(p)
+                                : preserve ? dt_ioppr_get_rgb_matrix_luminance
                                 (p, work->matrix_in, work->lut_in, work->unbounded_coeffs_in, work->lutsize,
                                  work->nonlinearlut) : (p[0] + p[1] + p[2]) / 3.0f, 0.0f));
     else if(_is_tone(which))

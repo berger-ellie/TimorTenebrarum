@@ -147,7 +147,8 @@ final class Editor: ObservableObject {
     /// For the panels while there is no photo.
     private static let nothing: Adjust = {
         var new = Adjust()
-        for control in Panel.allCases.map(\.power) + [TT_PRESERVE_COLOR] { new[control] = 1 }
+        for control in Panel.allCases.map(\.power) { new[control] = 1 }
+        new[TT_PRESERVE_COLOR] = Float(TT_PRESERVE_BY_BRIGHTEST.rawValue)
         new[TT_TONE] = Float(TT_SMOOTH.rawValue)
         new[TT_TEMPERATURE] = 5000
         return new

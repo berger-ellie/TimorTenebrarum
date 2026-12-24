@@ -127,13 +127,18 @@ typedef enum tt_control {
   TT_HDR,                  // 1: highlights may be brighter than white in the view
 
   TT_TONE_CURVES,          // the panels' switches, as above
-  TT_PRESERVE_COLOR,       // 1: the RGB curve only changes brightness
+  TT_PRESERVE_COLOR,       // the RGB curve only changes brightness, see below
   TT_COLOR_CURVES,
   TT_SOFTNESS,             // of the color curves, 0 to 100
   TT_POINT_COLOR,
   TT_GRAY_LAST,            // 1: the gray mix comes after the color curves and point color
   TT_CONTROLS
 } tt_control;
+
+/* What the RGB curve goes by. The brightest of a color's three parts keeps dark,
+ * strong colors from glowing when they are made brighter. The other one is how
+ * bright it looks, as the first version with curves had it: edits made with that keep it. */
+enum tt_preserve { TT_EACH_COLOR, TT_PRESERVE_BY_LOOKS, TT_PRESERVE_BY_BRIGHTEST };
 
 typedef enum tt_tone {
   TT_SMOOTH = 1, TT_FILMIC, TT_AGX,

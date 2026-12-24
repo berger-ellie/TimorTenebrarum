@@ -81,7 +81,7 @@ static const struct { const char *name; float low, high, start; } CONTROLS[TT_CO
   [TT_GRAY_BLUE] = { "gray-blue", -100, 100, 0 },
   [TT_HDR] = { "hdr", 0, 1, 0 },
   [TT_TONE_CURVES] = { "tone-curves", 0, 1, 1 },
-  [TT_PRESERVE_COLOR] = { "preserve-color", 0, 1, 1 },
+  [TT_PRESERVE_COLOR] = { "preserve-color", TT_EACH_COLOR, TT_PRESERVE_BY_BRIGHTEST, TT_PRESERVE_BY_BRIGHTEST },
   [TT_COLOR_CURVES] = { "color-curves", 0, 1, 1 },
   [TT_SOFTNESS] = { "softness", 0, 100, 0 },
   [TT_POINT_COLOR] = { "point-color", 0, 1, 1 },
@@ -561,6 +561,7 @@ static void _effective(const adjust_t *a, const tt_adjust *from, tt_adjust *to)
     v[TT_CONTRAST] = v[TT_GRAY_CONTRAST];
   }
   v[TT_TONE] = roundf(v[TT_TONE]);
+  v[TT_PRESERVE_COLOR] = roundf(v[TT_PRESERVE_COLOR]);
   if(a->raw && v[TT_TONE] == TT_AS_IN_FILE) v[TT_TONE] = TT_SMOOTH; // exactly one is on
 
   const gboolean gray = v[TT_BLACK_AND_WHITE] != 0.0f;
@@ -881,7 +882,8 @@ static gboolean _settings(const adjust_t *a, const _which_t which, const tt_adju
       _put(m, params, "compensate_middle_grey", FALSE);
       _put(m, params, "curve_autoscale", which == CURVE ? 0 : 1);
       // the brightness is what the curve goes by, and the color stays the same
-      _put(m, params, "preserve_colors", which == CURVE && v[TT_PRESERVE_COLOR] != 0.0f ? DT_RGB_NORM_LUMINANCE : DT_RGB_NORM_NONE);
+      static const int norms[] = { DT_RGB_NORM_NONE, DT_RGB_NORM_LUMINANCE, DT_RGB_NORM_MAX };
+      _put(m, params, "preserve_colors", which == CURVE ? norms[(int)v[TT_PRESERVE_COLOR]] : DT_RGB_NORM_NONE);
       for(int c = 0; c < 3; c++)
       {
         const tt_shape *shape = &all->curves[which == CURVE ? TT_CURVE_RGB : TT_CURVE_RED + c];
@@ -1140,7 +1142,8 @@ static char *_as_text(const adjust_t *a, const tt_adjust *values)
   GString *text = g_string_new(NULL);
   for(int c = 0; c < TT_CONTROLS; c++)
   {
-    if(values->values[c] == a->start.values[c]) continue;
+    // how a color is preserved is always told, see adjust_begin()
+    if(values->values[c] == a->start.values[c] && !(c == TT_PRESERVE_COLOR && values->curves[TT_CURVE_RGB].count)) continue;
     g_string_append_printf(text, "%s%s", text->len ? " " : "", CONTROLS[c].name);
     _add_number(text, "=", values->values[c]);
   }
@@ -1309,6 +1312,8 @@ adjust_t *adjust_begin(dt_develop_t *dev)
   a->start.values[TT_TINT] = _valid(TT_TINT, tint);
 
   a->stored = a->start;
+  // one that does not say how is from the first version with curves
+  if(text && strstr(text, "rgb-curve=")) a->stored.values[TT_PRESERVE_COLOR] = TT_PRESERVE_BY_LOOKS;
   if(text) _from_text(text, &a->stored);
   g_free(text);
   return a;

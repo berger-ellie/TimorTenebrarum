@@ -27,7 +27,7 @@ struct ToneCurvesPanel: View {
                 Text("Preserve color").opacity(editor.opened == nil ? 0.45 : 1)
                 Spacer()
                 Choice(values: [(true, "On"), (false, "Off")], selected: editor.adjust[TT_PRESERVE_COLOR] != 0, width: 44) {
-                    editor.set(TT_PRESERVE_COLOR, to: $0 ? 1 : 0)
+                    editor.set(TT_PRESERVE_COLOR, to: $0 ? Float(TT_PRESERVE_BY_BRIGHTEST.rawValue) : 0)
                 }
                 .disabled(editor.opened == nil)
                 .help("On: the RGB curve only changes brightness. Off: more contrast also makes colors stronger, as with film.")
