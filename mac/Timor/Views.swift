@@ -20,7 +20,7 @@ struct AppView: View {
             ZStack { // the grid stays where it was while another tab is open
                 CullingView(library: library, grid: grid).opacity(tab == .culling ? 1 : 0)
                     .allowsHitTesting(tab == .culling).accessibilityHidden(tab != .culling)
-                if tab == .adjust { AdjustView(library: library) } else if tab != .culling { Later(tab: tab) }
+                if library.isEditing { AdjustView(library: library) } else if tab != .culling { Later(tab: tab) }
             }
             Rectangle().fill(Color.border).frame(height: 1)
             tabs

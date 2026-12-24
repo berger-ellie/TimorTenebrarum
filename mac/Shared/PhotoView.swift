@@ -13,6 +13,24 @@ import Metal
 import QuartzCore
 import TimorBridge
 
+/// Something on top of the photo that is worked on with the mouse, like the handles of a
+/// mask. Points are in the view, from its upper left corner.
+@MainActor
+protocol PhotoTool: AnyObject {
+    /// As large as the view, with y growing downwards.
+    var layer: CALayer { get }
+    /// The photo is somewhere else in the view now, or larger or smaller.
+    func photoMoved()
+    /// If this drag is for the tool. Else it moves the photo, and a click zooms.
+    func pressed(at point: CGPoint, _ event: NSEvent) -> Bool
+    func dragged(to point: CGPoint, _ event: NSEvent)
+    func released(at point: CGPoint, _ event: NSEvent)
+    /// The mouse moves without a button, or has left the view.
+    func hovered(at point: CGPoint?)
+    /// nil for the usual one.
+    func cursor(at point: CGPoint) -> NSCursor?
+}
+
 /// Draws the engine's pictures with Metal.
 ///
 /// The layer takes linear light with BT.2020 primaries, where 1.0 is the
@@ -33,6 +51,8 @@ final class PhotoView: NSView {
     /// The mouse is over this place in the photo, from 0 to 1, or not over the photo.
     var onHover: ((CGPoint?) -> Void)?
     var onTouched: () -> Void = {}
+    /// What gets the mouse before the photo itself, and is drawn on top of it.
+    var tool: PhotoTool? { didSet { if tool !== oldValue { toolChanged(oldValue) } } }
     /// A picture reached the screen at this time (CACurrentMediaTime's clock).
     var onShown: ((Frame, CFTimeInterval) -> Void)?
     /// If the mouse can zoom and move the photo.
@@ -59,7 +79,7 @@ final class PhotoView: NSView {
     private let sharp: MTLSamplerState, smooth: MTLSamplerState
     private var reported = (0, 0)
     private let metal = CAMetalLayer(), standIn = CALayer()
-    private var dragged = false
+    private var dragged = false, isTooling = false
 
     private static let shaders = """
         #include <metal_stdlib>
@@ -143,9 +163,29 @@ final class PhotoView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         standIn.frame = bounds
+        layOutTool()
         CATransaction.commit()
         onSize(size.0, size.1)
         draw()
+        tool?.photoMoved()
+    }
+
+    private func toolChanged(_ old: PhotoTool?) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        old?.layer.removeFromSuperlayer()
+        if let tool { metal.addSublayer(tool.layer) }
+        layOutTool()
+        CATransaction.commit()
+        isTooling = false
+        window?.invalidateCursorRects(for: self)
+        tool?.photoMoved()
+    }
+
+    private func layOutTool() {
+        guard let layer = tool?.layer else { return }
+        layer.frame = metal.bounds
+        layer.isGeometryFlipped = convertToLayer(NSPoint.zero).y > 0.5
     }
 
     /// In screen pixels.
@@ -177,6 +217,7 @@ final class PhotoView: NSView {
         }
         if !standIn.isHidden { hideStandIn() }
         draw()
+        tool?.photoMoved()
     }
 
     /// Another photo comes: until then show this small picture of it.
@@ -190,6 +231,7 @@ final class PhotoView: NSView {
         standIn.isHidden = image == nil
         CATransaction.commit()
         draw()
+        tool?.photoMoved()
     }
 
     private func hideStandIn() {
@@ -206,6 +248,7 @@ final class PhotoView: NSView {
         window?.invalidateCursorRects(for: self)
         onMove(center)
         draw()
+        tool?.photoMoved()
     }
 
     // MARK: places. All in screen pixels, from the upper left corner
@@ -246,17 +289,27 @@ final class PhotoView: NSView {
 
     /// The place in the photo, from 0 to 1, that is under this point of the view.
     func place(at point: CGPoint) -> CGPoint? {
-        guard let target, let scale = window?.backingScaleFactor else { return nil }
-        let corner = corner(target)
-        let place = CGPoint(x: (point.x * scale - corner.x) / target.width, y: (point.y * scale - corner.y) / target.height)
-        return (0...1).contains(place.x) && (0...1).contains(place.y) ? place : nil
+        placeBeyond(at: point).flatMap { (0...1).contains($0.x) && (0...1).contains($0.y) ? $0 : nil }
     }
 
-    /// The other way round, for the self-test.
+    /// The same, but it goes on outside of the photo.
+    func placeBeyond(at point: CGPoint) -> CGPoint? {
+        guard let target, let scale = window?.backingScaleFactor else { return nil }
+        let corner = corner(target)
+        return CGPoint(x: (point.x * scale - corner.x) / target.width, y: (point.y * scale - corner.y) / target.height)
+    }
+
+    /// The other way round.
     func point(of place: CGPoint) -> CGPoint? {
         guard let target, let scale = window?.backingScaleFactor else { return nil }
         let corner = corner(target)
         return CGPoint(x: (corner.x + place.x * target.width) / scale, y: (corner.y + place.y * target.height) / scale)
+    }
+
+    /// Where the whole photo lies in the view, also what is outside of it.
+    var photoFrame: CGRect? {
+        guard let corner = point(of: .zero), let end = point(of: CGPoint(x: 1, y: 1)) else { return nil }
+        return CGRect(x: corner.x, y: corner.y, width: end.x - corner.x, height: end.y - corner.y)
     }
 
     /// If all that is on screen is as sharp as it gets.
@@ -332,13 +385,21 @@ final class PhotoView: NSView {
         addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp], owner: self))
     }
 
-    override func mouseMoved(with event: NSEvent) { onHover?(place(at: convert(event.locationInWindow, from: nil))) }
-    override func mouseExited(with event: NSEvent) { onHover?(nil) }
-
-    override func resetCursorRects() {
-        if onPick != nil { addCursorRect(bounds, cursor: .crosshair) }
-        else if center != nil { addCursorRect(bounds, cursor: .openHand) }
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        onHover?(place(at: point))
+        guard let tool else { return }
+        tool.hovered(at: point)
+        ((onPick == nil ? tool.cursor(at: point) : nil) ?? usualCursor).set()
     }
+
+    override func mouseExited(with event: NSEvent) {
+        onHover?(nil)
+        tool?.hovered(at: nil)
+    }
+
+    private var usualCursor: NSCursor { onPick != nil ? .crosshair : center != nil ? .openHand : .arrow }
+    override func resetCursorRects() { if usualCursor != .arrow { addCursorRect(bounds, cursor: usualCursor) } }
 
     /// 100 % with this point staying where it is, or back.
     func toggleZoom(at point: CGPoint? = nil) {
@@ -357,17 +418,24 @@ final class PhotoView: NSView {
         guard isInteractive else { return super.mouseDown(with: event) }
         dragged = false
         onTouched()
+        isTooling = onPick == nil && tool?.pressed(at: convert(event.locationInWindow, from: nil), event) ?? false
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard isInteractive else { return }
+        if isTooling { tool?.dragged(to: convert(event.locationInWindow, from: nil), event); return }
         if abs(event.deltaX) + abs(event.deltaY) > 0 { dragged = true }
         pan(event.deltaX, event.deltaY)
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard isInteractive, !dragged else { return }
         let point = convert(event.locationInWindow, from: nil)
+        if isTooling {
+            isTooling = false
+            tool?.released(at: point, event)
+            return
+        }
+        guard isInteractive, !dragged else { return }
         if let onPick { place(at: point).map(onPick) } else { toggleZoom(at: point) }
     }
 

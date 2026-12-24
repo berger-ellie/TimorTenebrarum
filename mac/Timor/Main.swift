@@ -179,7 +179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc private func setMode(_ item: NSMenuItem) { library.show(Library.Mode.allCases[item.tag]) }
-    @objc private func toggleZoom() { if library.tab == .adjust { library.editor.toggleZoom() } else { library.zoom.toggle() } }
+    @objc private func toggleZoom() { if library.isEditing { library.editor.toggleZoom() } else { library.zoom.toggle() } }
     @objc private func toggleOriginal() { library.editor.setOriginal(!library.editor.showsOriginal) }
     @objc private func toggleStrip() { library.editor.showsStrip.toggle() }
     @objc private func togglePeaking() { library.showsPeaking.toggle() }
@@ -192,7 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let marks = library.current?.marks
         // in another tab nobody would see what changes
-        let culling = library.tab == .culling && !hasDialog, adjusting = library.tab == .adjust && !hasDialog
+        let culling = library.tab == .culling && !hasDialog, adjusting = library.isEditing && !hasDialog
         let editor = library.editor
         switch item.action {
         case #selector(importFolder): return library.isReady && !hasDialog && !library.isRenaming
