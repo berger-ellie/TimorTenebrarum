@@ -231,6 +231,7 @@ struct OpenPhoto {
     /// As it was stored, and without any changes.
     let adjust: Adjust, start: Adjust
     let areas: [Area]
+    let retouch: Retouch
 }
 
 /// What came in since the last report of an import.
@@ -294,7 +295,8 @@ final class Engine {
                 OpenPhoto(id: p.pointee.id, width: Int(p.pointee.width), height: Int(p.pointee.height),
                           camera: String(cString: p.pointee.camera), isRaw: p.pointee.raw, isMonochrome: p.pointee.monochrome,
                           adjust: Adjust(raw: p.pointee.adjust), start: Adjust(raw: p.pointee.start),
-                          areas: UnsafeBufferPointer(start: p.pointee.areas, count: Int(p.pointee.area_count)).map(Area.init))
+                          areas: UnsafeBufferPointer(start: p.pointee.areas, count: Int(p.pointee.area_count)).map(Area.init),
+                          retouch: Retouch(p.pointee.retouch))
             }
             let error = error.map { String(cString: $0) }
             Engine.main(context) { $0.onOpened(photo, error) }

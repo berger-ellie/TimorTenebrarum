@@ -25,6 +25,7 @@ struct ToolNotice: View {
 struct EditSidebar: View {
     @ObservedObject var editor: Editor
     @ObservedObject var areas: Areas
+    @ObservedObject var retouching: Retouching
 
     var body: some View {
         GeometryReader { space in
@@ -35,7 +36,10 @@ struct EditSidebar: View {
                     VStack(spacing: 0) {
                         AreaList(editor: editor, areas: areas)
                         line
-                        if let area = areas.area {
+                        if retouching.isOpen {
+                            RetouchSettings(editor: editor, retouching: retouching)
+                            line
+                        } else if let area = areas.area {
                             AreaSettings(editor: editor, areas: areas, area: area).id(area.id)
                             line
                             ForEach(Editor.Panel.ofAreas, id: \.self) { panel in
@@ -65,10 +69,10 @@ private struct AreaList: View {
             Text("Areas").font(.system(size: 14, weight: .semibold))
             if list.isEmpty {
                 note("An area is a part of the photo with adjustments of its own, like a sky or a face. Start with how to select it.")
-            } else {
-                VStack(spacing: 3) { // the last one works on what the others have made: like a stack
-                    ForEach(list.reversed()) { AreaRow(areas: areas, area: $0, isSelected: $0.id == areas.selected) }
-                }
+            }
+            VStack(spacing: 3) { // the last one works on what the others have made: like a stack
+                ForEach(list.reversed()) { AreaRow(areas: areas, area: $0, isSelected: $0.id == areas.selected) }
+                RetouchRow(editor: editor, retouching: editor.retouching) // it is done before all of them
             }
             Text("New area from").foregroundStyle(Color.secondaryText)
             Flow(spacing: 6) {

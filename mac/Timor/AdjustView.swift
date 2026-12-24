@@ -43,7 +43,7 @@ struct AdjustView: View {
                     }
                 }
                 Rectangle().fill(Color.border).frame(width: 1)
-                Group { if editor.isLocal { EditSidebar(editor: editor, areas: editor.areas) } else { AdjustSidebar(editor: editor) } }
+                Group { if editor.isLocal { EditSidebar(editor: editor, areas: editor.areas, retouching: editor.retouching) } else { AdjustSidebar(editor: editor) } }
                     .frame(width: isWide ? min(600, max(330, area.size.width * 0.5)) : 330)
             } }
         }

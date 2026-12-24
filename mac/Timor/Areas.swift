@@ -56,7 +56,9 @@ final class Areas: ObservableObject {
         self.engine = engine
         tools = editor.view.map { MaskTools(self, $0) }
         engine.onPlaces = { [weak self] places in
-            if places.photo == self?.editor.photo?.id { self?.tools?.places = places }
+            guard let self, places.photo == self.editor.photo?.id else { return }
+            tools?.places = places
+            self.editor.retouching.tools?.places = places
         }
         engine.onMask = { [weak self] in self?.told($0) }
     }
@@ -70,10 +72,16 @@ final class Areas: ObservableObject {
     /// Whether the Edit tab shows. It remembers the area for when it does again.
     func setVisible(_ visible: Bool) {
         isVisible = visible
-        editor.view?.tool = visible ? tools : nil
+        toolChanged()
         engine.watchMasks(visible)
         editor.aim(at: visible ? selected : nil)
         maskChanged()
+    }
+
+    /// The mouse is for the areas or for retouching.
+    func toolChanged() {
+        guard isVisible else { editor.view?.tool = nil; return }
+        if editor.retouching.isOpen { editor.view?.tool = editor.retouching.tools } else { editor.view?.tool = tools }
     }
 
     /// Another photo is open, or none.
@@ -83,7 +91,11 @@ final class Areas: ObservableObject {
         previews = [:]
         shown = nil // the engine has forgotten it, too
         tools?.picture = nil
-        if tools?.places?.photo != editor.photo?.id { tools?.places = nil }
+        editor.retouching.photoChanged()
+        if tools?.places?.photo != editor.photo?.id {
+            tools?.places = nil
+            editor.retouching.tools?.places = nil
+        }
         maskChanged()
     }
 
@@ -94,6 +106,7 @@ final class Areas: ObservableObject {
 
     /// Without an end to what is being dragged.
     private func choose(_ id: Int32?, mask k: Int = 0) {
+        if id != nil { editor.retouching.close() }
         if selected != id {
             selected = id
             wantsMask = nil
@@ -147,6 +160,7 @@ final class Areas: ObservableObject {
             engine.showMask(of: new)
         }
         tools?.draw()
+        editor.retouching.tools?.draw()
     }
 
     private func told(_ news: MaskPicture) {
@@ -244,6 +258,7 @@ final class Areas: ObservableObject {
         editor.end()
         if isAgain { return }
         editor.setOriginal(false)
+        editor.retouching.close()
         task = new
         switch kind {
         case .brightness: // the bright half, to begin with something
@@ -358,6 +373,7 @@ final class Areas: ObservableObject {
     func hintButton() { if corners.count > 2 { tools?.finishShape() } else { stop() } }
 
     func keyDown(_ event: NSEvent) -> Bool {
+        if editor.retouching.isOpen { return editor.retouching.keyDown(event) }
         switch (event.specialKey, event.charactersIgnoringModifiers?.lowercased()) {
         case (.delete, _), (.deleteForward, _):
             guard !event.isARepeat else { return true }

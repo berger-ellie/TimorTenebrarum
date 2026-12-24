@@ -17,6 +17,7 @@ struct Edits: Equatable {
     var adjust: Adjust
     /// Those for parts of it, in the order they work in, which is that of their ids.
     var areas: [Area] = []
+    var retouch = Retouch()
 }
 
 /// The photo that is open in the Adjust and Edit tabs: its picture, what the user has
@@ -36,6 +37,7 @@ final class Editor: ObservableObject {
     let scopes: Scopes
     let headroom = Headroom()
     private(set) lazy var areas = Areas(editor: self, engine: engine)
+    private(set) lazy var retouching = Retouching(editor: self)
 
     /// The photo to show, and once the engine has it open, its details.
     @Published private(set) var photo: Photo?
@@ -264,7 +266,7 @@ final class Editor: ObservableObject {
                 (films, papers) = (all.filter { !$0.isPaper }, all.filter(\.isPaper))
             }
             opened = new
-            edits = Edits(adjust: new.adjust, areas: new.areas)
+            edits = Edits(adjust: new.adjust, areas: new.areas, retouch: new.retouch)
             areas.photoChanged()
             if let pending, pending.photo == new.id { apply(pending.edits) }
             pending = nil
@@ -346,11 +348,16 @@ final class Editor: ObservableObject {
     }
 
     /// The areas themselves, while something of them is dragged.
-    func set(areas work: (inout [Area]) -> Void) {
+    func set(areas work: (inout [Area]) -> Void) { drag { work(&$0.areas) } }
+
+    /// The same for what is retouched.
+    func set(retouch work: (inout Retouch) -> Void) { drag { work(&$0.retouch) } }
+
+    private func drag(_ work: (inout Edits) -> Void) {
         guard opened != nil else { return }
         if before == nil { begin() }
         var new = edits
-        work(&new.areas)
+        work(&new)
         send(new)
     }
 
@@ -430,6 +437,10 @@ final class Editor: ObservableObject {
             lastChange = engine.set(edits.areas, of: opened.id)
             areas.changed(from: old.areas)
         }
+        if edits.retouch != old.retouch {
+            lastChange = engine.set(edits.retouch, of: opened.id)
+            retouching.changed(from: old.retouch)
+        }
     }
 
     private func remember(_ old: Edits) {
@@ -462,6 +473,7 @@ final class Editor: ObservableObject {
         updateHDR()
         tellEngine(from: old)
         if new.areas != old.areas { areas.show(whatChangedFrom: old.areas) }
+        if new.retouch != old.retouch { retouching.open() }
         watchCurves()
     }
 

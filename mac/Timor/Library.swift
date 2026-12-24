@@ -602,7 +602,7 @@ final class Library: ObservableObject {
     /// Back or forward to other adjustments, in the tab where one can see it.
     private func restore(_ edits: Edits, from old: Edits, of id: Int32) {
         guard places[id] != nil else { return }
-        let right: Tab = edits.areas != old.areas ? .edit : .adjust
+        let right: Tab = edits.areas != old.areas || edits.retouch != old.retouch ? .edit : .adjust
         if tab != right { tab = right }
         editor.restore(edits, of: id)
         if current?.id != id {
