@@ -53,6 +53,11 @@ sips -Z 600 $work/files/long.jpg --out $work/photos/small.jpg > /dev/null 2>&1
 run deliver $work/photos/small.jpg - $work/files/enlarged.jpg "type=jpeg long=1500 enlarge" deliver $work/photos/small.jpg - $work/files/small.jpg "type=jpeg long=1500"
 s=$(size $work/files/enlarged.jpg); same "enlarged" $(( ${s%x*} > ${s#*x} ? ${s%x*} : ${s#*x} )) 1500
 same "not enlarged" "$(size $work/files/small.jpg)" "$(size $work/photos/small.jpg)"
+run deliver $second $edits $work/files/scaled.tif "type=tiff bits=16 color=srgb long=1500" > /dev/null
+mkdir -p $work/cli/{config,cache}
+$ENGINE_PREFIX/bin/darktable-cli $second $edits $work/files/cli.tif --width 1500 --height 1500 --hq true --icc-type SRGB \
+  --core --configdir $work/cli/config --cachedir $work/cli/cache --library :memory: --conf plugins/imageio/format/tiff/bpp=16 >> $work/log 2>&1
+same "pixels unlike those of darktable-cli, 1500 on the long edge" "$(both $work/files/scaled.tif $work/files/cli.tif)" "0"
 
 echo "- colors"
 for c in srgb p3 adobe prophoto; do
@@ -65,6 +70,65 @@ for c in p3 adobe prophoto; do
     \( $work/files/$c.tif -profile "/System/Library/ColorSync/Profiles/sRGB Profile.icc" \) null: 2>&1 | sed 's/.*(\(.*\)).*/\1/')
   same "$c looks like sRGB, on average less than 2 of 256 steps away ($d)" $(( d < 0.008 )) 1
 done
+
+echo "- borders and watermarks"
+pixel() { $DEPS_PREFIX/bin/magick "$1[0]" -depth 8 -format "%[fx:round(255*p{$2}.r)] %[fx:round(255*p{$2}.g)] %[fx:round(255*p{$2}.b)]" info: 2>> $work/log; }
+near() { # WHAT GOT EXPECTED: three numbers each, not more than 3 apart
+  local a=($=2) b=($=3) good=1; for k in 1 2 3; do (( good = good && abs(${a[k]:-999} - b[k]) <= 3 )); done
+  if (( good )); then echo "ok     $1: $2"; else echo "FAILED $1: “$2”, expected “$3”"; failed=1; fi }
+zmodload zsh/mathfunc
+run deliver $second $edits $work/files/even.tif "type=tiff bits=8 long=2048 even=5 border=ff8000" \
+    deliver $second $edits $work/files/even-pro.tif "type=tiff bits=16 color=prophoto long=2048 even=5 border=ff8000" \
+    deliver $second $edits $work/files/feed.tif "type=tiff bits=8 within=1080x1350 shape=4:5 border=ffffff mark=00ff00" \
+    deliver $second $edits $work/files/turned.jpg "type=jpeg within=1080x1350 shape=4:5 turn margin=2 border=000000" \
+    deliver $second $edits $work/files/framed.tif "type=tiff bits=16 even=3 border=000000" | grep problem
+s=$(size $work/files/even.tif); wide=${s%x*} high=${s#*x}; long=$(( wide > high ? wide : high ))
+same "the long edge is that of the whole picture" $long 2048
+# 5 % of the photo's short edge, which is what the border leaves of the picture's
+edge=$(( int(rint(2048 * 0.05 * min / (max + 0.1 * min))) ))
+near "the border's color, in the corner" "$(pixel $work/files/even.tif 0,0)" "255 128 0"
+near "and just before the photo" "$(pixel $work/files/even.tif $(( edge - 2 )),$(( high / 2 )))" "255 128 0"
+near "and on the other side" "$(pixel $work/files/even.tif $(( wide - 1 )),$(( high - 1 )))" "255 128 0"
+[[ "$(pixel $work/files/even.tif $(( edge + 1 )),$(( high / 2 )))" == "255 128 0" ]] && { echo "FAILED the border is too wide"; failed=1; }
+near "the same color in ProPhoto RGB" "$($DEPS_PREFIX/bin/magick $work/files/even-pro.tif -profile "/System/Library/ColorSync/Profiles/sRGB Profile.icc" \
+  -depth 8 -format '%[fx:round(255*p{0,0}.r)] %[fx:round(255*p{0,0}.g)] %[fx:round(255*p{0,0}.b)]' info: 2>> $work/log)" "255 128 0"
+same "a shape is exact" "$(size $work/files/feed.tif)" 1080x1350
+same "a turned shape" "$(size $work/files/turned.jpg)" $(( w > h ? 1350 : 1080 ))x$(( w > h ? 1080 : 1350 ))
+same "a border around the full size leaves the photo as it is" "$(
+  s=$(size $work/files/framed.tif); b=$(( (${s%x*} - w) / 2 ))
+  $DEPS_PREFIX/bin/magick $work/files/framed.tif -crop ${w}x${h}+$b+$b +repage $work/files/inside.tif 2>> $work/log; both $work/files/inside.tif $work/files/full.tif)" 0
+# the watermark is half covering, 40 and 20 from the photo's top left
+run deliver $second $edits $work/files/unmarked.tif "type=tiff bits=8 within=1080x1350" deliver $second $edits $work/files/marked.tif "type=tiff bits=8 within=1080x1350 mark=00ff00" | grep problem
+a=($(pixel $work/files/unmarked.tif 90,70)); near "the watermark covers half" "$(pixel $work/files/marked.tif 90,70)" "$(( a[1] / 2 )) $(( (a[2] + 255) / 2 )) $(( a[3] / 2 ))"
+near "and nothing next to it" "$(pixel $work/files/marked.tif 142,70)" "$(pixel $work/files/unmarked.tif 142,70)"
+
+if [[ -n ${(M)types:#avif} ]]; then
+  echo "- HDR"
+  # the same edits with a tone curve, which would end at white
+  cp $edits $work/curve.xmp; sed '2s/$/ rgb-curve=0:0,0.25:0.1,0.75:0.6,1:1/' $work/edits/$id.edit > $work/curve.edit
+  run deliver $second $edits $work/files/hdr.avif "type=avif bits=10 color=hdr long=1000 even=5 border=ffffff" \
+      deliver $second $edits $work/files/straight.avif "type=avif bits=10 color=hdr long=1000" \
+      deliver $second $work/curve.xmp $work/files/curve.avif "type=avif bits=10 color=hdr long=1000" | grep problem
+  # white is 203 nits, which is 0.58 on the PQ curve
+  near "white is where it belongs" "$(pixel $work/files/hdr.avif 2,2)" "148 148 148"
+  a=$($DEPS_PREFIX/bin/magick $work/files/straight.avif -format '%[fx:mean]' info: 2>> $work/log) b=$($DEPS_PREFIX/bin/magick $work/files/curve.avif -format '%[fx:mean]' info: 2>> $work/log)
+  same "the tone curve is in it ($a, $b)" $(( abs(a - b) > 0.003 )) 1
+  for f in hdr curve; do
+    m=$($DEPS_PREFIX/bin/magick $work/files/$f.avif -format '%[fx:maxima]' info: 2>> $work/log)
+    same "$f: something is brighter than white ($m)" $(( ${m:-0} > 0.6 )) 1
+  done
+  # an area too, which has the photo's tone curve around it
+  mkdir $work/edits/area
+  run freeze "exposure=0.7 contrast=35 vibrance=30 shadows=40 clarity=30 area=-2" $second $work/edits/area $work/files/area.tif > $work/area
+  id=$(awk '/frozen/ { print $2 }' $work/area) area=$work/edits/area
+  sed -i '' '2s/$/ rgb-curve=0:0,0.25:0.1,0.75:0.6,1:1/' $area/$id.edit
+  run deliver $second $area/$id.xmp $work/files/area.avif "type=avif bits=10 color=hdr long=1000" | grep problem
+  mean() { $DEPS_PREFIX/bin/magick $1 -gravity $2 -crop 8%x8%+0+0 +repage -format '%[fx:mean]' info: 2>> $work/log; }
+  a=$(mean $work/files/curve.avif Center) b=$(mean $work/files/area.avif Center)
+  same "an area is in it ($a, $b)" $(( a - b > 0.05 )) 1
+  a=$(mean $work/files/curve.avif SouthEast) b=$(mean $work/files/area.avif SouthEast)
+  same "and only there ($a, $b)" $(( abs(a - b) < 0.003 )) 1
+fi
 
 echo "- metadata"
 fact=$work/photos/facts.jpg; cp $work/photos/small.jpg $fact

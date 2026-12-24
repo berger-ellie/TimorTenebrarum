@@ -39,6 +39,9 @@ gboolean adjust_apply(adjust_t *a, const tt_adjust *values, const areas_list_t *
  * without what only the view uses. Returns what went wrong, or NULL. */
 const char *adjust_store(adjust_t *a, const tt_adjust *values, const areas_list_t *areas, gboolean *edited);
 
+/* Only the photo's history, with what the view uses now, for an HDR export. */
+void adjust_write_as_shown(adjust_t *a);
+
 /* The first part that is not the same in both, or -1. */
 int adjust_first_difference(const tt_adjust *a, const tt_adjust *b);
 

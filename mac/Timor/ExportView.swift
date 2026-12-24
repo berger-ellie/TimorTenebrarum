@@ -17,7 +17,6 @@ struct ExportView: View {
     @ObservedObject var queue: ExportQueue
     /// What the user has chosen here: the selected photos, or all that are shown.
     @State private var isSelection: Bool?
-    @State private var edited: UUID?
 
     init(library: Library) {
         self.library = library
@@ -31,7 +30,7 @@ struct ExportView: View {
                 ExportPhotos(library: library, photos: photos, isSelection: usesSelection) { isSelection = $0 }
                     .frame(width: part)
                 Rectangle().fill(Color.border).frame(width: 1)
-                recipes.frame(width: part * 1.5)
+                recipes(area.size.height).frame(width: part * 1.5)
                 Rectangle().fill(Color.border).frame(width: 1)
                 ExportJobs(library: library, queue: queue).frame(maxWidth: .infinity)
             }
@@ -45,7 +44,7 @@ struct ExportView: View {
 
     // MARK: recipes
 
-    private var recipes: some View {
+    private func recipes(_ height: Double) -> some View {
         let photos = photos, chosen = queue.recipes.all.filter { $0.isOn && queue.types.contains($0.type) }, files = photos.count * chosen.count
         return VStack(spacing: 0) {
             ScrollView {
@@ -53,16 +52,24 @@ struct ExportView: View {
                     Text("Recipes").font(.system(size: 17, weight: .semibold))
                     ForEach(queue.recipes.all) { recipe in
                         RecipeCard(library: library, queue: queue, recipe: Binding { queue.recipes[recipe.id] ?? recipe } set: { queue.change($0) },
-                                   photo: photos.first, isEdited: Binding { edited == recipe.id } set: { edited = $0 ? recipe.id : nil })
+                                   photo: photos.first, isEdited: Binding { queue.edited.recipe == recipe.id } set: { queue.edited = .init(recipe: $0 ? recipe.id : nil) })
                     }
                     Button("New recipe") {
                         let new = Recipe()
                         queue.setRecipes(queue.recipes.all + [new])
-                        edited = new.id
+                        queue.edited = .init(recipe: new.id)
                     }
                     .buttonStyle(SmallButton()).focusable(false)
                 }
                 .padding(16)
+            }
+            // stays in sight while the settings scroll
+            if let id = queue.edited.recipe, let recipe = queue.recipes[id], recipe.border != .none || recipe.watermark != nil {
+                Rectangle().fill(Color.border).frame(height: 1)
+                PictureOf(library: library, photo: photos.first) {
+                    RecipePreview(recipe: recipe, picture: $0, side: min(230, max(120, height * 0.28)), folder: queue.watermarkFolder)
+                }
+                .padding(12).frame(maxWidth: .infinity).background(Color.window)
             }
             Rectangle().fill(Color.border).frame(height: 1)
             HStack(spacing: 12) {
@@ -154,6 +161,24 @@ private struct ExportPhoto: View {
 
 // MARK: one recipe
 
+/// Something with a photo's small picture, as soon as there is one.
+private struct PictureOf<Content: View>: View {
+    let library: Library, photo: Photo?
+    @ViewBuilder let content: (CGImage?) -> Content
+    @State private var picture: CGImage?
+
+    var body: some View {
+        content(picture)
+            .onAppear { look() }
+            .onChange(of: photo?.id) { look() }
+            .onReceive(library.shelf.loaded) { if let photo, $0.contains(photo.id) { look() } }
+    }
+
+    private func look() {
+        if let photo, case .image(let image)? = library.thumbnails[photo.id] { picture = image } else { picture = nil }
+    }
+}
+
 private struct RecipeCard: View {
     let library: Library
     @ObservedObject var queue: ExportQueue
@@ -167,6 +192,7 @@ private struct RecipeCard: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 Toggle(recipe.name, isOn: $recipe.isOn).labelsHidden().disabled(!canWrite)
+                PictureOf(library: library, photo: photo) { RecipePreview(recipe: recipe, picture: $0, side: 52, folder: queue.watermarkFolder) }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(recipe.name.isEmpty ? "Recipe without a name" : recipe.name).font(.system(size: 14, weight: .semibold))
                     Text(canWrite ? recipe.summary : "This Mac can’t make \(recipe.type.title) files.").foregroundStyle(Color.secondaryText)
@@ -195,7 +221,7 @@ private struct RecipeCard: View {
     }
 }
 
-private struct RecipeEditor: View {
+private struct RecipeEditor: EditorRows {
     let library: Library
     let queue: ExportQueue
     @Binding var recipe: Recipe
@@ -213,7 +239,7 @@ private struct RecipeEditor: View {
                 choices(Recipe.FileType.allCases, recipe.type, \.title, isOff: { !queue.types.contains($0) }) { recipe.use($0) }
                 note(recipe.type.words)
             }
-            if recipe.type.depths.count > 1 {
+            if recipe.type.depths.count > 1, recipe.realSpace != .hdr {
                 row("Shades") {
                     choices(recipe.type.depths, recipe.bits) { "\($0) bits" } choose: { recipe.bits = $0 }
                     note(recipe.bits > 8 ? "Fine shades, for smooth skies and for more editing." : "Smaller files. Fine if nobody edits them any more.")
@@ -221,20 +247,20 @@ private struct RecipeEditor: View {
             }
             if recipe.type.hasQuality {
                 row("Quality") {
-                    HStack(spacing: 10) {
-                        TrackHolder(value: Float(recipe.quality), range: 1...100, look: .plain, name: "Quality", words: "\(recipe.quality)",
-                                    begin: {}, change: { recipe.quality = Int($0.rounded()) }, end: {}, hover: {}).frame(height: 18)
-                        NumberEntry(value: $recipe.quality, range: 1...100, name: "Quality", width: 48, end: library.takeKeys)
-                    }
+                    slider("Quality", $recipe.quality, 1...100)
                     if recipe.quality == 100, recipe.type != .jpeg { note("At 100 the file loses nothing.") }
                 }
             }
             row("Size") { size }
             row("Color") {
-                choices(Recipe.Space.allCases, recipe.space, \.title) { recipe.space = $0 }
-                note(recipe.space == .automatic ? "\(recipe.realSpace.title), which fits the purpose." : recipe.space == .srgb ? "Looks right everywhere."
+                choices(Recipe.Space.allCases.filter { $0 != .hdr || recipe.type.holdsHDR }, recipe.space, \.title) { recipe.use($0) }
+                note(recipe.realSpace == .hdr ? "Highlights shine brighter than white on screens that can do it, as with HDR turned on in Adjust."
+                     : recipe.space == .automatic ? "\(recipe.realSpace.title), which fits the purpose." : recipe.space == .srgb ? "Looks right everywhere."
                      : recipe.space == .displayP3 ? "Richer colors, for newer screens." : recipe.space == .adobeRGB ? "Richer greens and blues, for prints." : "All colors there are, for more editing. Best with 16 bits.")
             }
+            line
+            BorderRows(library: library, recipe: $recipe)
+            WatermarkRows(library: library, queue: queue, recipe: $recipe)
             line
             row("File name") { name }
             row("Folder") { folder }
@@ -258,7 +284,7 @@ private struct RecipeEditor: View {
                     Button("Delete") { queue.setRecipes(queue.recipes.all.filter { $0.id != recipe.id }); library.takeKeys() }.buttonStyle(SmallButton())
                     Button("Keep") { isDeleting = false }.buttonStyle(SmallButton())
                 } else {
-                    Button("Duplicate") {
+                    Button("Duplicate recipe") {
                         var copy = recipe
                         copy.id = UUID()
                         copy.name += " copy"
@@ -268,7 +294,7 @@ private struct RecipeEditor: View {
                         queue.setRecipes(all)
                     }
                     .buttonStyle(SmallButton())
-                    Button("Delete…") { isDeleting = true }.buttonStyle(SmallButton())
+                    Button("Delete recipe…") { isDeleting = true }.buttonStyle(SmallButton())
                 }
             }
             .focusable(false)
@@ -276,28 +302,6 @@ private struct RecipeEditor: View {
     }
 
     private var line: some View { Rectangle().fill(Color.border).frame(height: 1) }
-
-    private func row(_ name: String, @ViewBuilder _ content: () -> some View) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(name).foregroundStyle(Color.secondaryText).frame(width: 76, alignment: .leading)
-            VStack(alignment: .leading, spacing: 7) { content() }.frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private func note(_ text: String) -> some View {
-        Text(text).foregroundStyle(Color.secondaryText).fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func choices<T: Hashable>(_ all: [T], _ value: T, _ title: @escaping (T) -> String, isOff: @escaping (T) -> Bool = { _ in false },
-                                      choose: @escaping (T) -> Void) -> some View {
-        Flow {
-            ForEach(all, id: \.self) { one in
-                Button(title(one)) { choose(one) }.buttonStyle(SmallButton(isOn: one == value)).disabled(isOff(one))
-                    .accessibilityAddTraits(one == value ? .isSelected : [])
-            }
-        }
-        .focusable(false)
-    }
 
     @ViewBuilder private var size: some View {
         choices(Recipe.Size.allCases, recipe.size, \.title) { recipe.size = $0 }
@@ -317,7 +321,7 @@ private struct RecipeEditor: View {
                     Text("pixels").foregroundStyle(Color.secondaryText)
                 }
             }
-            if recipe.size == .within { note("The photo keeps its shape and becomes as large as fits.") }
+            if recipe.size == .within, recipe.border != .shape { note("The photo keeps its shape and becomes as large as fits.") }
             Toggle("Enlarge photos that are smaller", isOn: $recipe.enlarges)
         }
     }
@@ -380,7 +384,7 @@ private struct RecipeEditor: View {
 }
 
 /// A whole number to type.
-private struct NumberEntry: View {
+struct NumberEntry: View {
     @Binding var value: Int
     let range: ClosedRange<Int>, name: String, width: Double
     let end: () -> Void
@@ -455,7 +459,7 @@ private struct JobCard: View {
                 ZStack(alignment: .leading) {
                     Color(nsColor: Look.color(0x444444))
                     (!isFinished ? Color.accent : failed.isEmpty ? Color(nsColor: Look.color(0x5cae62)) : Color(nsColor: Look.star))
-                        .frame(width: area.size.width * Double(job.files.count - job.count(.waiting)) / Double(max(job.files.count, 1)))
+                        .frame(width: area.size.width * Double(job.files.count - job.count(.waiting) - failed.count) / Double(max(job.files.count, 1)))
                 }
             }
             .frame(height: 5).clipShape(RoundedRectangle(cornerRadius: 3))
@@ -470,7 +474,7 @@ private struct JobCard: View {
                     if !queue.isPaused { Button(job.isPaused ? "Resume this job" : "Pause this job") { queue.setPaused(job.id, !job.isPaused) } }
                 }
                 if job.count(.done) > 0 { Button("Show in Finder") { show() } }
-                if isFinished { Button("Export again") { queue.again(job.id) }.help("The same photos with this recipe, as they are edited now") }
+                if isFinished, failed.isEmpty { Button("Export again") { queue.again(job.id) }.help("The same photos with this recipe, as they are edited now") }
                 Button("Remove") { queue.remove(job.id) }.help("Files that are finished stay where they are")
             }
             .buttonStyle(SmallButton()).focusable(false)
