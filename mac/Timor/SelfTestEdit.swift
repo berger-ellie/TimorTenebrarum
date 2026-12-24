@@ -111,6 +111,11 @@ extension SelfTest {
             check("  its small picture is in the list", await wait(5) { areas.previews[areas.selected ?? 0] != nil })
             await pictureIfAsked("edit-\(kind.name)")
             if kind == .brush {
+                await drag(line((0.2, 0.5), (0.4, 0.5)))
+                let strokes = areas.chosenMask?.strokes.count
+                press("z", .command); await settle(); _ = await ready()
+                check("  undo takes the last stroke back, and painting goes on",
+                      strokes == 2 && areas.chosenMask?.strokes.count == 1 && areas.task == .paint)
                 press("\u{1b}", code: 53); await settle()
                 check("  Esc stops painting", areas.task == .handles && areas.selected != nil)
             }
@@ -174,7 +179,7 @@ extension SelfTest {
         check("  Option takes a place away", await wait(20) { areas.chosenMask?.clicks.count == 2 && areas.chosenMask?.clicks.last?.kind == .out })
         say("  a further click takes \(text((CACurrentMediaTime() - again) * 1000)) ms")
         press("z", .command); await settle()
-        check("  undo takes the last click back", areas.chosenMask == first)
+        check("  undo takes the last click back, and clicking goes on", areas.chosenMask == first && areas.task == .click)
         await drag(line((0.3, 0.3), (0.7, 0.7)))
         check("  a box replaces nothing but an older box", await wait(20) { areas.chosenMask?.clicks.filter { $0.kind == .corner }.count == 2 && areas.chosenMask?.clicks.count == 3 })
         await pictureIfAsked("edit-Object-box")

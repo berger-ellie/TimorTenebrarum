@@ -145,8 +145,9 @@ final class Areas: ObservableObject {
 
     /// After an undo: the one that it was about.
     func show(whatChangedFrom old: [Area]) {
-        if task == .click { asked = nil } // what was undone does not come back with the answer
+        if task == .click { (asked, isLooking) = (nil, false) } // what was undone does not come back with the answer
         guard let new = list.first(where: { area in !old.contains(area) }) else { return }
+        if new.id != selected { stop() }
         choose(new.id, mask: selected == new.id ? min(mask, max(new.masks.count - 1, 0)) : 0)
     }
 
@@ -338,6 +339,11 @@ final class Areas: ObservableObject {
         tools?.cancel()
         if editor.picking == .areaColor { editor.stopPicking() }
         maskChanged()
+    }
+
+    /// Before an undo. Painting and clicking go on after it, if there is still something to paint or click on.
+    func stopHalfDone() {
+        if case .make = task { stop() } else { tools?.cancel() }
     }
 
     // MARK: an object

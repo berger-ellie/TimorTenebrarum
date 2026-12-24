@@ -480,7 +480,7 @@ final class Editor: ObservableObject {
     /// Undo and redo: for the open photo at once, for another one when it is open.
     func restore(_ new: Edits, of id: Int32) {
         end()
-        areas.stop()
+        areas.stopHalfDone()
         prepare()
         if opened?.id == id { apply(new) } else { pending = (id, new) }
     }

@@ -33,6 +33,8 @@ final class MaskTools: PhotoTool {
     private var grip: Grip?
     /// The mask as it was when it was taken, and where: from there everything is counted.
     private var held: (mask: Mask, at: Place, by: Place)?
+    /// The button is down for a stroke, and nothing has ended it.
+    private var isPainting = false
     private var pressedAt = CGPoint.zero, cornersBefore = 0
     /// The other corner of a box around an object.
     private var boxEnd: CGPoint?
@@ -305,7 +307,7 @@ final class MaskTools: PhotoTool {
         case .make(.shape, _, _):
             guard let last = areas.corners.last.flatMap({ self.point(of: Place($0)) }), hypot(last.x - point.x, last.y - point.y) > 4 else { return }
             areas.addCorner(SIMD2<Float>(source))
-        case .paint: paint(to: source)
+        case .paint: if isPainting { paint(to: source) }
         case .make(.object, _, _), .click:
             guard isFar || boxEnd != nil else { return }
             boxEnd = point
@@ -328,6 +330,7 @@ final class MaskTools: PhotoTool {
         }
         grip = nil
         held = nil
+        isPainting = false
         editor.end()
         draw()
     }
@@ -355,6 +358,7 @@ final class MaskTools: PhotoTool {
         boxEnd = nil
         grip = nil
         held = nil
+        isPainting = false
         draw()
     }
 
@@ -426,6 +430,7 @@ final class MaskTools: PhotoTool {
         let stroke = Mask.Stroke(erases: brush.erases != event.modifierFlags.contains(.option), radius: brush.radius,
                                  softness: brush.softness / 100, strength: brush.strength / 100, points: [SIMD2<Float>(source)])
         editor.begin()
+        isPainting = true
         if case .make = areas.task {
             var mask = Mask(kind: .brush)
             mask.strokes = [stroke]
