@@ -181,13 +181,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func typeTag() { library.typeTag() }
     @objc private func makeFavorite() { library.makeFavorite() }
     @objc private func removePhotos() { library.removeSelected() }
-    /// With what its license asks for: who made the film data, and the terms.
+    /// With what the licenses ask for: who made the film data and the model for objects, and the terms.
     @objc private func showAbout() {
         let text = NSMutableAttributedString(), style = NSMutableParagraphStyle()
         style.alignment = .center
         for (words, link) in [("The engine is ", nil), ("darktable", "https://www.darktable.org"), (", under the GNU GPL 3.\n\nFilm looks: ", nil),
                               ("spektrafilm by Andrea Volpato", "https://github.com/andreavolpato/spektrafilm"), ("\n", nil),
-                              ("Licensed CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/")] as [(String, String?)] {
+                              ("Licensed CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/"), ("\n\nObjects: ", nil),
+                              ("Segment Anything 2.1 by Meta", "https://github.com/facebookresearch/sam2"), ("\n", nil),
+                              ("Licensed Apache 2.0", "https://www.apache.org/licenses/LICENSE-2.0")] as [(String, String?)] {
             var look: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor, .paragraphStyle: style]
             look[.link] = link.flatMap(URL.init(string:))
             text.append(NSAttributedString(string: words, attributes: look))
