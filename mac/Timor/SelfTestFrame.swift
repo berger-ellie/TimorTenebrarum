@@ -242,6 +242,17 @@ extension SelfTest {
             return false
         }
         check("the small picture is cropped too", isRight)
+        // by the lines in it
+        editor.reset(.frame); await settle(); _ = await ready()
+        editor.findUpright()
+        let isFound = await wait(8) { self.editor.adjust != start || self.editor.notice != nil }
+        await settle(); _ = await ready()
+        check("Auto: \(text(Double(editor.adjust[TT_STRAIGHTEN]), 1))°, \(text(Double(editor.adjust[TT_VERTICAL]))), \(text(Double(editor.adjust[TT_HORIZONTAL])))",
+              isFound && editor.notice == nil && editor.adjust[TT_VERTICAL] != 0)
+        await pictureIfAsked("frame-auto")
+        press("z", .command); await settle(); _ = await ready()
+        check("one undo takes it back", editor.adjust == start)
+        press("Z", [.command, .shift]); await settle(); _ = await ready()
         editor.reset(.frame); await settle(); _ = await ready()
         check("Reset: as it began", editor.adjust == start && !editor.isChanged(.frame))
         editor.openDetails = []
@@ -299,6 +310,117 @@ extension SelfTest {
         check("No lens: as it was", editor.adjust == photo.start && difference(plain, again) < 0.5)
         editor.openDetails = []
         await openEverything()
+        await go(.culling)
+    }
+
+    // MARK: speed
+
+    /// A drag of this slider to and fro, as the mouse would do it.
+    private func measure(_ name: String, _ control: tt_control, around middle: Float, by reach: Float) async -> [Double] {
+        guard let track = track(name) else { check("slider \(name) is there", false); return [] }
+        track.scrollToVisible(track.bounds); await pause(0.1)
+        editor.focus(control); await pause(0.4)
+        let y = track.place(of: middle).y, old = editor.adjust
+        let (times, scopes, missing) = await latency { await drag((0...60).map { NSPoint(x: track.place(of: middle + reach * sin(Float($0) / 10)).x, y: y) }) }
+        let released = CACurrentMediaTime(), isSharp = await ready(8)
+        say("  \(name): \(spread(times)); scopes \(spread(scopes)); sharp \(text((CACurrentMediaTime() - released) * 1000)) ms after it" + (isSharp ? "" : " (NOT)")
+            + (missing > 0 ? ", \(missing) not shown" : ""))
+        editor.change { $0 = old }; _ = await ready(8)
+        return times
+    }
+
+    private func useEverything() async {
+        editor.change { for (_, control, to) in Self.sliders { $0[control] = to }; $0[TT_WHITE_CHOSEN] = 1 }
+        _ = await ready()
+    }
+
+    private func fast(_ times: [Double]) {
+        let good = times.filter { $0 < 100 }.count
+        check("mouse to screen under 100 ms for \(good) of \(times.count) changes", Double(good) > Double(times.count) * 0.98)
+    }
+
+    /// The sliders of Frame, and the handles of the crop.
+    func frameSpeed() async {
+        library.filter = Filter()
+        await go(.adjust)
+        guard await ready() else { return check("a photo is open", false) }
+        await openEverything()
+        editor.openDetails = [.perspective, .lens]
+        editor.scopes.restore([.histogram, .waveform])
+        let start = editor.opened!.start
+        for state in ["one", "cropped", "all"] where wants(state) {
+            editor.change { $0 = start }
+            _ = await ready()
+            if state == "all" { await useEverything() }
+            if state != "one" { editor.use(.fixed(4, 5)); _ = await ready() }
+            say(state == "one" ? "\nonly the slider in use:" : state == "all" ? "\ncropped, and everything in use:" : "\ncropped:")
+            var every = await measure("Straighten", TT_STRAIGHTEN, around: 0, by: 6)
+            every += await measure("Perspective: vertical", TT_VERTICAL, around: 0, by: 40)
+            every += await measure("Perspective: horizontal", TT_HORIZONTAL, around: 0, by: 40)
+            fast(every)
+
+            // the photo doesn't change here, only the frame on it
+            editor.setCropping(true); await settle(); _ = await ready()
+            if let box = cropView.box {
+                onScreen = []
+                let monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDragged) { event in
+                    MainActor.assumeIsolated { self.marked = event.timestamp }
+                    return event
+                }
+                await drag((0...90).map { k in onPhoto(box.maxX - box.width * 0.25 * (1 - cos(Double(k) / 12)), box.maxY - box.height * 0.25 * (1 - cos(Double(k) / 12))) }, every: 0.016)
+                if let monitor { NSEvent.removeMonitor(monitor) }
+                say("  a corner of the crop: \(spread(onScreen))")
+                check("the frame follows the mouse within three frames of the screen", !onScreen.isEmpty && onScreen.sorted()[onScreen.count * 95 / 100] < 50)
+            } else { check("the crop is there", false) }
+            editor.setCropping(false); await settle(); _ = await ready()
+        }
+        editor.change { $0 = start }
+        _ = await ready()
+        await go(.culling)
+    }
+
+    /// The same few things for every photo of a small import, to compare cameras: the photos are copies of one.
+    func cameraSpeed() async {
+        library.filter = Filter()
+        await go(.culling)
+        library.select(library.photo(at: 0).id)
+        await go(.adjust)
+        guard await ready() else { return check("a photo is open", false) }
+        await openEverything()
+        editor.scopes.restore([.histogram, .waveform])
+        var first: [Double] = [], sharp: [Double] = []
+        for k in 1..<library.shown.count {
+            await pause(1.5)
+            let next = library.photo(at: k).id, start = CACurrentMediaTime()
+            var seen = 0.0
+            editor.view?.onShown = { frame, time in if frame.info.photo == next, seen == 0, time > 0 { seen = time } }
+            arrow(NSRightArrowFunctionKey); await pause(0.03)
+            guard await wait(25, until: { self.editor.opened?.id == next && self.editor.view?.isSharp ?? false && self.upToDate }) else { check("photo \(k + 1) opens", false); continue }
+            sharp.append((CACurrentMediaTime() - start) * 1000)
+            _ = await wait(1) { seen > 0 }
+            if seen > 0 { first.append((seen - start) * 1000) }
+        }
+        editor.view?.onShown = nil
+        say("next photo: first picture from the engine \(spread(first)); sharp \(spread(sharp))")
+        for state in ["one", "all"] {
+            if state == "all" { await useEverything() }
+            say(state == "one" ? "\nonly the slider in use:" : "\neverything in use:")
+            fast(await measure("Exposure", TT_EXPOSURE, around: 0.5, by: 1))
+            var zooms: [Double] = []
+            for _ in 0..<4 {
+                await pause(0.6)
+                let start = CACurrentMediaTime()
+                editor.toggleZoom(); await pause(0.02)
+                _ = await wait(10) { self.editor.view?.isSharp ?? false && self.upToDate }
+                zooms.append((CACurrentMediaTime() - start) * 1000)
+                editor.fit(); _ = await ready()
+            }
+            say("  to 100 %, sharp: \(spread(zooms))")
+            editor.toggleZoom(); _ = await ready()
+            say("  at 100 %:")
+            fast(await measure("Exposure", TT_EXPOSURE, around: 0.5, by: 1))
+            editor.fit(); _ = await ready()
+        }
         await go(.culling)
     }
 }

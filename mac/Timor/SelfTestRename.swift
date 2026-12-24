@@ -90,6 +90,10 @@ extension SelfTest {
                 await pause(0.03)
             }
             model.pattern = .usual; await pause(0.2)
+            // if another program came to the front meanwhile, macOS would use the first click only to bring this window back
+            if ProcessInfo.processInfo.environment["TIMOR_AWAY"] != nil { sheet.resignKey(); await pause(0.2) }
+            if !sheet.isKeyWindow { NSApp.activate(ignoringOtherApps: true); sheet.makeKey() }
+            check("the window is in front", await wait(5) { sheet.isKeyWindow })
             if let from = at(.sequence), let to = at(.date) {
                 await mouse(.leftMouseDown, from)
                 for k in 1...8 { let t = Double(k) / 8; await mouse(.leftMouseDragged, NSPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)) }

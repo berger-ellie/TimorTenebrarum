@@ -25,7 +25,7 @@ extension SelfTest {
                 + "\(shot.map { "\($0.detail)" } ?? "nothing"), complete \(shot?.isComplete ?? false), \(view.isSharp ? "sharp" : "soft"), at \(view.placeForTest)")
         }
     }
-    private func pane(_ id: Int32?) -> PictureView? { panes.first { $0.photo?.id == id } }
+    func pane(_ id: Int32?) -> PictureView? { panes.first { $0.photo?.id == id } }
     private var areSharp: Bool { !panes.isEmpty && panes.allSatisfy(\.isSharp) }
 
     /// Milliseconds from doing this until the screen shows that it is done.

@@ -19,7 +19,8 @@ import QuartzCore
 ///                             [--pictures] [--compare FILE] [--kill]
 ///                             [--adjust] [--adjust-speed] [--adjust-looks PHOTOS [--edges X/Y,X/Y]]
 ///                             [--adjust-many N] [--adjusted FILE] [--adjust-files]
-///                             [--finish] [--finish-speed] [--frame] [--looks] [--looks-many N]
+///                             [--finish] [--finish-speed] [--frame] [--frame-speed] [--lens] [--looks] [--looks-many N]
+///                             [--camera-speed] [--shoot]
 ///                             [--export] [--export-leave N] [--exported N]
 ///
 /// Keys are events that only this app gets, so it needs no permission from
@@ -259,6 +260,9 @@ final class SelfTest: NSObject {
         if options["--looks"] != nil { await pastingLooks() }
         if let n = options["--looks-many"].flatMap({ Int($0) }) { await pastingToMany(n) }
         if options["--finish-speed"] != nil { await finishSpeed() }
+        if options["--frame-speed"] != nil { await frameSpeed() }
+        if options["--camera-speed"] != nil { await cameraSpeed() }
+        if options["--shoot"] != nil { await wholeShoot() }
         if options["--adjust-speed"] != nil { await adjustSpeed() }
         if options["--export"] != nil { await exporting() }
         if let n = options["--export-leave"].flatMap({ Int($0) }) { await leaveExporting(n) }

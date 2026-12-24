@@ -16,7 +16,7 @@ extension SelfTest {
     /// What was changed in every photo, by its number.
     func allLooks() -> [Int32: String] { Dictionary(uniqueKeysWithValues: library.photos.map { ($0.id, library.engine.copyLook(of: $0.id)) }) }
 
-    private func applied(_ act: () -> Void, _ seconds: Double = 60) async -> (news: Library.Applying, seconds: Double)? {
+    func applied(_ act: () -> Void, _ seconds: Double = 60) async -> (news: Library.Applying, seconds: Double)? {
         var result: Library.Applying?
         library.onPasted = { result = $0 }
         let start = CACurrentMediaTime()

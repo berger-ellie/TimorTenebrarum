@@ -33,7 +33,7 @@ static void on_saved(void *c, const char *path, const char *error)
 static void freeze_edits(const char *text, const char *path, const char *folder, const char *out)
 {
   if(!open_photo(path)) { failures++; return; }
-  tt_adjust a = photo.start;
+  tt_adjust a = strcmp(text, "stored") ? photo.start : photo.adjust;
   char *copy = strdup(text), *rest = copy, *word;
   while((word = strsep(&rest, " ")))
   {
@@ -108,7 +108,7 @@ int main(int argc, char **argv)
   snprintf(cache, sizeof(cache), "%s/cache", argv[2]);
   const char *options[] = { "--conf", "plugins/imageio/format/tiff/bpp=16", NULL };
   const tt_config settings = { .engine_dir = argv[1], .config_dir = config, .cache_dir = cache, .options = options,
-                               .library = ":memory:" };
+                               .library = getenv("LIBRARY") ?: ":memory:" };
   const tt_callbacks callbacks = { .started = on_started, .opened = on_opened, .saved = on_saved, .adjusted = on_adjusted };
   e = tt_start(&settings, &callbacks, NULL);
   if(!e) return 2;

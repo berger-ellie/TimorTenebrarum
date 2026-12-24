@@ -86,12 +86,29 @@ several. Every change is stored at once.
 | ← → | the photo before, the next one |
 | Z, or a click on the photo | 100 % and back; drag or scroll to move it |
 | O | the original and back |
+| C, and Return when done | crop |
+| Shift+Cmd+C, Shift+Cmd+V, Shift+Cmd+R | copy the look, paste it, reset all |
 | Cmd+Z, Shift+Cmd+Z | undo and redo; one drag is one step |
 
 A slider can be dragged (with Shift in smaller steps), its number can be typed, and
 a double-click on its name sets it back. Undo works across Culling and Adjust and
 goes to where the change can be seen. It lasts until the app is closed; the
 adjustments stay.
+
+**Frame.** While cropping, the whole photo is there: drag a corner, a side, or the photo itself. The crop never leaves the
+picture, also after straightening and perspective, and it can be opened again at any time; the file stays as it is.
+"Draw a level line" straightens by a line along something that should be level or upright. Under Perspective, "Auto"
+looks for such lines itself, and says so if there are too few.
+
+**Lens correction** names the lens that was found. It is on by itself only for raw photos that have no edits yet and whose lens is
+known. JPEGs start without it, as most cameras have corrected them already, and photos that were
+edited before Frame existed stay as they are. If the lens is not known, "Choose lens" has all that fit the camera, with and without
+an adapter, and asks for the focal length if the file doesn't tell it.
+
+**The look of one photo for others.** "Copy look" takes everything that was changed in a photo, and "Paste look" gives it to
+all selected ones, here and in Culling. "Choose panels" says which parts; Frame and a white balance that is "As shot" are
+off at first. A panel that is turned on but has no changes is set back in the other photos. "Reset all" takes the changes away.
+Each is one undo step, and can be stopped on the way.
 
 **Curves.** A click on the line adds a point, a drag moves it (with Shift in smaller
 steps), a double-click or Delete removes it, and the numbers below can be typed. The end
@@ -109,6 +126,20 @@ keeps a copy of its own in the data folder (`config/luts/`), so the look stays i
 
 `bridge/src/adjust.c` turns the app's numbers into darktable's settings, and is the
 only place that knows both. 0 is always what darktable does by itself.
+
+**Frame**
+
+| Control | darktable's module |
+| --- | --- |
+| Crop, Shape | crop |
+| Straighten, Perspective | rotate and perspective: rotation, and the vertical and horizontal lens shift. 100 is a shift of 1 |
+| Rotate, Flip | orientation, on top of what the camera wrote into the file |
+| Lens correction | lens correction, with the Lensfun database, or with what the camera wrote into the file |
+
+`crop.c` knows where each point of the file ends up, keeps the crop inside the picture, and works without the engine.
+`upright.c` is Auto: it finds lines with the line detector that comes with darktable (LSD), and looks for the
+smallest change that makes most of them upright or level. darktable's own search needs its window and starts from random
+numbers. `lens.c` looks a lens up, and `looks.c` does the pasting.
 
 **Light**
 
@@ -314,6 +345,27 @@ export PKG_CONFIG_LIBDIR=$DEPS_PREFIX/lib/pkgconfig:$DEPS_PREFIX/share/pkgconfig
 export CC=/usr/bin/clang CXX=/usr/bin/clang++
 ```
 
+Two more are built from their source: Lensfun, which also brings the lens database, and intltool.
+
+```sh
+mkdir -p $WORK/sources && cd $WORK/sources
+curl -fLO https://github.com/lensfun/lensfun/archive/refs/tags/v0.3.4.tar.gz
+curl -fLO https://launchpad.net/intltool/trunk/0.51.0/+download/intltool-0.51.0.tar.gz
+shasum -a 256 -c <<'SUMS'
+dafb39c08ef24a0e2abd00d05d7341b1bf1f0c38bfcd5a4c69cf5f0ecb6db112  v0.3.4.tar.gz
+67c74d94196b153b774ab9f89b2fa6c6ba79352407037c8c14d5aeb334e959cd  intltool-0.51.0.tar.gz
+SUMS
+tar -xzf v0.3.4.tar.gz && tar -xzf intltool-0.51.0.tar.gz
+cmake -G Ninja -S lensfun-0.3.4 -B lensfun-build -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX=$DEPS_PREFIX -DCMAKE_INSTALL_NAME_DIR=$DEPS_PREFIX/lib \
+  -DCMAKE_INSTALL_RPATH=$DEPS_PREFIX/lib -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DPYTHON=OFF \
+  -DINSTALL_PYTHON_MODULE=OFF -DINSTALL_HELPER_SCRIPTS=OFF -DBUILD_TESTS=OFF \
+  -DBUILD_FOR_SSE=OFF -DBUILD_FOR_SSE2=OFF
+cmake --build lensfun-build && cmake --install lensfun-build
+( cd intltool-0.51.0 && ./configure --prefix=$DEPS_PREFIX PERL=$DEPS_PREFIX/bin/perl && make install )
+cd -
+```
+
 **3. darktable, with the patches**
 
 ```sh
@@ -435,6 +487,17 @@ HEADROOM=4 $BUILD_DIR/finish_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folde
 In the app, `--finish` tries the LUT files and `--finish-speed` measures these sliders: alone, with all of
 them in use, and at 100 %.
 
+Frame, and the look of many photos, without a window. `numbers` needs no photo; `sizes` compares the engine's pictures with what
+`crop.c` says, `upright` tilts photos and lets Auto find it, and `paste` pastes, undoes, stops and resets:
+
+```sh
+$BUILD_DIR/frame_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder \
+  numbers sizes photo.nef lens photo.nef choose photo.nef upright photo.nef paste photo.nef other.nef
+```
+
+In the app, `--frame` crops, turns and straightens with the mouse, `--frame-speed` measures that, `--lens` chooses lenses, `--looks` copies and pastes, and
+`--looks-many 500` does it with 500 photos and watches the window meanwhile.
+
 Export, without a window: sizes, colors and metadata of all kinds of files, that the pixels are those of the
 engine's own export, and what is said when something is wrong:
 
@@ -442,7 +505,9 @@ engine's own export, and what is said when something is wrong:
 WORK_DIR=$WORK/deliver-test bridge/test/deliver-test.sh photo.nef
 ```
 
-In the app, `--export` tries recipes, names, pausing, trying again, edits that change meanwhile, a second process that
+In the app, `--shoot` takes a whole shoot from the import to finished JPEGs: stars, one photo adjusted, its look for the
+others, some crops, and two recipes. `--camera-speed` measures the same few things for an import of one camera, to compare
+cameras. `--export` tries recipes, names, pausing, trying again, edits that change meanwhile, a second process that
 is killed, and a photo whose file is gone, with the first photos of an import. `--export-leave 6 --kill` ends the app in the middle of
 a batch, and a start with `--exported 6` and the same report folder checks that every file is there once.
 
@@ -549,6 +614,12 @@ events that only the app gets, writes a report, and closes.
   slider in use it is 95 %, and 82 % if the point colors overlap. Slowest are Noise reduction with everything else
   in use and the print settings of a film at 100 %: about 95 ms on average. The drag then shows a third of the size.
 - At 100 % the scopes wait until the mouse rests, if a picture for them takes too long.
+- If a crop begins at an odd column of the sensor, the finest detail in the export is not quite the same as in the
+  whole photo: half of one of 256 steps on average, and more at single edges. darktable reads the sensor's color pattern from the
+  crop's corner, and its own exports do the same. Neither is better.
+- In a photo that is turned and fits the view, details can be up to two and a half pixels of the screen beside where they are in a
+  smaller export. Exports of the same size are the same.
+- Lenses with an extender in their name can't be chosen, because the database can't find them by it.
 - The first Dehaze at 100 % is exact about a second after the drag, once for each photo.
 - Lum vs Sat only knows SDR: everything brighter than white is treated like white.
 - A hue curve that darkens one color strongly leaves a lighter rim where that color fades
@@ -575,3 +646,8 @@ The film data is not part of this repository and has a license of its own:
 [darktable-spektrafilm](https://github.com/darktable-org/darktable-spektrafilm). It is used
 unmodified, its `LICENSE` file is kept beside it, and the app names it under About. The author also asks that the data
 is not repackaged as a paid product and not used to train commercial AI models.
+
+The lens database is not part of this repository either: it comes with [Lensfun](https://lensfun.github.io) 0.3.4 and is licensed
+[CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). It is used unmodified, and the app names it under About.
+Auto uses LSD, a line segment detector by Rafael Grompone von Gioi and others, from darktable's source; its license, the
+GNU AGPL 3 or later, is in `src/iop/ashift_lsd.c` there.
