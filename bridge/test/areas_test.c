@@ -922,9 +922,64 @@ static void close_photo(void)
   tt_wait(e);
 }
 
+#define PARTS 5
+
+/* what is on screen at 100 %, in the middle and near the corners */
+static void parts(tt_frame *to[PARTS])
+{
+  static const float at[PARTS][2] = { { 0.5, 0.5 }, { 0.2, 0.2 }, { 0.8, 0.2 }, { 0.2, 0.8 }, { 0.8, 0.8 } };
+  for(int k = 0; k < PARTS; k++)
+  {
+    tt_set_view(e, &(tt_view){ 1200, 900, 1, at[k][0], at[k][1] });
+    tt_wait(e);
+    to[k] = shot();
+  }
+  tt_set_view(e, &(tt_view){ 1600, 1000, 0, 0.5, 0.5 });
+  tt_wait(e);
+}
+
+/* The mean difference of squares of 32 pixels, where neither picture is at its limit. Both are released. */
+static double parts_apart(tt_frame *a[PARTS], tt_frame *b[PARTS], double *most)
+{
+  double sum = 0;
+  int count = 0;
+  *most = 0;
+  for(int k = 0; k < PARTS; k++)
+  {
+    CHECK(a[k]->width == b[k]->width && a[k]->height == b[k]->height && a[k]->left == b[k]->left && a[k]->top == b[k]->top,
+          "part %d is at the same place in both", k);
+    for(int y = 0; y + 32 <= a[k]->height && y + 32 <= b[k]->height; y += 32)
+      for(int x = 0; x + 32 <= a[k]->width && x + 32 <= b[k]->width; x += 32)
+      {
+        double means[2][3] = { { 0 } };
+        bool limit = false;
+        for(int n = 0; n < 2 * 32 * 32; n++)
+        {
+          const tt_frame *f = n & 1 ? b[k] : a[k];
+          const __fp16 *p = (const __fp16 *)((const char *)f->pixels + (y + n / 64) * f->bytes_per_row) + 4 * (x + n / 2 % 32);
+          float rgb[3] = { p[0], p[1], p[2] };
+          limit |= fmaxf(rgb[0], fmaxf(rgb[1], rgb[2])) > 0.999f || fminf(rgb[0], fminf(rgb[1], rgb[2])) < 0.001f;
+          clip(rgb);
+          for(int c = 0; c < 3; c++) means[n & 1][c] += rgb[c] / 1024;
+        }
+        for(int c = 0; c < 3 && !limit; c++, count++)
+        {
+          const double d = fabs(means[0][c] - means[1][c]);
+          sum += d;
+          *most = fmax(*most, d);
+        }
+      }
+    tt_frame_release(a[k]);
+    tt_frame_release(b[k]);
+  }
+  CHECK(count > 1000, "%d values can be compared at 100 %%", count);
+  return count ? sum / count : 1;
+}
+
 static void stored_areas(const char *path, const unsigned seed)
 {
   grid view[3], file[3], second[3], plain_view[3], plain_file[3];
+  tt_frame *on_screen[PARTS], *in_file[PARTS];
   double mean, most;
   if(!open_photo(path)) { failures++; return; }
   printf("%s: areas are kept, seed %u\n", path, seed);
@@ -934,11 +989,7 @@ static void stored_areas(const char *path, const unsigned seed)
   const tt_adjust start = photo.start;
   set(&start);
   tt_frame *none = shot();
-  cells(plain_view);
   const double plain_small = thumbnail();
-  exported(plain_file);
-  const double usual = cells_differ(plain_view, plain_file, &most);
-  open_photo(path);
 
   const int count = 2 + seed % 3;
   tt_area a[4];
@@ -953,6 +1004,14 @@ static void stored_areas(const char *path, const unsigned seed)
     values.values[TT_CROP_SIZE] = 0.7;
     values.values[TT_CROP_X] = 0.4;
   }
+  // A small picture is never quite the file made smaller: a crop, for one, begins at a whole
+  // pixel of the screen. So what matters is how far this one is from it without areas.
+  set(&values);
+  tt_wait(e);
+  cells(plain_view);
+  exported(plain_file);
+  const double usual = cells_differ(plain_view, plain_file, &most);
+  open_photo(path);
   set(&values);
   tt_frame *without = shot();
   set_areas(a, count);
@@ -975,8 +1034,12 @@ static void stored_areas(const char *path, const unsigned seed)
   const double small_again = thumbnail();
   CHECK(small > 0 && fabs(small - small_again) < 0.2, "and the same thumbnail: %.2f, %.2f, without areas %.2f", small, small_again, plain_small);
   const int32_t id = photo.id;
+  parts(on_screen);
   exported(file);
   const double looks = cells_differ(view, file, &most), looks_most = most;
+  parts(in_file);
+  mean = parts_apart(on_screen, in_file, &most);
+  CHECK(mean < 0.0005 && most < 0.01, "at 100 %% it is the export: mean %.5f, at most %.4f", mean, most);
   queued(path, id, second);
   mean = cells_differ(file, second, &most);
   // that one has 16 bits, which cut off a raw photo's noise above white and below black
