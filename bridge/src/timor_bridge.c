@@ -53,8 +53,8 @@
 // this many. Its own value is 8, too little for the full size picture of a
 // 46 megapixel file, which then has to be made again for every new zoom
 #define CACHE_SHARE 4
-// between two pictures for the scopes in a drag
-#define SCOPES_MS 150.0
+// between two pictures for the scopes in a drag, or twice what the last one took
+#define SCOPES_MS 90.0
 // the longer side of the picture that the white balance is taken from
 #define SMALL_SIZE 1200
 #define CURVE_SIZE 640 // the picture that tells where on a curve each place is
@@ -263,7 +263,7 @@ struct tt_engine
   gboolean unwritten; // settings from tt_set() are not in the library yet
   gboolean has_original; // dev is without the user's adjustments now
   scopes_t *scopes;
-  double scopes_at; // when darktable's picture for them was made
+  double scopes_at, scopes_ms; // when darktable's picture for them was made
   tt_frame scopes_about;
   picture_t plain; // the photo before white balance, or nothing
   uint64_t applied;
@@ -896,9 +896,11 @@ static void _render_scopes(tt_engine *e)
   dt_mipmap_cache_get(&small, e->imgid, DT_MIPMAP_F, DT_MIPMAP_BLOCKING, 'r');
   dt_mipmap_cache_release(&small);
   e->dev->gui_attached = TRUE;
+  const double start = _now_ms();
   dt_dev_process_image_job(e->dev, NULL, e->dev->preview_pipe, -1, DT_DEVICE_NONE);
   e->dev->gui_attached = FALSE;
   pthread_mutex_lock(&e->lock);
+  e->scopes_ms = _now_ms() - start;
   // a wish that came in between may have stopped it
   if(!e->dev->gui_leaving) e->scopes_due = FALSE;
   e->rendering = e->extra = FALSE;
@@ -965,7 +967,7 @@ static void *_run(void *data)
       pthread_mutex_lock(&e->lock);
     }
     // zoomed in they cost a render of their own: a few times a second in a drag
-    else if(e->scopes_due && e->scopes_kinds && e->dragging && e->zoomed && _now_ms() - e->scopes_at > SCOPES_MS)
+    else if(e->scopes_due && e->scopes_kinds && e->dragging && e->zoomed && _now_ms() - e->scopes_at > MAX(SCOPES_MS, 2.0 * e->scopes_ms))
       _render_scopes(e);
     else if(reason == _NEWS)
       _render_next(e, reason, part);
