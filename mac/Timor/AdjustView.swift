@@ -119,7 +119,7 @@ struct Choice<Value: Hashable>: View {
                 Button { if !isOn { choose(value) } } label: {
                     HStack(spacing: 4) {
                         Text(name).fontWeight(isOn ? .semibold : .regular).lineLimit(1)
-                        if isChanged { Circle().fill(Color.accent).frame(width: 5, height: 5) }
+                        if isChanged { Circle().fill(isOn ? Color.window : .accent).frame(width: 5, height: 5) }
                     }
                         .foregroundStyle(isOn ? Color.window : .primaryText)
                         .font(.system(size: isTight ? 12 : 13))
@@ -397,7 +397,7 @@ private struct LightPanel: View {
         }
     }
 
-    private static let steps = ["Darkest", "Nearly black", "Very dark", "Dark", "Fairly dark", "Middle", "Bright", "Very bright", "Brightest"]
+    private static let steps = ["Darkest", "Nearly black", "Very dark", "Dark", "Fairly dark", "Middle gray", "Bright", "Very bright", "Brightest"]
     /// About how bright a photo shows this light, in stops from middle gray.
     private static func gray(_ stops: Float) -> Double {
         let gray = 0.1845, light = pow(gray * pow(2, Double(stops)), 1.5), shown = light / (light + pow(gray, 1.5) * (1 - gray) / gray)

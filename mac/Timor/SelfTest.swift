@@ -21,7 +21,7 @@ import QuartzCore
 ///                             [--adjust-many N] [--adjusted FILE] [--adjust-files]
 ///                             [--finish] [--finish-speed] [--frame] [--frame-speed] [--lens] [--looks] [--looks-many N]
 ///                             [--saved-looks] [--versions]
-///                             [--camera-speed] [--shoot] [--edit]
+///                             [--camera-speed] [--shoot] [--edit] [--panels]
 ///                             [--export] [--export-leave N] [--exported N]
 ///
 /// Keys are events that only this app gets, so it needs no permission from
@@ -258,6 +258,7 @@ final class SelfTest: NSObject {
         if options["--rename"] != nil { await renaming() }
         if options["--stage"] != nil { await stage() }
         if let file = options["--adjusted"] { await afterRestart(file) }
+        if options["--panels"] != nil { await panels() }
         if options["--adjust"] != nil { await adjusting() }
         if options["--clipping"] != nil { await clipping() }
         if options["--adjust-files"] != nil { await odd() }

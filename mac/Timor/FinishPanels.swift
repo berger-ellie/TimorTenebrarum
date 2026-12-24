@@ -133,7 +133,8 @@ private struct FilmPart: View {
             Text("Film look").font(.system(size: 13, weight: .semibold)).opacity(isReady ? 1 : 0.45)
                 .help("How the photo would look on this film. It takes the place of Tone mapping and Contrast.")
             Spacer()
-            Pick(title: film?.name ?? "None", items: [("None", { editor.useFilm(nil) })] + groups).frame(width: 180)
+            // room for the longest name: the pushed films differ only at its end
+            Pick(title: film?.name ?? "None", items: [("None", { editor.useFilm(nil) })] + groups).frame(width: 204)
         }
         .disabled(!isReady)
         if isMissing { note("The data for this photo’s film is not there, so the photo shows without it.") }
@@ -143,10 +144,9 @@ private struct FilmPart: View {
                 if film.isSlide {
                     note("This is a slide film. It is seen as it is, without paper.")
                 } else {
-                    HStack {
+                    VStack(alignment: .leading, spacing: 5) {
                         Text("Print paper").opacity(isReady ? 1 : 0.45)
-                        Spacer()
-                        Pick(title: paperTitle, items: papers).frame(width: 180)
+                        Pick(title: paperTitle, items: papers)
                     }
                     .disabled(!isReady)
                     ControlSlider(editor: editor, name: "Print brightness", control: TT_PRINT_BRIGHTNESS, help: "To the right the print gets brighter.")

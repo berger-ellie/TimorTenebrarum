@@ -406,7 +406,8 @@ extension SelfTest {
         library.filter.edited = true; await settle()
         check("the filter Edited shows only edited photos: \(library.shown.count)", !library.shown.isEmpty && library.shown.allSatisfy { library.photos[$0].edited } && library.place(of: photo.id) != nil)
         library.show(.single)
-        let large = await wait(15) { all(PictureView.self).first { $0.photo?.id == photo.id }?.isSharp ?? false }
+        // with everything in use the engine needs more than 15 seconds for all of its pixels
+        let large = await wait(30) { all(PictureView.self).first { $0.photo?.id == photo.id }?.isSharp ?? false }
         check("Single shows the edited photo", large)
         await pictureIfAsked("single-edited")
         library.show(.grid)
