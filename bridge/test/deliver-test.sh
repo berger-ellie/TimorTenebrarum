@@ -85,7 +85,9 @@ for t in $types; do
   f=$work/files/facts-$t
   run deliver $work/photos/facts2.jpg $work/facts.xmp $f-all "type=$t metadata=all location" deliver $work/photos/facts2.jpg $work/facts.xmp $f-noplace "type=$t metadata=all" \
     deliver $work/photos/facts2.jpg $work/facts.xmp $f-copyright "type=$t metadata=copyright copyright=New_Owner" deliver $work/photos/facts2.jpg $work/facts.xmp $f-none "type=$t metadata=none" | grep problem
-  same "$t, all with location" "$(has $f-all)" "artist camera tag city place"
+  # darktable puts into the newer kinds only what it knows itself, and that is not the city
+  case $t in jpeg|tiff|png) city=" city" ;; *) city= ;; esac
+  same "$t, all with location" "$(has $f-all)" "artist camera tag$city place"
   same "$t, all" "$(has $f-noplace)" "artist camera tag"
   same "$t, copyright" "$(has $f-copyright)" "artist new"
   same "$t, none" "$(has $f-none)" ""
