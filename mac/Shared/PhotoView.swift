@@ -30,6 +30,8 @@ final class PhotoView: NSView {
     var onMove: (CGPoint?) -> Void = { _ in }
     /// The next click means this place in the photo, from 0 to 1.
     var onPick: ((CGPoint) -> Void)? { didSet { window?.invalidateCursorRects(for: self) } }
+    /// The mouse is over this place in the photo, from 0 to 1, or not over the photo.
+    var onHover: ((CGPoint?) -> Void)?
     var onTouched: () -> Void = {}
     /// A picture reached the screen at this time (CACurrentMediaTime's clock).
     var onShown: ((Frame, CFTimeInterval) -> Void)?
@@ -98,6 +100,7 @@ final class PhotoView: NSView {
         metal.wantsExtendedDynamicRangeContent = true
         metal.framebufferOnly = false // the self-test reads back what was drawn
         metal.isOpaque = true
+        metal.maximumDrawableCount = 2 // a third one only adds to the time until it is seen
         layer = metal
         wantsLayer = true
         standIn.contentsGravity = .resizeAspect
@@ -149,6 +152,10 @@ final class PhotoView: NSView {
     var size: (width: Int, height: Int) { reported }
 
     // MARK: pictures
+
+    /// During a drag a picture does not wait until the one before has been on the
+    /// screen for a full turn.
+    var isHurrying = false { didSet { metal.displaySyncEnabled = !isHurrying } }
 
     func show(_ frame: Frame) {
         let info = frame.info
@@ -317,6 +324,16 @@ final class PhotoView: NSView {
     // MARK: mouse
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { isInteractive }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        guard isInteractive else { return }
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp], owner: self))
+    }
+
+    override func mouseMoved(with event: NSEvent) { onHover?(place(at: convert(event.locationInWindow, from: nil))) }
+    override func mouseExited(with event: NSEvent) { onHover?(nil) }
 
     override func resetCursorRects() {
         if onPick != nil { addCursorRect(bounds, cursor: .crosshair) }

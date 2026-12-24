@@ -24,113 +24,7 @@
  *   -v         also print the tables
  */
 
-#include "timor_bridge.h"
-
-#include <math.h>
-#include <pthread.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <time.h>
-#include <unistd.h>
-
-static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static tt_engine *e;
-static tt_frame *last;
-static tt_photo photo;
-static bool opened, verbose;
-static int failures, checks, stored, edited = -1;
-static struct { int answers; bool found; float temperature, tint; } white;
-static char work[1024];
-
-#define CHECK(condition, ...)                                                      \
-  do                                                                               \
-  {                                                                                \
-    checks++;                                                                      \
-    if(!(condition)) { failures++; printf("  WRONG  "); printf(__VA_ARGS__); printf("\n"); } \
-    else if(verbose) { printf("  ok     "); printf(__VA_ARGS__); printf("\n"); }   \
-  } while(0)
-
-static double now_ms(void)
-{
-  return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6;
-}
-
-static void on_started(void *c, const char *error)
-{
-  if(error) { printf("%s\n", error); exit(2); }
-}
-
-static void on_opened(void *c, const tt_photo *p, const char *error)
-{
-  opened = p != NULL;
-  if(p) photo = *p; else printf("opened: %s\n", error);
-}
-
-static void on_frame(void *c, tt_frame *f)
-{
-  pthread_mutex_lock(&lock);
-  tt_frame_release(last);
-  last = f;
-  pthread_mutex_unlock(&lock);
-}
-
-static void on_adjusted(void *c, int32_t id, bool is_edited, const char *error)
-{
-  stored++;
-  edited = is_edited;
-  if(error) { failures++; printf("  WRONG  storing: %s\n", error); }
-}
-
-static void on_white(void *c, int32_t id, bool found, float temperature, float tint)
-{
-  white.answers++;
-  white.found = found;
-  white.temperature = temperature;
-  white.tint = tint;
-}
-
-static bool open_photo(const char *path)
-{
-  opened = false;
-  tt_open(e, path);
-  tt_wait(e);
-  return opened;
-}
-
-static void set(const tt_adjust *a)
-{
-  if(!tt_set_adjust(e, photo.id, a)) { failures++; printf("  WRONG  the photo is not open\n"); }
-  tt_wait(e);
-}
-
-/* a place in the last picture, from 0 to 1 */
-static void look(const float x, const float y, float rgb[3])
-{
-  const int column = fmin(last->width - 1, x * last->width), row = fmin(last->height - 1, y * last->height);
-  const __fp16 *p = (const __fp16 *)((const char *)last->pixels + row * last->bytes_per_row) + 4 * column;
-  for(int c = 0; c < 3; c++) rgb[c] = p[c];
-}
-
-/* the same size and all pixels closer than this; returns the largest difference */
-static double difference(const tt_frame *a, const tt_frame *b, double *mean)
-{
-  if(a->width != b->width || a->height != b->height) return INFINITY;
-  double most = 0, sum = 0;
-  for(int y = 0; y < a->height; y++)
-  {
-    const __fp16 *p = (const __fp16 *)((const char *)a->pixels + y * a->bytes_per_row);
-    const __fp16 *q = (const __fp16 *)((const char *)b->pixels + y * b->bytes_per_row);
-    for(int x = 0; x < a->width * 4; x++)
-    {
-      const double d = fabs((double)p[x] - q[x]);
-      most = fmax(most, d);
-      sum += d;
-    }
-  }
-  if(mean) *mean = sum / (3.0 * a->width * a->height);
-  return most;
-}
+#include "helpers.h"
 
 /* ------------------------------------------------------------- gray scale */
 
@@ -145,21 +39,6 @@ static double difference(const tt_frame *a, const tt_frame *b, double *mean)
 static double stops_of(const int field)
 {
   return FIRST + EACH * field; // from middle gray
-}
-
-static void write_pfm(const char *path, const int width, const int height,
-                      void (*color)(int x, int y, float rgb[3]))
-{
-  FILE *f = fopen(path, "wb");
-  float *line = malloc(width * 3 * sizeof(float));
-  fprintf(f, "PF\n%d %d\n-1.0\n", width, height);
-  for(int y = height - 1; y >= 0; y--) // from the bottom
-  {
-    for(int x = 0; x < width; x++) color(x, y, line + 3 * x);
-    fwrite(line, sizeof(float), width * 3, f);
-  }
-  free(line);
-  fclose(f);
 }
 
 static void scale_color(const int x, const int y, float rgb[3])
@@ -191,7 +70,7 @@ static void measure(double stops[FIELDS])
 
 static void curves(void)
 {
-  tt_adjust a;
+  tt_adjust a = { 0 };
   double plain[FIELDS], now[FIELDS];
   printf("Highlights, Shadows, Whites and Blacks on a gray scale\n");
   open_scale(&a);
@@ -266,7 +145,7 @@ static void contrast(void)
 {
   static const char *names[] = { "", "Smooth", "Filmic", "AgX" };
   static const float amounts[] = { -100, -50, 0, 50, 100 };
-  tt_adjust a;
+  tt_adjust a = { 0 };
   double now[5][FIELDS];
   double slopes[4][5];
   printf("Contrast on a gray scale\n");
@@ -334,7 +213,7 @@ static void gray(void)
 {
   static const char *names[8] = { "red", "green", "blue", "yellow", "gray", "skin", "sky", "white" };
   char path[1100];
-  tt_adjust a;
+  tt_adjust a = { 0 };
   float rgb[3], plain[8], now[8];
   printf("Black and white\n");
   snprintf(path, sizeof(path), "%s/colors.pfm", work);
@@ -395,6 +274,40 @@ static void random_values(tt_adjust *a, const unsigned seed)
   a->values[TT_HDR] = 0;
   a->values[TT_TONE] = 1 + seed % 3;
   a->values[TT_GRAY_TONE] = seed % 4;
+  a->values[TT_GRAY_LAST] = seed % 2;
+  a->values[TT_PRESERVE_COLOR] = seed / 2 % 3;
+  a->values[TT_SOFTNESS] = seed % 4 ? 25 * (seed % 4) : 0;
+  // about half of the curves, and some point colors
+  for(int c = 0; c < TT_CURVES; c++)
+  {
+    tt_shape *s = &a->curves[c];
+    *s = (tt_shape){ .count = random() % 2 ? 2 + random() % 5 : 0 };
+    const bool tone = c <= TT_CURVE_CHROMA;
+    for(int k = 0; k < s->count; k++)
+    {
+      const float r = random() / (float)RAND_MAX - 0.5f;
+      s->x[k] = c >= TT_HUE_HUE && c <= TT_HUE_LUM ? (k + 0.5f) / s->count : k / (s->count - 1.0f);
+      s->y[k] = tone ? fminf(fmaxf(s->x[k] + 0.3f * r, 0), 1) : 1.2f * r;
+    }
+  }
+  for(int p = 0; p < TT_POINTS; p++)
+  {
+    float r[7];
+    for(int k = 0; k < 7; k++) r[k] = random() / (float)RAND_MAX;
+    a->points[p] = (tt_point){ 0 };
+    if(p < (int)seed % 5)
+      a->points[p] = (tt_point){ r[0] < 0.8f ? TT_POINT_ON : TT_POINT_OFF, r[1], 0.004f + 0.02f * r[2], 0.004f + 0.01f * r[3],
+                                 120 * r[4] - 60, 160 * r[5] - 80, 160 * r[6] - 80, 100 * r[0] };
+  }
+}
+
+static bool equal(const tt_adjust *a, const tt_adjust *b)
+{
+  for(int c = 0; c < TT_CURVES; c++)
+    for(int k = 0; k < a->curves[c].count; k++)
+      if(a->curves[c].x[k] != b->curves[c].x[k] || a->curves[c].y[k] != b->curves[c].y[k] || k >= b->curves[c].count) return false;
+  for(int c = 0; c < TT_CURVES; c++) if(a->curves[c].count != b->curves[c].count) return false;
+  return !memcmp(a->values, b->values, sizeof(a->values)) && !memcmp(a->points, b->points, sizeof(a->points));
 }
 
 static void a_photo(const char *path)
@@ -426,10 +339,16 @@ static void a_photo(const char *path)
     if(c >= TT_GRAY_TONE && c <= TT_GRAY_BLUE) a.values[TT_BLACK_AND_WHITE] = 1;
     if(c == TT_GRAY_CONTRAST) a.values[TT_GRAY_TONE] = TT_SMOOTH;
     if(c == TT_CONTRAST) a.values[TT_TONE] = TT_SMOOTH;
+    if(c == TT_TONE_CURVES || c == TT_PRESERVE_COLOR)
+      a.curves[TT_CURVE_RGB] = (tt_shape){ 4, { 0, 0.3, 0.7, 1 }, { 0, 0.15, 0.85, 1 } };
+    if(c == TT_COLOR_CURVES || c == TT_SOFTNESS || c == TT_GRAY_LAST)
+      a.curves[TT_HUE_LUM] = (tt_shape){ 3, { 0.05, 0.15, 0.3 }, { -0.8, 0.8, -0.5 } };
+    if(c == TT_POINT_COLOR) a.points[0] = (tt_point){ TT_POINT_ON, 0.15, 0.006, 0.006, 40, 20, 40, 100 };
+    if(c == TT_GRAY_LAST) a.values[TT_BLACK_AND_WHITE] = 1;
     if(high - low == 1 && start.values[c] == 1) a.values[TT_EXPOSURE] = a.values[TT_SATURATION] = 1, a.values[TT_WHITE_CHOSEN] = 1, a.values[TT_TEMPERATURE] = 9000;
     set(&a);
     tt_frame *without = tt_frame_retain(last);
-    a.values[c] = high - low == 1 ? 1 - start.values[c] : c == TT_TONE || c == TT_GRAY_TONE ? TT_AGX : low + 0.8f * (high - low);
+    a.values[c] = high - low == 1 ? 1 - start.values[c] : c == TT_PRESERVE_COLOR ? TT_EACH_COLOR : c == TT_TONE || c == TT_GRAY_TONE ? TT_AGX : low + 0.8f * (high - low);
     set(&a);
     CHECK(difference(without, last, &mean) > 0 && mean > 0.0001, "%s changes the picture: %.4f on average", control, mean);
     tt_frame_release(without);
@@ -455,7 +374,7 @@ static void a_photo(const char *path)
     tt_close(e);
     tt_wait(e);
     open_photo(path);
-    CHECK(!memcmp(&photo.adjust, &a, sizeof(a)) && !memcmp(&photo.start, &start, sizeof(a)), "all values are stored");
+    CHECK(equal(&photo.adjust, &a) && equal(&photo.start, &start), "all values are stored");
     CHECK(difference(mine, last, NULL) == 0, "opened again it looks the same: %g", difference(mine, last, NULL));
     tt_frame_release(mine);
   }
@@ -941,7 +860,7 @@ static void export(const char *path, const unsigned seed)
   if(!open_photo(path)) { failures++; return; }
   if(seed)
   {
-    tt_adjust a;
+    tt_adjust a = { 0 };
     random_values(&a, seed);
     if(!photo.raw) a.values[TT_TONE] = TT_AS_IN_FILE;
     set(&a);

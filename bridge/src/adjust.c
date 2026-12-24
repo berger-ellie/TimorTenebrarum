@@ -17,9 +17,15 @@
  *
  * The history stays short: darktable's own entries come first and are never
  * changed, then follows one entry for each module that is different from them.
+ *
+ * Curves, point color and the late gray mix need more than one of some modules, and
+ * in another order than darktable's. These copies are made when they are first
+ * needed, have names of their own, and are only stored while they do something. So
+ * the order of a photo that does not use them stays darktable's.
  */
 
 #include "adjust.h"
+#include "curves.h"
 #include "library.h"
 
 #include "common/chromatic_adaptation.h"
@@ -28,6 +34,9 @@
 #include "common/history.h"
 #include "common/illuminants.h"
 #include "common/iop_profile.h"
+#include "common/iop_order.h"
+#include "common/rgb_norms.h"
+#include "develop/blend.h"
 #include "develop/pixelpipe_cache.h"
 #include "develop/pixelpipe_hb.h"
 
@@ -71,11 +80,56 @@ static const struct { const char *name; float low, high, start; } CONTROLS[TT_CO
   [TT_GRAY_GREEN] = { "gray-green", -100, 100, 0 },
   [TT_GRAY_BLUE] = { "gray-blue", -100, 100, 0 },
   [TT_HDR] = { "hdr", 0, 1, 0 },
+  [TT_TONE_CURVES] = { "tone-curves", 0, 1, 1 },
+  [TT_PRESERVE_COLOR] = { "preserve-color", TT_EACH_COLOR, TT_PRESERVE_BY_BRIGHTEST, TT_PRESERVE_BY_BRIGHTEST },
+  [TT_COLOR_CURVES] = { "color-curves", 0, 1, 1 },
+  [TT_SOFTNESS] = { "softness", 0, 100, 0 },
+  [TT_POINT_COLOR] = { "point-color", 0, 1, 1 },
+  [TT_GRAY_LAST] = { "gray-last", 0, 1, 0 },
 };
 
-typedef enum _which_t { EXPOSURE, TONES, WHITE, COLORS, FILMIC, SIGMOID, AGX, MODULES } _which_t;
-static const char *NAMES[MODULES] = { "exposure", "toneequal", "channelmixerrgb", "colorbalancergb",
-                                      "filmicrgb", "sigmoid", "agx" };
+static const char *CURVES[TT_CURVES] = {
+  [TT_CURVE_RGB] = "rgb-curve", [TT_CURVE_RED] = "red-curve", [TT_CURVE_GREEN] = "green-curve",
+  [TT_CURVE_BLUE] = "blue-curve", [TT_CURVE_CHROMA] = "chroma-curve", [TT_HUE_HUE] = "hue-hue",
+  [TT_HUE_SAT] = "hue-sat", [TT_HUE_LUM] = "hue-lum", [TT_LUM_SAT] = "lum-sat", [TT_SAT_SAT] = "sat-sat",
+  [TT_SAT_LUM] = "sat-lum" };
+#define POINT "point-" // and its number from 1
+
+/* darktable's own modules, and then the copies in the order they work in. Those
+ * from CHROMA on follow after color balance rgb, those from DARKER on after the tone
+ * mappings. */
+typedef enum _which_t
+{
+  EXPOSURE, TONES, WHITE, COLORS, FILMIC, SIGMOID, AGX, LUM_SAT,
+  CHROMA, HUES, SATURATIONS, SELECT, POINTS = SELECT + TT_POINTS, SHOW = POINTS + TT_POINTS, LAST_GRAY,
+  DARKER, CURVE, CHANNELS, BRIGHTER,
+  MODULES
+} _which_t;
+#define COPIES CHROMA // the first one
+
+/* op is darktable's name, and name the copy's, as darktable would show it */
+static const struct { const char *op, *name; } NAMES[MODULES] = {
+  [EXPOSURE] = { "exposure" }, [TONES] = { "toneequal" }, [WHITE] = { "channelmixerrgb" },
+  [COLORS] = { "colorbalancergb" }, [FILMIC] = { "filmicrgb" }, [SIGMOID] = { "sigmoid" }, [AGX] = { "agx" },
+  [LUM_SAT] = { "colorzones" },
+  [CHROMA] = { "satcurvergb", "chroma" },
+  [HUES] = { "colorzones", "hue curves" },
+  [SATURATIONS] = { "satcurvergb", "saturation curves" },
+#define SELECT_AND_POINT(k) [SELECT + k - 1] = { "exposure", "range " #k }, [POINTS + k - 1] = { "colorbalancergb", "point color " #k }
+  SELECT_AND_POINT(1), SELECT_AND_POINT(2), SELECT_AND_POINT(3), SELECT_AND_POINT(4),
+  SELECT_AND_POINT(5), SELECT_AND_POINT(6), SELECT_AND_POINT(7), SELECT_AND_POINT(8),
+  [SHOW] = { "colorbalancergb", "show the range" },
+  [LAST_GRAY] = { "channelmixerrgb", "black and white" },
+  [DARKER] = { "exposure", "HDR to curve" },
+  [CURVE] = { "rgbcurve", "tone curve" },
+  [CHANNELS] = { "rgbcurve", "red, green, blue" },
+  [BRIGHTER] = { "exposure", "HDR from curve" },
+};
+/* what is only for the view, and never stored */
+static gboolean _only_shown(const _which_t which)
+{
+  return which == SHOW || which == DARKER || which == BRIGHTER;
+}
 
 struct adjust_t
 {
@@ -83,7 +137,11 @@ struct adjust_t
   int basis;
   tt_adjust start, stored;
   gboolean raw, monochrome;
-  struct { dt_iop_module_t *module; gboolean enabled; void *params; } original[MODULES];
+  gboolean hdr; // the view can be brighter than white
+  float scale;  // then the curves' modules go up to this many times white, else 1
+  int shown;   // the point color whose range is shown, or -1
+  gboolean coarse; // see adjust_refine()
+  struct { dt_iop_module_t *module; gboolean enabled; void *params; dt_develop_blend_params_t blend; } original[MODULES];
 };
 
 const char *tt_control_name(const tt_control control, float *lowest, float *highest)
@@ -101,14 +159,68 @@ static float _valid(const tt_control c, const float value)
 
 /* --------------------------------------------------------------- modules */
 
+/* "rgbcurve" is darktable's own one and "rgbcurve/tone curve" a copy with that name */
 dt_iop_module_t *bridge_module(dt_develop_t *dev, const char *name)
 {
+  const char *copy = strchr(name, '/');
+  const size_t length = copy ? copy - name : strlen(name);
   for(GList *l = dev ? dev->iop : NULL; l; l = g_list_next(l))
   {
     dt_iop_module_t *m = l->data;
-    if(m->multi_priority == 0 && !strcmp(m->op, name)) return m;
+    if(strlen(m->op) == length && !strncmp(m->op, name, length)
+       && (copy ? m->multi_priority > 0 && !strcmp(m->multi_name, copy + 1) : m->multi_priority == 0)) return m;
   }
   return NULL;
+}
+
+static const char *_name(const _which_t which, char full[64])
+{
+  if(which < COPIES) return NAMES[which].op;
+  snprintf(full, 64, "%s/%s", NAMES[which].op, NAMES[which].name);
+  return full;
+}
+
+/* the module that a copy comes right after, from those that are there */
+static dt_iop_module_t *_before(const adjust_t *a, const _which_t which)
+{
+  const _which_t first = which >= DARKER ? DARKER : CHROMA;
+  for(int k = which - 1; k >= (int)first; k--)
+    if(a->original[k].module) return a->original[k].module;
+  // filmic is the last of the tone mappings, also when another one is used
+  return a->original[first == DARKER ? FILMIC : COLORS].module;
+}
+
+static void _remember(adjust_t *a, const _which_t which, dt_iop_module_t *m)
+{
+  a->original[which].module = m;
+  a->original[which].enabled = m->enabled;
+  a->original[which].params = bridge_copy(m->params, m->params_size);
+  a->original[which].blend = *m->blend_params;
+}
+
+/* Only on the engine's thread, and never during a render. */
+static dt_iop_module_t *_need(adjust_t *a, const _which_t which)
+{
+  if(a->original[which].module || which < COPIES) return a->original[which].module;
+  dt_develop_t *dev = a->dev;
+  dt_iop_module_t *before = _before(a, which), *base = bridge_module(dev, NAMES[which].op);
+  if(!before || !base) return NULL;
+  dt_pthread_mutex_lock(&dev->history_mutex);
+  dt_iop_module_t *m = dt_dev_module_duplicate_ext(dev, base, FALSE);
+  if(m)
+  {
+    dt_ioppr_move_iop_after(dev, m, before);
+    dt_iop_reload_defaults(m);
+    m->enabled = FALSE;
+    g_strlcpy(m->multi_name, NAMES[which].name, sizeof(m->multi_name));
+    m->multi_name_hand_edited = TRUE;
+    dev->full.pipe->changed |= DT_DEV_PIPE_REMOVE;
+    dev->preview_pipe->changed |= DT_DEV_PIPE_REMOVE;
+    dev->preview2.pipe->changed |= DT_DEV_PIPE_REMOVE;
+  }
+  dt_pthread_mutex_unlock(&dev->history_mutex);
+  if(m) _remember(a, which, m);
+  return m;
 }
 
 /* where a parameter is and what type it has. darktable only finds the first
@@ -412,15 +524,35 @@ static void _gray_weights(const float *v, const dt_colormatrix_t to_xyz, float w
 
 /* ---------------------------------------------------- values to settings */
 
-/* panels that are switched off do nothing */
-static void _effective(const adjust_t *a, const tt_adjust *from, float *v)
+static void _valid_point(tt_point *p)
 {
+  if(p->state < TT_NO_POINT || p->state > TT_POINT_OFF || !isfinite(p->hue) || !isfinite(p->chroma)
+     || !isfinite(p->lightness)) *p = (tt_point){ 0 };
+  p->turn = isfinite(p->turn) ? CLAMP(p->turn, -180.0f, 180.0f) : 0.0f;
+  p->saturation = isfinite(p->saturation) ? CLAMP(p->saturation, -100.0f, 100.0f) : 0.0f;
+  p->light = isfinite(p->light) ? CLAMP(p->light, -100.0f, 100.0f) : 0.0f;
+  p->range = isfinite(p->range) ? CLAMP(p->range, 0.0f, 100.0f) : 50.0f;
+}
+
+void adjust_valid(tt_adjust *v)
+{
+  for(int c = 0; c < TT_CONTROLS; c++) v->values[c] = _valid(c, v->values[c]);
+  for(int c = 0; c < TT_CURVES; c++) curves_valid(c, &v->curves[c]);
+  for(int p = 0; p < TT_POINTS; p++) _valid_point(&v->points[p]);
+}
+
+/* What there is to do: panels that are switched off do nothing, and neither do curves
+ * that black and white does not show. */
+static void _effective(const adjust_t *a, const tt_adjust *from, tt_adjust *to)
+{
+  *to = *from;
+  float *v = to->values;
   static const tt_control panels[][3] = { { TT_LIGHT, TT_TONE, TT_BLACKS },
                                           { TT_LIGHT, TT_GRAY_TONE, TT_GRAY_CONTRAST },
                                           { TT_WHITE_BALANCE, TT_WHITE_CHOSEN, TT_TINT },
                                           { TT_COLOR, TT_BLACK_AND_WHITE, TT_HIGHS_REACH },
-                                          { TT_COLOR, TT_GRAY_RED, TT_GRAY_BLUE } };
-  for(int c = 0; c < TT_CONTROLS; c++) v[c] = _valid(c, from->values[c]);
+                                          { TT_COLOR, TT_GRAY_RED, TT_GRAY_BLUE },
+                                          { TT_COLOR, TT_GRAY_LAST, TT_GRAY_LAST } };
   for(size_t p = 0; p < G_N_ELEMENTS(panels); p++)
     for(int c = panels[p][1]; v[panels[p][0]] == 0.0f && c <= (int)panels[p][2]; c++)
       v[c] = a->start.values[c];
@@ -430,13 +562,57 @@ static void _effective(const adjust_t *a, const tt_adjust *from, float *v)
     v[TT_CONTRAST] = v[TT_GRAY_CONTRAST];
   }
   v[TT_TONE] = roundf(v[TT_TONE]);
+  v[TT_PRESERVE_COLOR] = roundf(v[TT_PRESERVE_COLOR]);
   if(a->raw && v[TT_TONE] == TT_AS_IN_FILE) v[TT_TONE] = TT_SMOOTH; // exactly one is on
+
+  const gboolean gray = v[TT_BLACK_AND_WHITE] != 0.0f;
+  for(int c = 0; c < TT_CURVES; c++)
+  {
+    tt_shape *shape = &to->curves[c];
+    const gboolean colorful = c != TT_CURVE_RGB && c != TT_HUE_LUM && c != TT_SAT_LUM;
+    if(v[c <= TT_CURVE_CHROMA ? TT_TONE_CURVES : TT_COLOR_CURVES] == 0.0f || (gray && colorful)
+       || !curves_active(c, shape)) shape->count = 0;
+  }
+  for(int p = 0; p < TT_POINTS; p++)
+  {
+    tt_point *point = &to->points[p];
+    if(gray) point->turn = point->saturation = 0.0f;
+    if(v[TT_POINT_COLOR] == 0.0f || (p != a->shown && !point->turn && !point->saturation && !point->light))
+      point->state = TT_NO_POINT;
+  }
+}
+
+/* how far a point color reaches to each side of its hue, all hues being 1. See _reach() */
+#define HUES_ALL(range) ((4.0f + 26.0f * (range)) / 360.0f)
+#define HUES_SOFT(range) ((8.0f + 26.0f * (range)) / 360.0f)
+/* more than darktable moves a hue that is not turned but gets more or less colorful,
+ * or brighter */
+#define HUES_APART (10.0f / 360.0f)
+
+/* Whether another module has to find what this point color reaches, before the point
+ * colors ahead of it change that: see _blending(). It would find the same if none
+ * of them can reach these hues, neither where it begins nor where it turns them to. */
+static gboolean _needs_finder(const tt_adjust *v, const int point)
+{
+  const tt_point *p = &v->points[point];
+  if(p->state != TT_POINT_ON) return FALSE;
+  const float own = HUES_ALL(p->range / 100.0f) + HUES_SOFT(p->range / 100.0f);
+  for(int k = 0; k < point; k++)
+  {
+    const tt_point *other = &v->points[k];
+    if(other->state != TT_POINT_ON) continue;
+    const float turn = other->turn / 360.0f;
+    const float reach = HUES_ALL(other->range / 100.0f) + HUES_SOFT(other->range / 100.0f) + 0.5f * fabsf(turn);
+    if(fabsf(remainderf(p->hue - other->hue - 0.5f * turn, 1.0f)) < own + reach + HUES_APART) return TRUE;
+  }
+  return FALSE;
 }
 
 static void _put(dt_iop_module_t *m, void *params, const char *name, const double value)
 {
   dt_introspection_type_t type;
-  void *p = bridge_parameter(m, params, name, &type);
+  // without params it is only asked whether the module is needed
+  void *p = params ? bridge_parameter(m, params, name, &type) : NULL;
   if(p) bridge_write(p, type, value);
 }
 
@@ -461,14 +637,269 @@ static double _least_filmic(dt_iop_module_t *m, void *params)
   return least * hardness * pow(gray, hardness - 1.0) * 8.0 / range;
 }
 
+static void _put_gray(const adjust_t *a, dt_iop_module_t *m, void *params, const float *v)
+{
+  dt_colormatrix_t to_xyz, to_rgb;
+  if(!_to_xyz(a->dev, to_xyz, to_rgb)) return;
+  // darktable mixes the three kinds of cones the eye has instead of red, green and
+  // blue: find the mix that comes to the same
+  float weights[3];
+  _gray_weights(v, to_xyz, weights);
+  for(int k = 0; k < 3; k++)
+  {
+    dt_aligned_pixel_t cone = { k == 0, k == 1, k == 2, 0.0f }, xyz;
+    convert_any_LMS_to_XYZ(cone, xyz, DT_ADAPTATION_CAT16);
+    double part = 0.0;
+    for(int c = 0; c < 3; c++)
+      part += weights[c] * (to_rgb[c][0] * xyz[0] + to_rgb[c][1] * xyz[1] + to_rgb[c][2] * xyz[2]);
+    const char *names[3] = { "grey[0]", "grey[1]", "grey[2]" };
+    _put(m, params, names[k], part);
+  }
+  _put(m, params, "normalize_grey", FALSE);
+}
+
+/* light times this, and nothing else that the module can do */
+static void _put_exposure(dt_iop_module_t *m, void *params, const float stops)
+{
+  _put(m, params, "mode", 0);
+  _put(m, params, "black", 0.0);
+  _put(m, params, "exposure", stops);
+  _put(m, params, "compensate_exposure_bias", FALSE);
+  _put(m, params, "compensate_hilite_pres", FALSE);
+}
+
+/* one curve of a module: "curve_nodes[0]" and "curve_num_nodes[0]" and so on */
+static void _put_nodes(dt_iop_module_t *m, void *params, const char *nodes, const char *number, const int index,
+                       const nodes_t *n)
+{
+  char name[64];
+  for(int k = 0; k < n->count; k++)
+  {
+    snprintf(name, sizeof(name), nodes, index, k, 'x');
+    _put(m, params, name, n->x[k]);
+    snprintf(name, sizeof(name), nodes, index, k, 'y');
+    _put(m, params, name, n->y[k]);
+  }
+  snprintf(name, sizeof(name), number, index);
+  _put(m, params, name, n->count);
+}
+
+static const nodes_t NEUTRAL = { .count = 2, .x = { 0.0f, 1.0f }, .y = { 0.5f, 0.5f } };
+
+static void _put_colors(dt_iop_module_t *m, void *params, const char *nodes, const char *number, const int index,
+                        const tt_curve which, const tt_adjust *v)
+{
+  nodes_t n = NEUTRAL;
+  if(which < TT_CURVES && v->curves[which].count)
+    curves_color_nodes(which, &v->curves[which], which == TT_CURVE_CHROMA ? 0.0f : v->values[TT_SOFTNESS], &n);
+  _put_nodes(m, params, nodes, number, index, &n);
+}
+
+/* color zones: by is what it goes by, 0 brightness, 2 hue */
+static void _put_zones(dt_iop_module_t *m, void *params, const int by, const tt_curve light, const tt_curve chroma,
+                       const tt_curve hue, const tt_adjust *v)
+{
+  const tt_curve curves[3] = { light, chroma, hue };
+  _put(m, params, "channel", by);
+  _put(m, params, "strength", 0.0);
+  // the hue curves have their own rule for what is almost gray, see _blending()
+  _put(m, params, "mode", 1);
+  _put(m, params, "splines_version", 1);
+  for(int c = 0; c < 3; c++)
+  {
+    _put_colors(m, params, "curve[%d][%d].%c", "curve_num_nodes[%d]", c, curves[c], v);
+    char name[32];
+    snprintf(name, sizeof(name), "curve_type[%d]", c);
+    _put(m, params, name, 2); // monotone
+  }
+}
+
+/* a part of a range that is all in, and how far it takes to be all out */
+static void _range(dt_develop_blend_params_t *b, const int channel, const float out_low, const float in_low,
+                   const float in_high, const float out_high)
+{
+  float *p = b->blendif_parameters + 4 * channel;
+  p[0] = out_low;
+  p[1] = in_low;
+  p[2] = in_high;
+  p[3] = out_high;
+  b->blendif |= 1u << channel;
+}
+
+/* Which colors a point color reaches: those with a hue close enough, that are not much
+ * less colorful, and not much darker or brighter. A larger range is wider in all
+ * three. */
+static void _reach(const adjust_t *a, dt_develop_blend_params_t *b, const tt_point *p)
+{
+  const float r = p->range / 100.0f;
+  b->blur_radius = a->coarse ? 0.0f : ADJUST_MASK_BLUR;
+  b->mask_mode = DEVELOP_MASK_ENABLED | DEVELOP_MASK_CONDITIONAL;
+  b->blend_cst = DEVELOP_BLEND_CS_RGB_SCENE;
+  b->blendif = 0;
+  // darktable would divide these two by 100 first, and then not make short ramps right
+  b->blendif_boost_factors[DEVELOP_BLENDIF_Jz_in] = b->blendif_boost_factors[DEVELOP_BLENDIF_Cz_in] = 0.0f;
+
+  const float all = HUES_ALL(r), soft = HUES_SOFT(r);
+  float low = p->hue - all, high = p->hue + all, from_low = low - soft, to_high = high + soft;
+  // darktable's hues end at 0 and 1: no ramp can go over that, so it gets shorter
+  if(from_low < 0.0f && low >= 0.0f) { if(low < 0.5f * soft) low = 0.0f; else from_low = 0.0f; }
+  if(to_high > 1.0f && high <= 1.0f) { if(1.0f - high < 0.5f * soft) high = 1.0f; else to_high = 1.0f; }
+  if(from_low >= 0.0f && to_high <= 1.0f)
+    _range(b, DEVELOP_BLENDIF_hz_in, from_low, low, high, to_high);
+  else
+  {
+    // the range itself goes over it: say what is out instead
+    if(from_low < 0.0f) { from_low += 1.0f; low += 1.0f; }
+    else { high -= 1.0f; to_high -= 1.0f; }
+    _range(b, DEVELOP_BLENDIF_hz_in, high, to_high, from_low, low);
+    b->blendif |= 1u << (DEVELOP_BLENDIF_hz_in + 16);
+  }
+  // no ramp is shorter than darktable can make it
+  const float least = 0.00105f, c = fmaxf(p->chroma, 0.0005f), j = p->lightness;
+  // where something of this color is out of focus against something dark, the edge is
+  // darker and paler: it must fade out slowly, or a rim of the old color stays
+  const float from = c * 0.25f * powf(1.0f - r, 2.5f), to = fmaxf(c * (0.9f - 0.65f * r * r), from + least);
+  const float until = fmaxf(c * (1.25f + 2.5f * r), to + 0.0001f);
+  _range(b, DEVELOP_BLENDIF_Cz_in, from, to, r > 0.9f ? 1.0f : until, r > 0.9f ? 1.0f : until + fmaxf(c * (0.4f + 2.0f * r), least));
+  const float dark = j * fmaxf(0.3f - 0.9f * r, 0.0f), bright = j * (1.35f + 3.0f * r);
+  _range(b, DEVELOP_BLENDIF_Jz_in, dark, dark > 0.0f ? fmaxf(j * (0.6f - 0.8f * r), dark + least) : 0.0f,
+         r > 0.75f ? 1.0f : bright, r > 0.75f ? 1.0f : bright + fmaxf(j * (0.5f + 2.0f * r), least));
+}
+
+/* The mask of one module for another. b is the second one's. */
+static void _same_mask(const adjust_t *a, dt_develop_blend_params_t *b, const _which_t of, const gboolean inverted)
+{
+  const dt_iop_module_t *m = a->original[of].module;
+  b->mask_mode = DEVELOP_MASK_ENABLED | DEVELOP_MASK_RASTER;
+  g_strlcpy(b->raster_mask_source, m->op, sizeof(b->raster_mask_source));
+  b->raster_mask_instance = m->multi_priority;
+  b->raster_mask_id = BLEND_RASTER_ID;
+  b->raster_mask_invert = inverted;
+}
+
+/* How much of a module's result counts where.
+ *
+ * Several point colors: each has a module before all of them that only finds its
+ * range, so that all go by the colors the photo had. What one does is never what
+ * the next one looks for, and where ranges overlap everything adds up. One whose hues
+ * none before it can reach needs no other module for this. */
+static void _blending(const adjust_t *a, const _which_t which, const tt_adjust *v, dt_develop_blend_params_t *b)
+{
+  if(which == HUES)
+  {
+    // gray has no hue that could be told from noise
+    const float whole = 128.0f * M_SQRT2_F;
+    b->mask_mode = DEVELOP_MASK_ENABLED | DEVELOP_MASK_CONDITIONAL;
+    b->blend_cst = DEVELOP_BLEND_CS_LAB;
+    b->blendif = 0;
+    b->blur_radius = a->coarse ? 0.0f : ADJUST_MASK_BLUR;
+    _range(b, DEVELOP_BLENDIF_C_in, CURVES_GRAY / whole, CURVES_COLORFUL / whole, 1.0f, 1.0f);
+  }
+  else if(which >= SELECT && which < SELECT + TT_POINTS)
+    _reach(a, b, &v->points[which - SELECT]);
+  else if(which >= POINTS && which < POINTS + TT_POINTS)
+  {
+    if(_needs_finder(v, which - POINTS)) _same_mask(a, b, which - POINTS + SELECT, FALSE);
+    else _reach(a, b, &v->points[which - POINTS]);
+  }
+  else if(which == SHOW)
+    _same_mask(a, b, _needs_finder(v, a->shown) ? SELECT + a->shown : POINTS + a->shown, TRUE);
+}
+
 /* params holds what darktable chose for the photo and becomes what the module
- * needs; returns whether the module is on */
-static gboolean _settings(const adjust_t *a, const _which_t which, const float *v, void *params)
+ * needs; returns whether the module is on. scale: see adjust_t */
+static gboolean _settings(const adjust_t *a, const _which_t which, const tt_adjust *all, const float scale,
+                          void *params)
 {
   dt_iop_module_t *m = a->original[which].module;
+  const float *v = all->values;
   const gboolean on = a->original[which].enabled, gray = v[TT_BLACK_AND_WHITE] != 0.0f;
+  const gboolean curved = all->curves[TT_CURVE_RGB].count > 0;
+  const gboolean channels = all->curves[TT_CURVE_RED].count || all->curves[TT_CURVE_GREEN].count
+    || all->curves[TT_CURVE_BLUE].count;
+
+  if(which >= SELECT && which < SELECT + TT_POINTS)
+  {
+    if(!_needs_finder(all, which - SELECT)) return FALSE;
+    _put_exposure(m, params, 0.0f); // only its mask counts
+    return TRUE;
+  }
+  if(which >= POINTS && which < POINTS + TT_POINTS)
+  {
+    const tt_point *p = &all->points[which - POINTS];
+    if(p->state != TT_POINT_ON) return FALSE;
+    _put(m, params, "hue_angle", p->turn);
+    _put(m, params, "saturation_global", p->saturation / 100.0f);
+    // 50 is one stop. Darktable's number is a factor for brightness as it is seen
+    _put(m, params, "brilliance_global", exp2f(p->light / 50.0f / 2.3f) - 1.0f);
+    return TRUE;
+  }
   switch(which)
   {
+    case LUM_SAT:
+      if(!all->curves[TT_LUM_SAT].count) return on;
+      _put_zones(m, params, 0, TT_CURVES, TT_LUM_SAT, TT_CURVES, all);
+      return TRUE;
+
+    case HUES:
+      if(!all->curves[TT_HUE_HUE].count && !all->curves[TT_HUE_SAT].count && !all->curves[TT_HUE_LUM].count) return FALSE;
+      _put_zones(m, params, 2, TT_HUE_LUM, TT_HUE_SAT, TT_HUE_HUE, all);
+      return TRUE;
+
+    case CHROMA:
+    case SATURATIONS:
+    {
+      const tt_curve saturation = which == CHROMA ? TT_CURVE_CHROMA : TT_SAT_SAT;
+      const tt_curve light = which == CHROMA ? TT_CURVES : TT_SAT_LUM;
+      if(!all->curves[saturation].count && (light == TT_CURVES || !all->curves[light].count)) return FALSE;
+      _put_colors(m, params, "channel[%d].curve[%d].%c", "channel[%d].curve_num_nodes", 0, saturation, all);
+      _put_colors(m, params, "channel[%d].curve[%d].%c", "channel[%d].curve_num_nodes", 1, light, all);
+      _put(m, params, "channel[0].curve_type", 2);
+      _put(m, params, "channel[1].curve_type", 2);
+      return TRUE;
+    }
+
+    case SHOW:
+      if(a->shown < 0 || all->points[a->shown].state != TT_POINT_ON) return FALSE;
+      _put(m, params, "saturation_global", -1.0);
+      _put(m, params, "brilliance_global", -0.35);
+      return TRUE;
+
+    case LAST_GRAY:
+      if(!gray || a->monochrome || v[TT_GRAY_LAST] == 0.0f) return FALSE;
+      _put(m, params, "illuminant", DT_ILLUMINANT_PIPE);
+      _put(m, params, "adaptation", DT_ADAPTATION_CAT16);
+      _put_gray(a, m, params, v);
+      return TRUE;
+
+    case DARKER:
+    case BRIGHTER:
+      if(scale <= 1.0f || (!curved && !channels)) return FALSE;
+      _put_exposure(m, params, which == DARKER ? -log2f(scale) : log2f(scale));
+      return TRUE;
+
+    case CURVE:
+    case CHANNELS:
+    {
+      if(which == CURVE ? !curved : !channels) return FALSE;
+      _put(m, params, "compensate_middle_grey", FALSE);
+      _put(m, params, "curve_autoscale", which == CURVE ? 0 : 1);
+      // the brightness is what the curve goes by, and the color stays the same
+      static const int norms[] = { DT_RGB_NORM_NONE, DT_RGB_NORM_LUMINANCE, DT_RGB_NORM_MAX };
+      _put(m, params, "preserve_colors", which == CURVE ? norms[(int)v[TT_PRESERVE_COLOR]] : DT_RGB_NORM_NONE);
+      for(int c = 0; c < 3; c++)
+      {
+        const tt_shape *shape = &all->curves[which == CURVE ? TT_CURVE_RGB : TT_CURVE_RED + c];
+        nodes_t n = { .count = 2, .x = { 0.0f, 1.0f }, .y = { 0.0f, 1.0f } };
+        if(shape->count && (which == CHANNELS || c == 0)) curves_tone_nodes(shape, scale, &n);
+        _put_nodes(m, params, "curve_nodes[%d][%d].%c", "curve_num_nodes[%d]", c, &n);
+        char name[32];
+        snprintf(name, sizeof(name), "curve_type[%d]", c);
+        _put(m, params, name, 2);
+      }
+      return TRUE;
+    }
+
     case EXPOSURE:
       if(v[TT_EXPOSURE] == 0.0f) return on;
       _put(m, params, "exposure", _get(m, params, "exposure") + v[TT_EXPOSURE]);
@@ -488,7 +919,8 @@ static gboolean _settings(const adjust_t *a, const _which_t which, const float *
     case WHITE:
     {
       const gboolean chosen = v[TT_WHITE_CHOSEN] != 0.0f && !a->monochrome;
-      if(!chosen && !gray) return on;
+      const gboolean mix = gray && v[TT_GRAY_LAST] == 0.0f;
+      if(!chosen && !mix) return on;
       if(a->monochrome) return on; // it is gray already
       if(chosen)
       {
@@ -501,25 +933,7 @@ static gboolean _settings(const adjust_t *a, const _which_t which, const float *
       }
       else if(!on)
         _put(m, params, "illuminant", DT_ILLUMINANT_PIPE); // no change
-      dt_colormatrix_t to_xyz, to_rgb;
-      if(gray && _to_xyz(a->dev, to_xyz, to_rgb))
-      {
-        // darktable mixes the three kinds of cones the eye has instead of red,
-        // green and blue: find the mix that comes to the same
-        float weights[3];
-        _gray_weights(v, to_xyz, weights);
-        for(int k = 0; k < 3; k++)
-        {
-          dt_aligned_pixel_t cone = { k == 0, k == 1, k == 2, 0.0f }, xyz;
-          convert_any_LMS_to_XYZ(cone, xyz, DT_ADAPTATION_CAT16);
-          double part = 0.0;
-          for(int c = 0; c < 3; c++)
-            part += weights[c] * (to_rgb[c][0] * xyz[0] + to_rgb[c][1] * xyz[1] + to_rgb[c][2] * xyz[2]);
-          const char *names[3] = { "grey[0]", "grey[1]", "grey[2]" };
-          _put(m, params, names[k], part);
-        }
-        _put(m, params, "normalize_grey", FALSE);
-      }
+      if(mix) _put_gray(a, m, params, v);
       _put(m, params, "adaptation", DT_ADAPTATION_CAT16);
       return TRUE;
     }
@@ -565,20 +979,44 @@ static gboolean _settings(const adjust_t *a, const _which_t which, const float *
   }
 }
 
+gboolean adjust_view(adjust_t *a, const gboolean hdr, const int shown)
+{
+  const gboolean changed = hdr != a->hdr || shown != a->shown;
+  a->hdr = hdr;
+  a->shown = shown;
+  return changed;
+}
+
+float adjust_scale(const adjust_t *a)
+{
+  return a->scale;
+}
+
 gboolean adjust_apply(adjust_t *a, const tt_adjust *values)
 {
-  float v[TT_CONTROLS];
+  tt_adjust v;
   gboolean changed = FALSE;
-  _effective(a, values, v);
+  _effective(a, values, &v);
+  a->scale = 1.0f;
+  for(int c = 0; c <= TT_CURVE_BLUE && a->hdr; c++)
+    if(v.curves[c].count) a->scale = fmaxf(a->scale, curves_tone_scale(&v.curves[c]));
   for(int k = 0; k < MODULES; k++)
   {
+    // only to find out whether a copy is needed at all
     dt_iop_module_t *m = a->original[k].module;
-    if(!m) continue;
+    const gboolean there = m != NULL;
+    if(!there && k < COPIES) continue;
+    if(!there && !_settings(a, k, &v, a->scale, NULL)) continue;
+    if(!there && !(m = _need(a, k))) continue;
     void *params = bridge_copy(a->original[k].params, m->params_size);
-    const gboolean enabled = _settings(a, k, v, params);
-    if(enabled != m->enabled || memcmp(params, m->params, m->params_size))
+    dt_develop_blend_params_t blend = a->original[k].blend;
+    const gboolean enabled = _settings(a, k, &v, a->scale, params);
+    if(k >= COPIES && enabled) _blending(a, k, &v, &blend);
+    if(enabled != m->enabled || memcmp(params, m->params, m->params_size)
+       || memcmp(&blend, m->blend_params, sizeof(blend)))
     {
       memcpy(m->params, params, m->params_size);
+      if(memcmp(&blend, m->blend_params, sizeof(blend))) dt_iop_commit_blend_params(m, &blend, NULL);
       m->enabled = enabled;
       adjust_commit(a->dev, m, a->basis);
       changed = TRUE;
@@ -588,24 +1026,129 @@ gboolean adjust_apply(adjust_t *a, const tt_adjust *values)
   return changed;
 }
 
-const char *adjust_module(const adjust_t *a, const tt_adjust *values, const tt_control control)
+/* the ones with a mask of their own */
+static gboolean _finds(const adjust_t *a, const int k)
 {
-  float v[TT_CONTROLS];
-  _effective(a, values, v);
-  switch(control)
+  const dt_iop_module_t *m = k == HUES || (k >= SELECT && k < POINTS + TT_POINTS) ? a->original[k].module : NULL;
+  return m && m->enabled && m->blend_params->mask_mode & DEVELOP_MASK_CONDITIONAL;
+}
+
+gboolean adjust_refines(const adjust_t *a)
+{
+  for(int k = 0; k < MODULES; k++)
+    if(_finds(a, k)) return TRUE;
+  return FALSE;
+}
+
+gboolean adjust_refine(adjust_t *a, const gboolean fine)
+{
+  if(a->coarse == !fine) return FALSE;
+  a->coarse = !fine;
+  gboolean changed = FALSE;
+  for(int k = 0; k < MODULES; k++)
   {
-    case TT_LIGHT: case TT_EXPOSURE: return NAMES[EXPOSURE];
-    case TT_HIGHLIGHTS: case TT_SHADOWS: case TT_WHITES: case TT_BLACKS: return NAMES[TONES];
+    if(!_finds(a, k)) continue;
+    dt_iop_module_t *m = a->original[k].module;
+    dt_develop_blend_params_t blend = *m->blend_params;
+    blend.blur_radius = fine ? ADJUST_MASK_BLUR : 0.0f;
+    dt_iop_commit_blend_params(m, &blend, NULL);
+    adjust_commit(a->dev, m, a->basis);
+    changed = TRUE;
+  }
+  return changed;
+}
+
+static _which_t _which(const adjust_t *a, const tt_adjust *values, const int part)
+{
+  tt_adjust v;
+  if(part >= TT_PART_RANGE(0))
+  {
+    // most point colors find their range themselves, see _blending()
+    _effective(a, values, &v);
+    const int p = part - TT_PART_RANGE(0);
+    return _needs_finder(&v, p) ? SELECT + p : POINTS + p;
+  }
+  if(part >= TT_PART_POINT(0)) return POINTS + part - TT_PART_POINT(0);
+  if(part >= TT_CONTROLS)
+    switch((tt_curve)(part - TT_CONTROLS))
+    {
+      case TT_CURVE_RGB: return CURVE;
+      case TT_CURVE_RED: case TT_CURVE_GREEN: case TT_CURVE_BLUE: return CHANNELS;
+      case TT_CURVE_CHROMA: return CHROMA;
+      case TT_LUM_SAT: return LUM_SAT;
+      case TT_SAT_SAT: case TT_SAT_LUM: return SATURATIONS;
+      default: return HUES;
+    }
+  _effective(a, values, &v);
+  switch((tt_control)part)
+  {
+    case TT_LIGHT: case TT_EXPOSURE: return EXPOSURE;
+    case TT_HIGHLIGHTS: case TT_SHADOWS: case TT_WHITES: case TT_BLACKS: return TONES;
     case TT_TONE: case TT_CONTRAST: case TT_GRAY_TONE: case TT_GRAY_CONTRAST:
     {
-      const int tone = v[TT_TONE];
-      return NAMES[tone == TT_AS_IN_FILE ? SIGMOID : TONES_OF[tone].which];
+      const int tone = v.values[TT_TONE];
+      return tone == TT_AS_IN_FILE ? SIGMOID : TONES_OF[tone].which;
     }
+    case TT_GRAY_RED: case TT_GRAY_GREEN: case TT_GRAY_BLUE:
+      return v.values[TT_GRAY_LAST] != 0.0f ? LAST_GRAY : WHITE;
     case TT_WHITE_BALANCE: case TT_WHITE_CHOSEN: case TT_TEMPERATURE: case TT_TINT:
-    case TT_COLOR: case TT_BLACK_AND_WHITE: case TT_GRAY_RED: case TT_GRAY_GREEN: case TT_GRAY_BLUE:
-      return NAMES[WHITE];
-    default: return NAMES[COLORS];
+    case TT_COLOR: case TT_BLACK_AND_WHITE: return WHITE;
+    case TT_TONE_CURVES: return CHROMA;
+    case TT_PRESERVE_COLOR: return CURVE;
+    case TT_COLOR_CURVES: case TT_SOFTNESS: return HUES;
+    case TT_POINT_COLOR: return POINTS;
+    default: return COLORS;
   }
+}
+
+void adjust_module(const adjust_t *a, const tt_adjust *values, const int part, char name[64])
+{
+  char full[64];
+  g_strlcpy(name, _name(_which(a, values, part), full), 64);
+}
+
+gboolean adjust_uses_masks(const adjust_t *a)
+{
+  for(int k = SELECT; k < SELECT + TT_POINTS; k++)
+    if(a->original[k].module && a->original[k].module->enabled) return TRUE;
+  return FALSE;
+}
+
+dt_iop_module_t *adjust_begins_at(const adjust_t *a, dt_iop_module_t *m)
+{
+  if(!m) return NULL;
+  const dt_iop_module_t *before = NULL;
+  for(GList *l = a->dev->iop; l; l = g_list_next(l))
+  {
+    const dt_iop_module_t *other = l->data;
+    if(other->enabled && other->iop_order < m->iop_order && (!before || other->iop_order > before->iop_order)) before = other;
+  }
+  dt_iop_module_t *first = NULL;
+  gboolean is_mask = FALSE;
+  for(int k = SELECT; k < SELECT + TT_POINTS; k++)
+  {
+    dt_iop_module_t *mask = a->original[k].module;
+    if(!mask || !mask->enabled) continue;
+    is_mask |= mask == before;
+    if(!first || mask->iop_order < first->iop_order) first = mask;
+  }
+  return is_mask ? first : m;
+}
+
+int adjust_place(const adjust_t *a, const char *name)
+{
+  char full[64];
+  for(int k = COPIES; k < MODULES; k++)
+    if(!strcmp(name, _name(k, full))) return _before(a, k)->iop_order + 1;
+  return 0;
+}
+
+int adjust_order(const adjust_t *a, const tt_curve curve)
+{
+  const _which_t which = curve == TT_CURVES ? SELECT : _which(a, NULL, TT_PART_CURVE(curve));
+  if(which < COPIES) return a->original[which].module->iop_order;
+  // the one that changes the values for the tone curves is not a part of the photo
+  return _before(a, which)->iop_order + 1;
 }
 
 /* --------------------------------------------------------------- library */
@@ -620,20 +1163,79 @@ static sqlite3_stmt *_query(const char *sql, const int id)
   return stmt;
 }
 
-/* only what is not at its start, as in "exposure=0.5 contrast=20" */
+/* only what is not at its start, as in "exposure=0.5 contrast=20
+ * rgb-curve=0:0,0.5:0.6,1:1 point-1=on,0.1,0.01,0.008,20,0,0,50" */
+static void _add_number(GString *text, const char *before, const float value)
+{
+  char number[G_ASCII_DTOSTR_BUF_SIZE];
+  g_ascii_formatd(number, sizeof(number), "%.9g", value);
+  g_string_append_printf(text, "%s%s", before, number);
+}
+
 static char *_as_text(const adjust_t *a, const tt_adjust *values)
 {
   GString *text = g_string_new(NULL);
   for(int c = 0; c < TT_CONTROLS; c++)
   {
-    char number[G_ASCII_DTOSTR_BUF_SIZE];
-    if(values->values[c] == a->start.values[c]) continue;
-    g_ascii_formatd(number, sizeof(number), "%.9g", values->values[c]);
-    g_string_append_printf(text, "%s%s=%s", text->len ? " " : "", CONTROLS[c].name, number);
+    // how a color is preserved is always told, see adjust_begin()
+    if(values->values[c] == a->start.values[c] && !(c == TT_PRESERVE_COLOR && values->curves[TT_CURVE_RGB].count)) continue;
+    g_string_append_printf(text, "%s%s", text->len ? " " : "", CONTROLS[c].name);
+    _add_number(text, "=", values->values[c]);
+  }
+  for(int c = 0; c < TT_CURVES; c++)
+  {
+    const tt_shape *s = &values->curves[c];
+    if(!s->count) continue;
+    g_string_append_printf(text, "%s%s", text->len ? " " : "", CURVES[c]);
+    for(int k = 0; k < s->count; k++)
+    {
+      _add_number(text, k ? "," : "=", s->x[k]);
+      _add_number(text, ":", s->y[k]);
+    }
+  }
+  for(int p = 0; p < TT_POINTS; p++)
+  {
+    const tt_point *q = &values->points[p];
+    if(q->state == TT_NO_POINT) continue;
+    g_string_append_printf(text, "%s" POINT "%d=%s", text->len ? " " : "", p + 1, q->state == TT_POINT_ON ? "on" : "off");
+    const float numbers[] = { q->hue, q->chroma, q->lightness, q->turn, q->saturation, q->light, q->range };
+    for(size_t k = 0; k < G_N_ELEMENTS(numbers); k++) _add_number(text, ",", numbers[k]);
   }
   return g_string_free(text, FALSE);
 }
 
+static void _curve_from_text(const char *text, const tt_curve which, tt_shape *s)
+{
+  s->count = 0;
+  while(s->count < TT_CURVE_POINTS)
+  {
+    char *end = NULL;
+    s->x[s->count] = g_ascii_strtod(text, &end);
+    if(end == text || *end != ':') break;
+    text = end + 1;
+    s->y[s->count] = g_ascii_strtod(text, &end);
+    if(end == text) break;
+    s->count++;
+    if(*end != ',') break;
+    text = end + 1;
+  }
+  curves_valid(which, s);
+}
+
+static void _point_from_text(const char *text, tt_point *p)
+{
+  char **parts = g_strsplit(text, ",", -1);
+  float n[7] = { 0.0f };
+  if(g_strv_length(parts) == 8)
+  {
+    for(int k = 0; k < 7; k++) n[k] = g_ascii_strtod(parts[k + 1], NULL);
+    *p = (tt_point){ !strcmp(parts[0], "on") ? TT_POINT_ON : TT_POINT_OFF, n[0], n[1], n[2], n[3], n[4], n[5], n[6] };
+    _valid_point(p);
+  }
+  g_strfreev(parts);
+}
+
+/* names it does not know are from a newer version */
 static void _from_text(const char *text, tt_adjust *values)
 {
   char **parts = g_strsplit(text, " ", -1);
@@ -644,6 +1246,10 @@ static void _from_text(const char *text, tt_adjust *values)
     *number++ = '\0';
     for(int c = 0; c < TT_CONTROLS; c++)
       if(!strcmp(*p, CONTROLS[c].name)) values->values[c] = _valid(c, g_ascii_strtod(number, NULL));
+    for(int c = 0; c < TT_CURVES; c++)
+      if(!strcmp(*p, CURVES[c])) _curve_from_text(number, c, &values->curves[c]);
+    const int point = g_str_has_prefix(*p, POINT) ? atoi(*p + strlen(POINT)) : 0;
+    if(point >= 1 && point <= TT_POINTS) _point_from_text(number, &values->points[point - 1]);
   }
   g_strfreev(parts);
 }
@@ -685,6 +1291,8 @@ adjust_t *adjust_begin(dt_develop_t *dev)
                " basis INTEGER NOT NULL, controls TEXT NOT NULL)", NULL, NULL, NULL);
   adjust_t *a = g_malloc0(sizeof(adjust_t));
   a->dev = dev;
+  a->scale = 1.0f;
+  a->shown = -1;
   a->basis = g_list_length(dev->history);
   const dt_image_t *image = &dev->image_storage;
   a->raw = dt_image_is_rawprepare_supported(image);
@@ -705,10 +1313,16 @@ adjust_t *adjust_begin(dt_develop_t *dev)
   dt_dev_pop_history_items_ext(dev, a->basis);
   for(int k = 0; k < MODULES; k++)
   {
-    dt_iop_module_t *m = a->original[k].module = bridge_module(dev, NAMES[k]);
+    char full[64];
+    dt_iop_module_t *m = bridge_module(dev, _name(k, full));
     if(!m) continue;
-    a->original[k].enabled = m->enabled;
-    a->original[k].params = bridge_copy(m->params, m->params_size);
+    // the copies in a stored history are there again, with their places
+    if(k >= COPIES)
+    {
+      dt_iop_reload_defaults(m);
+      m->enabled = FALSE;
+    }
+    _remember(a, k, m);
   }
 
   for(int c = 0; c < TT_CONTROLS; c++) a->start.values[c] = CONTROLS[c].start;
@@ -733,6 +1347,8 @@ adjust_t *adjust_begin(dt_develop_t *dev)
   a->start.values[TT_TINT] = _valid(TT_TINT, tint);
 
   a->stored = a->start;
+  // one that does not say how is from the first version with curves
+  if(text && strstr(text, "rgb-curve=")) a->stored.values[TT_PRESERVE_COLOR] = TT_PRESERVE_BY_LOOKS;
   if(text) _from_text(text, &a->stored);
   g_free(text);
   return a;
@@ -760,15 +1376,47 @@ int adjust_basis(const adjust_t *a)
   return a->basis;
 }
 
+static int _known(const adjust_t *a, const dt_iop_module_t *m)
+{
+  for(int k = 0; k < MODULES; k++)
+    if(m == a->original[k].module) return k;
+  return -1;
+}
+
 /* if an entry after darktable's own says anything new */
 static gboolean _is_change(const adjust_t *a, const dt_dev_history_item_t *item)
 {
   if(!strcmp(item->op_name, "colorout")) return FALSE; // only the view's
-  for(int k = 0; k < MODULES; k++)
-    if(item->module == a->original[k].module)
-      return item->enabled != a->original[k].enabled
-        || memcmp(item->params, a->original[k].params, item->module->params_size);
-  return TRUE;
+  const int k = _known(a, item->module);
+  if(k < 0) return TRUE;
+  if(k >= COPIES) return item->enabled && !_only_shown(k);
+  return item->enabled != a->original[k].enabled
+    || memcmp(item->params, a->original[k].params, item->module->params_size);
+}
+
+/* The order of the modules without the copies that have nothing to do. If none is
+ * left it is one of darktable's own. */
+static GList *_order_for(const adjust_t *a, GList *kept)
+{
+  GList *order = dt_ioppr_iop_order_copy_deep(a->dev->iop_order_list);
+  for(GList *l = order; l;)
+  {
+    GList *next = g_list_next(l);
+    const dt_iop_order_entry_t *entry = l->data;
+    gboolean used = entry->instance == 0;
+    for(GList *h = kept; h && !used; h = g_list_next(h))
+    {
+      const dt_dev_history_item_t *item = h->data;
+      used = item->multi_priority == entry->instance && !strcmp(item->op_name, entry->operation);
+    }
+    if(!used)
+    {
+      free(l->data);
+      order = g_list_delete_link(order, l);
+    }
+    l = next;
+  }
+  return order;
 }
 
 static int _count(const char *sql, const int id)
@@ -790,15 +1438,32 @@ const char *adjust_store(adjust_t *a, const tt_adjust *values, gboolean *edited)
     if(k < a->basis || _is_change(a, l->data)) kept = g_list_prepend(kept, l->data);
   kept = g_list_reverse(kept);
   const int length = g_list_length(kept);
+  GList *order = _order_for(a, kept), *whole_order = dev->iop_order_list;
+  // for HDR the tone curves look different to darktable, but the photo's own are for
+  // white at 1
+  tt_adjust v;
+  _effective(a, values, &v);
+  void *shown[2] = { NULL, NULL };
+  for(GList *l = kept; l; l = g_list_next(l))
+  {
+    dt_dev_history_item_t *item = l->data;
+    const int which = _known(a, item->module);
+    if((which != CURVE && which != CHANNELS) || a->scale == 1.0f) continue;
+    shown[which - CURVE] = item->params;
+    item->params = bridge_copy(a->original[which].params, item->module->params_size);
+    _settings(a, which, &v, 1.0f, item->params);
+  }
   char *text = _as_text(a, values);
 
   library_lock_database();
   dt_database_start_transaction(darktable.db);
   dev->history = kept;
   dev->history_end = length;
+  dev->iop_order_list = order;
   dt_dev_write_history_ext(dev, id);
   dev->history = all;
   dev->history_end = end;
+  dev->iop_order_list = whole_order;
   sqlite3_stmt *stmt = _query(text[0] ? "INSERT OR REPLACE INTO " TABLE " (imgid, basis, controls) VALUES (?1, ?2, ?3)"
                                       : "DELETE FROM " TABLE " WHERE imgid = ?1", id);
   if(stmt && text[0])
@@ -818,6 +1483,15 @@ const char *adjust_store(adjust_t *a, const tt_adjust *values, gboolean *edited)
   *edited = _count("SELECT current_hash IS NOT basic_hash AND current_hash IS NOT auto_hash"
                    " FROM main.history_hash WHERE imgid = ?1", id) > 0;
   library_unlock_database();
+  for(GList *l = kept; l; l = g_list_next(l))
+  {
+    dt_dev_history_item_t *item = l->data;
+    const int which = _known(a, item->module);
+    if((which != CURVE && which != CHANNELS) || !shown[which - CURVE]) continue;
+    g_free(item->params);
+    item->params = shown[which - CURVE];
+  }
+  g_list_free_full(order, free);
   g_list_free(kept);
   g_free(there);
   g_free(text);

@@ -1,0 +1,82 @@
+Fewer waits for the GPU between two steps of a preview.
+
+Why: with several masks and curves in use, a preview step spent more than half of
+its time waiting. Every lookup table and every mask was uploaded in a way that
+lets the GPU finish all of its work first, about 45 times for one picture.
+
+- Tables of up to 1.5 MB are handed over when the image for them is made.
+- The plain mask that a parametric mask starts from is filled on the GPU, as
+  darktable already does it for masks without a parametric part.
+- The wait before a parametric mask is left out where darktable's own setting
+  asyncmode is on, as other modules do it. An export always waits, as before.
+
+The results are the same to the last bit. A step with everything in use takes
+26 ms instead of 34 (Apple M4).
+
+diff --git a/src/common/opencl.c b/src/common/opencl.c
+index bced28282..72d5fa722 100644
+--- a/src/common/opencl.c
++++ b/src/common/opencl.c
+@@ -3497,11 +3497,16 @@ static void *_opencl_copy_host_to_image_rowpitch(const int devid,
+ 
+   // allocate first and write separately: NVIDIA and Apple drivers upload
+   // with CL_MEM_COPY_HOST_PTR at a half to a quarter of the speed of an
+-  // explicit blocking write
++  // explicit blocking write. That write waits until the device has done all the work
++  // before it, though, which costs far more than copying something as small as a
++  // module's lookup table
++  const gboolean small = (size_t)width * height * bpp <= 256 * 256 * 6 * sizeof(float);
++  desc.image_row_pitch = small ? rowpitch : 0;
+   cl_mem dev = (cl->dlocl->symbols->dt_clCreateImage)
+-    (cl->dev[devid].context, CL_MEM_READ_WRITE, &fmt, &desc, NULL, &err);
++    (cl->dev[devid].context, small ? CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR : CL_MEM_READ_WRITE,
++     &fmt, &desc, small ? host : NULL, &err);
+ 
+-  if(err == CL_SUCCESS && dev != NULL)
++  if(err == CL_SUCCESS && dev != NULL && !small)
+   {
+     const size_t region[2] = { width, height };
+     err = dt_opencl_write_host_to_image_raw(devid, host, dev, CLIMG_ORIGIN, region,
+diff --git a/src/develop/blend.c b/src/develop/blend.c
+index 1cf74b9a8..dfdf7770b 100644
+--- a/src/develop/blend.c
++++ b/src/develop/blend.c
+@@ -1915,7 +1915,10 @@ gboolean dt_develop_blend_process_cl(dt_iop_module_t *self,
+       fill >= 0.0f && !(mask_mode & DEVELOP_MASK_CONDITIONAL)
+       && (global_refine_bypass || feqf(d->details, 0.0f, 1e-6f))
+       && (blend_csp != DEVELOP_BLEND_CS_RGB_SCENE || use_profile);
+-    if(fill >= 0.0f && !constant_mask)
++    // the same for the mask that a parametric mask starts from
++    const gboolean constant_start =
++      fill >= 0.0f && (global_refine_bypass || feqf(d->details, 0.0f, 1e-6f));
++    if(fill >= 0.0f && !constant_mask && !constant_start)
+       dt_iop_image_fill(mask, fill, owidth, oheight, 1); //mask[k] = fill;
+ 
+     // as in dt_develop_blend_process: keep the two in step
+@@ -1940,15 +1943,21 @@ gboolean dt_develop_blend_process_cl(dt_iop_module_t *self,
+     }
+     else
+     {
+-      _refine_with_detail_mask_cl(self, piece, mask, roi_in, roi_out,
+-                                  global_refine_bypass ? 0.0f : d->details, devid);
++      if(constant_start)
++        err = dt_opencl_fill_image(devid, dev_mask_2, CLIMG_ORIGIN, region, fill);
++      else
++      {
++        _refine_with_detail_mask_cl(self, piece, mask, roi_in, roi_out,
++                                    global_refine_bypass ? 0.0f : d->details, devid);
+ 
+-      err = dt_opencl_write_host_to_image(devid, mask, dev_mask_2, owidth, oheight, sizeof(float));
++        err = dt_opencl_write_host_to_image(devid, mask, dev_mask_2, owidth, oheight, sizeof(float));
++      }
+       if(err != CL_SUCCESS) goto error;
+ 
+       // FIXME: still required? It worked around stale reads of dev_in on
+-      // old AMD drivers
+-      dt_opencl_finish(devid);
++      // old AMD drivers. Not when the device is set to work asynchronously, but
++      // always for an export
++      dt_opencl_finish_sync_pipe(devid, piece->pipe->type);
+ 
+       // get parametric mask (if any) and apply global opacity
+       const uint32_t blendif = d->blendif;

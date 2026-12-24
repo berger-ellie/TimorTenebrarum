@@ -26,7 +26,7 @@ struct AdjustView: View {
         VStack(spacing: 0) {
             AdjustBar(library: library, editor: editor)
             Rectangle().fill(Color.border).frame(height: 1)
-            HStack(spacing: 0) {
+            GeometryReader { area in HStack(spacing: 0) {
                 VStack(spacing: 0) {
                     ZStack {
                         Color.window
@@ -42,16 +42,19 @@ struct AdjustView: View {
                     }
                 }
                 Rectangle().fill(Color.border).frame(width: 1)
-                AdjustSidebar(editor: editor).frame(width: 330)
-            }
+                AdjustSidebar(editor: editor).frame(width: isWide ? min(600, max(330, area.size.width * 0.5)) : 330)
+            } }
         }
     }
+
+    /// For a larger curve.
+    private var isWide: Bool { editor.largePanel.map(editor.openPanels.contains) ?? false }
 
     @ViewBuilder private var notice: some View {
         if let text = editor.notice {
             HStack(spacing: 10) {
                 Text(text)
-                if editor.isPicking { Button("Stop picking") { editor.setPicking(false) }.buttonStyle(SmallButton()).focusable(false) }
+                if editor.picking != nil { Button("Stop picking") { editor.stopPicking() }.buttonStyle(SmallButton()).focusable(false) }
             }
             .padding(.horizontal, 12).padding(.vertical, 7)
             .background(RoundedRectangle(cornerRadius: 6).fill(Color.window.opacity(0.9)))
@@ -81,6 +84,8 @@ private struct PhotoHolder: NSViewRepresentable {
 struct Choice<Value: Hashable>: View {
     let values: [(Value, String)], selected: Value
     var width: CGFloat?, height = 26.0
+    /// For many words in a row.
+    var isTight = false
     let choose: (Value) -> Void
     @Environment(\.isEnabled) private var isEnabled
 
@@ -91,7 +96,8 @@ struct Choice<Value: Hashable>: View {
                 Button { if !isOn { choose(value) } } label: {
                     Text(name).fontWeight(isOn ? .semibold : .regular).lineLimit(1)
                         .foregroundStyle(isOn ? Color.window : .primaryText)
-                        .padding(.horizontal, width == nil ? 10 : 0)
+                        .font(.system(size: isTight ? 12 : 13))
+                        .padding(.horizontal, width != nil ? 0 : isTight ? 4 : 10)
                         .frame(width: width).frame(maxWidth: width == nil ? .infinity : nil).frame(height: height)
                         .background(isOn ? Color.secondaryText : .raised)
                         .contentShape(Rectangle())
@@ -199,7 +205,10 @@ private struct PanelView: View {
                     switch panel {
                     case .whiteBalance: WhitePanel(editor: editor)
                     case .light: LightPanel(editor: editor)
+                    case .toneCurves: ToneCurvesPanel(editor: editor)
                     case .color: ColorPanel(editor: editor)
+                    case .colorCurves: ColorCurvesPanel(editor: editor)
+                    case .pointColor: PointColorPanel(editor: editor)
                     }
                 }
                 .opacity(editor.isOn(panel) || !isReady ? 1 : 0.5)
@@ -243,7 +252,7 @@ private struct Pick: View {
     }
 }
 
-private func note(_ text: String) -> some View {
+func note(_ text: String) -> some View {
     Text(text).font(.system(size: 12)).foregroundStyle(Color.secondaryText).fixedSize(horizontal: false, vertical: true)
 }
 
@@ -257,7 +266,7 @@ private struct WhitePanel: View {
             let isReady = editor.opened != nil
             Group {
                 HStack(spacing: 6) {
-                    Button("Pick a neutral") { editor.setPicking(!editor.isPicking) }.buttonStyle(SmallButton(isOn: editor.isPicking))
+                    Button("Pick a neutral") { editor.pick(.white) }.buttonStyle(SmallButton(isOn: editor.picking == .white))
                         .help("Then click something in the photo that should be neutral gray or white")
                     Button("Auto") { editor.findWhite() }.buttonStyle(SmallButton())
                         .help("Guess the color of the light from the photo")

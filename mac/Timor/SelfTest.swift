@@ -28,6 +28,9 @@ import QuartzCore
 /// give files new names: only for copies.
 @MainActor
 final class SelfTest: NSObject {
+    /// What the last measured drag took in the engine, and how late the app was for each event.
+    var rendering: [Double] = [], holding: [Double] = [], queued: [Double] = [], showing: [Double] = [], modules: [Double] = []
+
     let library: Library, grid: GridView, window: NSWindow
     let out: String
     var options: [String: String] = [:]
@@ -60,6 +63,12 @@ final class SelfTest: NSObject {
             k += value.isEmpty ? 1 : 2
         }
         super.init()
+    }
+
+    /// Whether `--only NAME,NAME` leaves this part in.
+    func wants(_ name: String) -> Bool {
+        guard let only = options["--only"]?.split(separator: ",").map(String.init) else { return true }
+        return only.contains(name)
     }
 
     func start() {
@@ -238,6 +247,8 @@ final class SelfTest: NSObject {
         if let file = options["--adjusted"] { await afterRestart(file) }
         if options["--adjust"] != nil { await adjusting() }
         if options["--adjust-files"] != nil { await odd() }
+        if options["--curves"] != nil { await curving() }
+        if options["--curves-speed"] != nil { await curveSpeed() }
         if options["--adjust-speed"] != nil { await adjustSpeed() }
         if let names = options["--adjust-looks"] { await looks(names) }
         if let n = options["--adjust-many"].flatMap({ Int($0) }) { await many(n) }

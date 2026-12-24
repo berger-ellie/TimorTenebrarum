@@ -56,6 +56,8 @@ typedef struct tt_frame {
   float headroom;          // the brightest value the picture may contain
   uint64_t change;         // the newest change it includes, as tt_set() returned it
   double render_ms;        // time spent rendering and converting it
+  double modules_ms;       // the part of it that darktable's modules took
+  double began;            // when that began, in seconds since the Mac was started
 } tt_frame;
 
 /* ---- scopes of the whole photo as it looks now, made by darktable's functions.
@@ -123,17 +125,88 @@ typedef enum tt_control {
   TT_GRAY_RED, TT_GRAY_GREEN, TT_GRAY_BLUE, // how bright each becomes in gray
 
   TT_HDR,                  // 1: highlights may be brighter than white in the view
+
+  TT_TONE_CURVES,          // the panels' switches, as above
+  TT_PRESERVE_COLOR,       // the RGB curve only changes brightness, see below
+  TT_COLOR_CURVES,
+  TT_SOFTNESS,             // of the color curves, 0 to 100
+  TT_POINT_COLOR,
+  TT_GRAY_LAST,            // 1: the gray mix comes after the color curves and point color
   TT_CONTROLS
 } tt_control;
+
+/* What the RGB curve goes by. The brightest of a color's three parts keeps dark,
+ * strong colors from glowing when they are made brighter. The other one is how
+ * bright it looks, as the first version with curves had it: edits made with that keep it. */
+enum tt_preserve { TT_EACH_COLOR, TT_PRESERVE_BY_LOOKS, TT_PRESERVE_BY_BRIGHTEST };
 
 typedef enum tt_tone {
   TT_SMOOTH = 1, TT_FILMIC, TT_AGX,
   TT_AS_IN_FILE            // none: only for pictures that are finished already
 } tt_tone;
 
+/* ---- curves. All of them are smooth, and never go beyond their points.
+ *
+ * Tone curves go from brightness to brightness. Both are numbers as in an sRGB
+ * file: 0 is black, 1 is the screen's normal white, and in HDR it goes on up to
+ * TT_CURVE_TOP, which is 16 times as bright. Above the last point everything gets
+ * brighter or darker by as much as that point does.
+ * Chroma goes from how colorful something is to how colorful it becomes, 0 to 1.
+ *
+ * Color curves have 0 in the middle, which changes nothing, and go from -1 to 1:
+ *   Hue: 90 degrees back or on; Sat: gray to twice as much; Lum: half as bright to
+ *   twice, for Sat vs Lum 0.3 to 1.7 times.
+ * Their x is a hue from 0 to 1, where the ends meet, or a brightness, or how
+ * colorful something is, both from 0 to 1. */
+typedef enum tt_curve {
+  TT_CURVE_RGB, TT_CURVE_RED, TT_CURVE_GREEN, TT_CURVE_BLUE, TT_CURVE_CHROMA,
+  TT_HUE_HUE, TT_HUE_SAT, TT_HUE_LUM, TT_LUM_SAT, TT_SAT_SAT, TT_SAT_LUM,
+  TT_CURVES
+} tt_curve;
+
+#define TT_CURVE_POINTS 14
+#define TT_CURVE_TOP 3.2946f
+
+typedef struct tt_shape {
+  int32_t count;           // 0: nothing is changed
+  float x[TT_CURVE_POINTS], y[TT_CURVE_POINTS]; // from left to right
+} tt_shape;
+
+/* ---- point color: one color in the photo, and what becomes of it */
+#define TT_POINTS 8
+typedef enum tt_point_state { TT_NO_POINT, TT_POINT_ON, TT_POINT_OFF } tt_point_state;
+typedef struct tt_point {
+  int32_t state;
+  float hue, chroma, lightness; // the color that was picked, as tt_find_color() tells
+  float turn;              // -180 to 180 degrees
+  float saturation, light; // -100 to 100
+  float range;             // 0 to 100
+} tt_point;
+
 typedef struct tt_adjust {
   float values[TT_CONTROLS];
+  tt_shape curves[TT_CURVES];
+  tt_point points[TT_POINTS];
 } tt_adjust;
+
+/* A part of the adjustments: a tt_control, or one of these. */
+#define TT_PART_CURVE(curve) (TT_CONTROLS + (int32_t)(curve))
+#define TT_PART_POINT(number) (TT_PART_CURVE(TT_CURVES) + (int32_t)(number)) // what it does
+#define TT_PART_RANGE(number) (TT_PART_POINT(TT_POINTS) + (int32_t)(number)) // and to which colors
+#define TT_PARTS TT_PART_RANGE(TT_POINTS)
+
+/* What the engine has to say about one curve of the open photo. */
+typedef struct tt_curve_photo {
+  int32_t photo;
+  tt_curve curve;
+  float from, to;          // the histogram's first and last x
+  const float *histogram;  // how much of the photo is at each of TT_CURVE_STEPS places
+  // the whole photo, small, as it is where the curve works: each pixel's x on the
+  // curve, or -1 where it has none, as gray has no hue
+  const float *places;
+  int32_t width, height;
+} tt_curve_photo;
+#define TT_CURVE_STEPS 1024
 
 typedef struct tt_photo {
   int32_t id;              // in the library
@@ -207,6 +280,10 @@ typedef struct tt_callbacks {
   void (*adjusted)(void *context, int32_t id, bool edited, const char *error);
   // the answer to tt_find_white(); found is false if there is nothing to go by
   void (*white)(void *context, int32_t id, bool found, float temperature, float tint);
+  // see tt_watch_curves(); only valid during the call
+  void (*curve)(void *context, const tt_curve_photo *curve);
+  // the answer to tt_find_color()
+  void (*color)(void *context, int32_t id, bool found, float hue, float chroma, float lightness);
   // everything in it is only valid during the call, on another thread than the rest
   void (*scopes)(void *context, const tt_scopes *scopes);
 } tt_callbacks;
@@ -253,7 +330,7 @@ void tt_set_headroom(tt_engine *engine, float headroom);
  * this photo is not open. */
 uint64_t tt_set_adjust(tt_engine *engine, int32_t photo, const tt_adjust *adjust);
 /* The control the user will probably move next, see tt_focus(). */
-void tt_focus_control(tt_engine *engine, tt_control control);
+void tt_focus_control(tt_engine *engine, int32_t part);
 /* Show the photo without the user's changes, without changing anything. */
 void tt_show_original(tt_engine *engine, bool original);
 
@@ -261,6 +338,26 @@ void tt_show_original(tt_engine *engine, bool original);
  * 0 to 1 over the whole photo as shown, or, if x is negative, what is probably
  * gray in the photo. The answer comes to white(). */
 void tt_find_white(tt_engine *engine, float x, float y);
+
+/* Tell curve() about these curves now and whenever the photo has changed, but not
+ * during a drag. One bit for each: 1 << TT_HUE_LUM. */
+void tt_watch_curves(tt_engine *engine, uint32_t curves);
+/* The color at a place, for tt_point. The answer comes to color(). */
+void tt_find_color(tt_engine *engine, float x, float y);
+/* Show everything gray that this point color does not reach; -1 for none. */
+void tt_show_range(tt_engine *engine, int32_t point);
+
+/* A curve as the engine applies it, count values from one x to another. Any thread. */
+void tt_curve_values(tt_curve curve, const tt_shape *shape, float softness,
+                     float from, float to, int32_t count, float *y);
+/* Between brightness as in a curve and light, where white is 1 in both. */
+float tt_curve_to_light(float value);
+float tt_curve_from_light(float light);
+/* The color of a hue from 0 to 1 on a curve's axis, as sRGB. Any thread. */
+void tt_hue_color(float hue, float lightness, float chroma, float rgb[3]);
+/* A picked color as sRGB, and its name, as "Orange". Any thread. */
+void tt_point_color(const tt_point *point, float rgb[3]);
+const char *tt_color_name(const float rgb[3]);
 
 /* What the engine's wheels do in a direction, as sRGB from 0 to 1. Any thread. */
 void tt_wheel_color(float hue, float strength, float rgb[3]);
