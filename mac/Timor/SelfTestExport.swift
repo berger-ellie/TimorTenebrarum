@@ -195,16 +195,17 @@ extension SelfTest {
         await pictureIfAsked("export-recipes")
         queue.setRecipes([shown]); queue.edited = .init(recipe: shown.id, isMark: true); await pause(0.5)
         await pictureIfAsked("export-editor-top")
-        // the recipes are in the column in the middle
-        let columns = all(NSScrollView.self).filter { $0.bounds.height > 300 }.sorted { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }
-        if columns.count == 3, let page = columns[1].documentView {
-            let steps = max(1, Int((page.bounds.height / columns[1].contentView.bounds.height).rounded(.up)))
+        // The recipes are in the column in the middle. The other tabs have scroll views too,
+        // so it is found by its place: the columns are 1, 1.5 and the rest of 4.1 parts.
+        let middle = ((window.contentView?.bounds.width ?? 0) - 2) / 4.1 + 1
+        if let column = all(NSScrollView.self).first(where: { $0.bounds.height > 300 && abs($0.convert($0.bounds, to: nil).minX - middle) < 4 }), let page = column.documentView {
+            let steps = max(1, Int((page.bounds.height / column.contentView.bounds.height).rounded(.up)))
             for k in 1..<max(2, steps) {
-                let y = min(Double(k) * columns[1].contentView.bounds.height, page.bounds.height - columns[1].contentView.bounds.height)
-                page.scroll(CGPoint(x: 0, y: page.isFlipped ? y : page.bounds.height - columns[1].contentView.bounds.height - y)); await pause(0.4)
+                let y = min(Double(k) * column.contentView.bounds.height, page.bounds.height - column.contentView.bounds.height)
+                page.scroll(CGPoint(x: 0, y: page.isFlipped ? y : page.bounds.height - column.contentView.bounds.height - y)); await pause(0.4)
                 await pictureIfAsked("export-editor-\(k + 1)")
             }
-        } else { say("  no pictures of the whole editor: \(columns.count) columns") }
+        } else { say("  no pictures of the whole editor: its column was not found") }
         queue.edited = .init()
         queue.remove(mark)
         check("a watermark that is removed is in no recipe", queue.recipes.watermarks.isEmpty && queue.recipes.all.allSatisfy { $0.watermark == nil })

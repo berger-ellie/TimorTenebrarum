@@ -55,7 +55,7 @@ extension EditorRows {
             ForEach(usual, id: \.color) { one in
                 Button { value.wrappedValue = one.color } label: {
                     HStack(spacing: 6) {
-                        Circle().fill(Color(cgColor: Watermark.color(one.color))).overlay(Circle().strokeBorder(Color.border)).frame(width: 12, height: 12)
+                        Circle().fill(Color(cgColor: Watermark.color(one.color))).overlay(Circle().strokeBorder(Color.secondaryText.opacity(0.6))).frame(width: 12, height: 12)
                         Text(one.name)
                     }
                 }
@@ -187,9 +187,11 @@ struct WatermarkRows: EditorRows {
     }
 
     @ViewBuilder private func editor(_ mark: Watermark) -> some View {
+        Text("Its name").foregroundStyle(Color.secondaryText)
         Entry(words: "Name of the watermark", text: part(mark, \.name)) { library.takeKeys() }
         choices(Watermark.Kind.allCases, mark.kind, { $0 == .text ? "Text" : "Picture" }) { part(mark, \.kind).wrappedValue = $0 }
         if mark.kind == .text {
+            Text("Text on the photos").foregroundStyle(Color.secondaryText)
             Entry(words: "What it says", text: part(mark, \.text)) { library.takeKeys() }
             HStack(spacing: 8) {
                 Menu(mark.font.isEmpty ? "System font" : mark.font) {
@@ -215,7 +217,10 @@ struct WatermarkRows: EditorRows {
                     ForEach(0..<3, id: \.self) { column in
                         let place = 3 * row + column
                         Button { part(mark, \.place).wrappedValue = place } label: {
-                            RoundedRectangle(cornerRadius: 2).fill(mark.place == place ? Color.accent : Color.raised).frame(width: 30, height: 20)
+                            // darker than the editor, with an edge, so that the eight free places are seen
+                            RoundedRectangle(cornerRadius: 2).fill(mark.place == place ? Color.accent : Color.window)
+                                .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Color(nsColor: Look.color(0x5c5c5c))))
+                                .frame(width: 30, height: 20)
                         }
                         .buttonStyle(.plain).help(Watermark.places[place]).accessibilityLabel(Watermark.places[place])
                         .accessibilityAddTraits(mark.place == place ? .isSelected : [])
