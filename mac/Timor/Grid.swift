@@ -320,9 +320,9 @@ final class Cell: NSView, NSViewToolTipOwner {
         self.library = library
         super.init(frame: frame)
         wantsLayer = true
-        clipsToBounds = false // the band goes on to the next photo
         layerContentsRedrawPolicy = .never
         layer?.cornerRadius = 6
+        clipsToBounds = false // the band goes on to the next photo. After the radius, which turns clipping on
         picture.contentsGravity = .resizeAspect
         message.alignmentMode = .center
         message.fontSize = 11

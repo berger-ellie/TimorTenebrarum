@@ -146,10 +146,9 @@ extension SelfTest {
         menu?.update()
         check("and the menu", menu?.items.contains { $0.title == "To the client (red)" } ?? false)
         await pictureIfAsked("labels-named")
-        library.openLocation = .town; library.openFilter = .location; await settle()
+        library.filter = Filter(); library.openLocation = .town; library.openFilter = .location; await settle()
         await pictureIfAsked("places")
-        library.openFilter = nil; library.openLocation = .folder
-        library.filter = Filter(); await settle()
+        library.openFilter = nil; library.openLocation = .folder; await settle()
         press("z", .command); await settle()
         library.setLabelNames([:])
     }
