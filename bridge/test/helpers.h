@@ -115,6 +115,7 @@ static double difference(const tt_frame *a, const tt_frame *b, double *mean)
     const __fp16 *q = (const __fp16 *)((const char *)b->pixels + y * b->bytes_per_row);
     for(int x = 0; x < a->width * 4; x++)
     {
+      if(x % 4 == 3) continue; // the marks for clipping
       const double d = fabs((double)p[x] - q[x]);
       most = fmax(most, d);
       sum += d;

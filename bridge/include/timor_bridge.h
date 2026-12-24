@@ -38,6 +38,8 @@ typedef struct tt_engine tt_engine;
 
 /* A finished picture. Pixels are half floats, RGBA, linear light with BT.2020
  * primaries: 1.0 is the screen's normal white, anything above it is HDR.
+ * The fourth value is about clipping: 2 where the finished picture is too bright to
+ * have any detail left, 0 where it is too dark for that, and 1 everywhere else.
  * The memory starts on a page and is a whole number of pages long, so Metal
  * can use it without a copy. Never changes; release it when done. */
 typedef struct tt_frame {
@@ -879,6 +881,8 @@ tt_frame *tt_frame_retain(tt_frame *frame);
 void tt_frame_release(tt_frame *frame);
 /* The highest value of any colour, and the share of pixels above 1.0. */
 void tt_frame_brightness(const tt_frame *frame, float *highest, double *share_above_white);
+/* how much of it is too bright and too dark, from 0 to 1 */
+void tt_frame_clipped(const tt_frame *frame, double *bright, double *dark);
 
 #ifdef __cplusplus
 }

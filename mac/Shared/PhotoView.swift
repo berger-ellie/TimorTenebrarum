@@ -31,6 +31,12 @@ protocol PhotoTool: AnyObject {
     func cursor(at point: CGPoint) -> NSCursor?
 }
 
+/// What clipping is painted with, far apart also for eyes that mix up red and green.
+enum ClippingColor {
+    static let tooBright = CGColor(srgbRed: 1, green: 0.16, blue: 0.16, alpha: 1)
+    static let tooDark = CGColor(srgbRed: 0.16, green: 0.42, blue: 1, alpha: 1)
+}
+
 /// Draws the engine's pictures with Metal.
 ///
 /// The layer takes linear light with BT.2020 primaries, where 1.0 is the
@@ -66,6 +72,15 @@ final class PhotoView: NSView {
         didSet { if usesHDR != oldValue { metal.wantsExtendedDynamicRangeContent = usesHDR; draw() } }
     }
 
+    /// Paints over what is too bright or too dark in the finished picture to have any detail.
+    var showsClipping = false { didSet { if showsClipping != oldValue { draw() } } }
+    /// As the shader takes them, in linear light. The last number says if they are used.
+    static let marks: [SIMD4<Float>] = [ClippingColor.tooBright, ClippingColor.tooDark].map { color in
+        let space = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)!
+        let parts = color.converted(to: space, intent: .defaultIntent, options: nil)?.components?.map(Float.init) ?? [1, 0, 0]
+        return SIMD4(parts[0], parts[1], parts[2], 1)
+    }
+
     private struct Picture {
         let frame: Frame, texture: MTLTexture
         var info: tt_frame { frame.info }
@@ -92,8 +107,10 @@ final class PhotoView: NSView {
             return { float4(mix(box.xy, box.zw, at), 0, 1), at };
         }
         fragment float4 colour(Corner in [[stage_in]], texture2d<float> picture [[texture(0)]],
-                               sampler reader [[sampler(0)]]) {
-            return float4(picture.sample(reader, in.at).rgb, 1);
+                               sampler reader [[sampler(0)]], constant float4 *marks [[buffer(0)]]) {
+            const float4 seen = picture.sample(reader, in.at);
+            if (marks[0].a > 0 && abs(seen.a - 1) > 0.5) { return float4(marks[seen.a > 1 ? 0 : 1].rgb, 1); }
+            return float4(seen.rgb, 1);
         }
         """
 
@@ -340,6 +357,8 @@ final class PhotoView: NSView {
         pass.colorAttachments[0].clearColor = MTLClearColor(red: gray, green: gray, blue: gray, alpha: 1)
         guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
         encoder.setRenderPipelineState(pipeline)
+        let marks = showsClipping ? Self.marks : [.zero, .zero]
+        encoder.setFragmentBytes(marks, length: MemoryLayout<SIMD4<Float>>.stride * marks.count, index: 0)
         let zoomed = center != nil
         let pictures = zoomed ? [whole, newest.flatMap { $0.isFull ? $0 : nil }] : [whole ?? newest]
         for picture in pictures.compactMap({ $0 }) { draw(picture, encoder) }

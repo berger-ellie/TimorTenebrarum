@@ -254,6 +254,8 @@ final class GridView: NSView {
                 if !event.isARepeat { library.zoom.toggle() }
             } else if key == "p", !isGrid {
                 if !event.isARepeat { library.showsPeaking.toggle() }
+            } else if key == "j", !isGrid {
+                if !event.isARepeat { library.editor.clipping.toggle() }
             } else if key == "f", library.mode == .compare {
                 if !event.isARepeat { library.makeFavorite() }
             } else {
@@ -272,6 +274,7 @@ final class GridView: NSView {
         case (_, "z"): if !event.isARepeat { editor.toggleZoom() }
         case (_, "o"): if !event.isARepeat { editor.setOriginal(!editor.showsOriginal) }
         case (_, "\u{1b}") where editor.picking != nil: editor.stopPicking()
+        case (_, "j"): if !event.isARepeat { editor.clipping.toggle() }
         case (_, "c"): if !event.isARepeat { editor.setCropping(!editor.isCropping) }
         case (_, "\u{1b}") where editor.isCropping, (.carriageReturn, _) where editor.isCropping, (.enter, _) where editor.isCropping: editor.setCropping(false)
         case (.delete, _), (.deleteForward, _): if !event.isARepeat { editor.removeSelectedPoint() }

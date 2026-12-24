@@ -48,7 +48,7 @@ final class PictureView: NSView {
     private let library: Library
     private(set) var photo: Photo?
     private var isActive = true
-    private let picture = PictureLayer(), peaking = PictureLayer(), words = CATextLayer(), plate = CALayer()
+    private let picture = PictureLayer(), peaking = PictureLayer(), clipping = PictureLayer(), words = CATextLayer(), plate = CALayer()
     private var dragged = false
     /// Of the whole photo on screen, in points, and how that compares to its pixels.
     private var size = CGSize.zero, scale = 1.0, fit = 1.0
@@ -63,7 +63,7 @@ final class PictureView: NSView {
         wantsLayer = true
         layerContentsRedrawPolicy = .never
         layer?.masksToBounds = true
-        for part in [picture, peaking] {
+        for part in [picture, peaking, clipping] {
             part.contentsGravity = .resize
             part.minificationFilter = .linear
             layer?.addSublayer(part)
@@ -138,6 +138,7 @@ final class PictureView: NSView {
         guard contents != nil, full.width > 0 else {
             picture.contents = nil
             peaking.contents = nil
+            clipping.contents = nil
             size = .zero
             isSharp = false
             say(shot)
@@ -157,12 +158,13 @@ final class PictureView: NSView {
             && (!library.showsPeaking || shot?.isComplete ?? false) // a small picture looks sharp everywhere
         picture.show(contents, width, height)
         peaking.show(library.showsPeaking ? shot?.peaking?.surface : nil, width, height)
+        clipping.show(library.editor.clipping.isShown ? shot?.clipping?.surface : nil, width, height)
         let transform = Self.turned(turn).concatenating(
             CGAffineTransform(scaleX: size.width / Double(turn >= 5 ? height : width), y: size.height / Double(turn >= 5 ? width : height)))
         let c = middle(zoom.center)
         func round(_ v: Double) -> Double { (v * backing).rounded() / backing }
         let corner = CGPoint(x: round(bounds.width / 2 - c.x * size.width), y: round(bounds.height / 2 - c.y * size.height))
-        for part in [picture, peaking] {
+        for part in [picture, peaking, clipping] {
             part.setAffineTransform(transform)
             part.position = CGPoint(x: corner.x + size.width / 2, y: corner.y + size.height / 2)
             part.opacity = photo.marks.rejected ? 0.45 : 1

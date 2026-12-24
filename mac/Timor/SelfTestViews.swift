@@ -72,6 +72,7 @@ extension SelfTest {
         library.movesOn = true
         library.zoom.set(nil)
         library.showsPeaking = false
+        library.editor.clipping.isShown = false
         await settle()
     }
 
@@ -184,6 +185,12 @@ extension SelfTest {
         check("Focus peaking", library.showsPeaking && library.current.flatMap { library.pictures[$0.id]?.peaking } != nil)
         await pictureIfAsked("single-peaking")
         press("p"); await settle()
+        press("j"); await settle()
+        _ = await wait(15) { self.library.current.flatMap { self.library.pictures[$0.id]?.clipping } != nil }
+        check("Show clipping", library.editor.clipping.isShown && library.current.flatMap { library.pictures[$0.id]?.clipping } != nil)
+        await pictureIfAsked("single-clipping")
+        press("j"); await settle()
+        check("and off again", !library.editor.clipping.isShown)
         library.select(ids(2..<3)[0]); await settle()
         let old = library.current!.marks, new = old.stars == 4 ? 1 : 4
         press("\(new)"); await settle()

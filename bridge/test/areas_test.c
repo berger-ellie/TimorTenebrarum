@@ -572,6 +572,7 @@ static double part_differs(const tt_frame *a, const tt_frame *b, const double fr
     const __fp16 *q = (const __fp16 *)((const char *)b->pixels + y * b->bytes_per_row);
     for(int x = 4 * (int)(from * a->width); x < 4 * (int)(to * a->width); x++, count++)
     {
+      if(x % 4 == 3) continue; // the marks for clipping
       const double d = fabs((double)p[x] - q[x]);
       most = fmax(most, d);
       sum += d;
