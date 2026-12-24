@@ -161,12 +161,14 @@ private struct RecipeCard: View {
     /// The first one, for examples.
     let photo: Photo?
     @Binding var isEdited: Bool
+    @State private var picture: CGImage?
 
     var body: some View {
         let canWrite = queue.types.contains(recipe.type)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 Toggle(recipe.name, isOn: $recipe.isOn).labelsHidden().disabled(!canWrite)
+                RecipePreview(recipe: recipe, picture: picture, side: 52, folder: queue.watermarkFolder)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(recipe.name.isEmpty ? "Recipe without a name" : recipe.name).font(.system(size: 14, weight: .semibold))
                     Text(canWrite ? recipe.summary : "This Mac can’t make \(recipe.type.title) files.").foregroundStyle(Color.secondaryText)
@@ -182,11 +184,19 @@ private struct RecipeCard: View {
             .onTapGesture { if canWrite { recipe.isOn.toggle() } }
             if isEdited {
                 Rectangle().fill(Color.border).frame(height: 1)
-                RecipeEditor(library: library, queue: queue, recipe: $recipe, photo: photo).padding(12)
+                RecipeEditor(library: library, queue: queue, recipe: $recipe, photo: photo, picture: picture).padding(12)
             }
         }
         .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: Look.color(0x303030))))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(recipe.isOn && canWrite ? Color.accent : .clear, lineWidth: 2))
+        .onAppear { look() }
+        .onChange(of: photo?.id) { look() }
+        .onReceive(library.shelf.loaded) { if let photo, $0.contains(photo.id) { look() } }
+    }
+
+    private func look() {
+        guard let photo else { picture = nil; return }
+        if case .image(let image)? = library.thumbnails[photo.id] { picture = image } else { picture = nil }
     }
 
     private var folder: String {
@@ -195,11 +205,11 @@ private struct RecipeCard: View {
     }
 }
 
-private struct RecipeEditor: View {
+private struct RecipeEditor: EditorRows {
     let library: Library
     let queue: ExportQueue
     @Binding var recipe: Recipe
-    let photo: Photo?
+    let photo: Photo?, picture: CGImage?
     @State private var isDeleting = false
 
     var body: some View {
@@ -213,7 +223,7 @@ private struct RecipeEditor: View {
                 choices(Recipe.FileType.allCases, recipe.type, \.title, isOff: { !queue.types.contains($0) }) { recipe.use($0) }
                 note(recipe.type.words)
             }
-            if recipe.type.depths.count > 1 {
+            if recipe.type.depths.count > 1, recipe.realSpace != .hdr {
                 row("Shades") {
                     choices(recipe.type.depths, recipe.bits) { "\($0) bits" } choose: { recipe.bits = $0 }
                     note(recipe.bits > 8 ? "Fine shades, for smooth skies and for more editing." : "Smaller files. Fine if nobody edits them any more.")
@@ -221,20 +231,23 @@ private struct RecipeEditor: View {
             }
             if recipe.type.hasQuality {
                 row("Quality") {
-                    HStack(spacing: 10) {
-                        TrackHolder(value: Float(recipe.quality), range: 1...100, look: .plain, name: "Quality", words: "\(recipe.quality)",
-                                    begin: {}, change: { recipe.quality = Int($0.rounded()) }, end: {}, hover: {}).frame(height: 18)
-                        NumberEntry(value: $recipe.quality, range: 1...100, name: "Quality", width: 48, end: library.takeKeys)
-                    }
+                    slider("Quality", $recipe.quality, 1...100)
                     if recipe.quality == 100, recipe.type != .jpeg { note("At 100 the file loses nothing.") }
                 }
             }
             row("Size") { size }
             row("Color") {
-                choices(Recipe.Space.allCases, recipe.space, \.title) { recipe.space = $0 }
-                note(recipe.space == .automatic ? "\(recipe.realSpace.title), which fits the purpose." : recipe.space == .srgb ? "Looks right everywhere."
+                choices(Recipe.Space.allCases.filter { $0 != .hdr || recipe.type.holdsHDR }, recipe.space, \.title) { recipe.use($0) }
+                note(recipe.realSpace == .hdr ? "Highlights shine brighter than white on screens that can do it, as with HDR turned on in Adjust."
+                     : recipe.space == .automatic ? "\(recipe.realSpace.title), which fits the purpose." : recipe.space == .srgb ? "Looks right everywhere."
                      : recipe.space == .displayP3 ? "Richer colors, for newer screens." : recipe.space == .adobeRGB ? "Richer greens and blues, for prints." : "All colors there are, for more editing. Best with 16 bits.")
             }
+            line
+            if recipe.border != .none || recipe.watermark != nil {
+                RecipePreview(recipe: recipe, picture: picture, side: 230, folder: queue.watermarkFolder).frame(maxWidth: .infinity)
+            }
+            BorderRows(library: library, recipe: $recipe)
+            WatermarkRows(library: library, queue: queue, recipe: $recipe)
             line
             row("File name") { name }
             row("Folder") { folder }
@@ -277,28 +290,6 @@ private struct RecipeEditor: View {
 
     private var line: some View { Rectangle().fill(Color.border).frame(height: 1) }
 
-    private func row(_ name: String, @ViewBuilder _ content: () -> some View) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(name).foregroundStyle(Color.secondaryText).frame(width: 76, alignment: .leading)
-            VStack(alignment: .leading, spacing: 7) { content() }.frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private func note(_ text: String) -> some View {
-        Text(text).foregroundStyle(Color.secondaryText).fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func choices<T: Hashable>(_ all: [T], _ value: T, _ title: @escaping (T) -> String, isOff: @escaping (T) -> Bool = { _ in false },
-                                      choose: @escaping (T) -> Void) -> some View {
-        Flow {
-            ForEach(all, id: \.self) { one in
-                Button(title(one)) { choose(one) }.buttonStyle(SmallButton(isOn: one == value)).disabled(isOff(one))
-                    .accessibilityAddTraits(one == value ? .isSelected : [])
-            }
-        }
-        .focusable(false)
-    }
-
     @ViewBuilder private var size: some View {
         choices(Recipe.Size.allCases, recipe.size, \.title) { recipe.size = $0 }
         if recipe.size != .full {
@@ -317,7 +308,7 @@ private struct RecipeEditor: View {
                     Text("pixels").foregroundStyle(Color.secondaryText)
                 }
             }
-            if recipe.size == .within { note("The photo keeps its shape and becomes as large as fits.") }
+            if recipe.size == .within, recipe.border != .shape { note("The photo keeps its shape and becomes as large as fits.") }
             Toggle("Enlarge photos that are smaller", isOn: $recipe.enlarges)
         }
     }
@@ -380,7 +371,7 @@ private struct RecipeEditor: View {
 }
 
 /// A whole number to type.
-private struct NumberEntry: View {
+struct NumberEntry: View {
     @Binding var value: Int
     let range: ClosedRange<Int>, name: String, width: Double
     let end: () -> Void

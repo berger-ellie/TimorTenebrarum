@@ -532,6 +532,13 @@ typedef enum tt_border { TT_NO_BORDER, TT_EVEN_BORDER, TT_SHAPED_BORDER } tt_bor
 /* Never darktable's list of what was done to the photo. */
 typedef enum tt_metadata { TT_METADATA_ALL, TT_METADATA_COPYRIGHT, TT_METADATA_NONE } tt_metadata;
 
+/* A watermark: sRGB, 8 bits, RGBA, with the colors multiplied by alpha, at a place in the
+ * photo. The bridge calls free() for the pixels. */
+typedef struct tt_stamp {
+  void *pixels;            // NULL for none
+  int32_t width, height, x, y;
+} tt_stamp;
+
 typedef struct tt_recipe {
   tt_file_type type;
   int32_t bits;            // for each color: 8 or 16; AVIF and HEIF 8, 10 or 12. JPEG has 8
@@ -546,6 +553,9 @@ typedef struct tt_recipe {
   bool turn;               // both and TT_FIT_WITHIN's edges change places for photos that are wide
                            // when the shape is tall, or the other way round
   float border_color[3];   // sRGB, 0 to 1
+  // makes the watermark for a photo of this size, on the engine's thread; NULL for none
+  void (*watermark)(void *context, int32_t width, int32_t height, tt_stamp *stamp);
+  void *watermark_context;
   tt_file_color color;
   tt_metadata metadata;
   bool location;           // where the photo was taken, with TT_METADATA_ALL

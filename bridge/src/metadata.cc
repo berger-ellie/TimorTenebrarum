@@ -156,7 +156,8 @@ const char *finish(const char *path, const tt_recipe *r)
 
 } // namespace
 
-extern "C" uint8_t *metadata_filter(const uint8_t *data, const int length, const tt_recipe *r, int *left)
+extern "C" uint8_t *metadata_filter(const uint8_t *data, const int length, const tt_recipe *r,
+                                    const int width, const int height, int *left)
 {
   *left = 0;
   if(!data || length <= 0 || r->metadata == TT_METADATA_NONE) return NULL;
@@ -164,11 +165,20 @@ extern "C" uint8_t *metadata_filter(const uint8_t *data, const int length, const
   {
     Exiv2::ExifData exif;
     const Exiv2::ByteOrder order = Exiv2::ExifParser::decode(exif, data, length);
-    const bool changed = keep(exif, [r](const Exiv2::Exifdatum &d) {
+    bool changed = keep(exif, [r](const Exiv2::Exifdatum &d) {
       const std::string key = d.key();
       if(r->metadata != TT_METADATA_ALL) return any(key, EXIF_COPYRIGHT) && !d.toString().empty();
       return r->location || !any(key, EXIF_PLACE);
     });
+    // darktable tells the size of the picture without its border
+    const std::pair<const char *, int> size_now[] = { { "Exif.Photo.PixelXDimension", width }, { "Exif.Photo.PixelYDimension", height } };
+    for(const auto &[key, value] : size_now)
+    {
+      const auto it = exif.findKey(Exiv2::ExifKey(key));
+      if(it == exif.end() || it->toInt64() == value) continue;
+      *it = (uint32_t)value;
+      changed = true;
+    }
     Exiv2::Blob blob;
     if(changed) Exiv2::ExifParser::encode(blob, order, exif);
     const size_t size = changed ? blob.size() : length;
