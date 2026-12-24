@@ -52,7 +52,7 @@ filters can be saved as a smart album. Albums are in `smart-albums.json` in the
 data folder.
 
 "Name the colors…" gives the five color labels names, such as "To the client" for Red. The name is then used wherever the
-label is: "To the client (red)". The names go for the whole library and are in `settings.json`.
+label is: "To the client (red)". The names go for the whole library and are in `app.json` in the data folder.
 
 ### Stacks
 
