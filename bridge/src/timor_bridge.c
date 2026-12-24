@@ -1404,6 +1404,13 @@ tt_engine *tt_start(const tt_config *config, const tt_callbacks *callbacks, void
   _add(a, "write_sidecar_files=never"); // nothing is written next to the photos
   _add(a, "--conf");
   _add(a, "ignore_sidecar_files=TRUE"); // or read there: needs our patch 0002
+  // with no sidecar files, darktable takes over who made a photo and whose it is only if told to
+  static const char *const taken[] = { "creator", "publisher", "title", "description", "rights" };
+  for(size_t k = 0; k < G_N_ELEMENTS(taken); k++)
+  {
+    _add(a, "--conf");
+    g_ptr_array_add(a, g_strdup_printf("plugins/lighttable/metadata/%s_flag=4", taken[k])); // imported
+  }
   _add(a, "--conf");
   // cameras' own pictures are fine if they are large enough, but at full size
   // only the engine will do; darktable would take a small one even then

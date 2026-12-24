@@ -395,12 +395,24 @@ static const char *_deliver_photo(const _job_t *job, const dt_imgid_t id)
 
   if(job->settings)
   {
+    // reading the edits forgets what the photo's own file says, and photos that were
+    // imported by the first versions do not have it in the library
+    static const char *const facts[] = { "Xmp.dc.creator", "Xmp.dc.publisher", "Xmp.dc.title", "Xmp.dc.description", "Xmp.dc.rights" };
+    GList *own[G_N_ELEMENTS(facts)];
+    for(size_t k = 0; k < G_N_ELEMENTS(facts); k++) own[k] = dt_metadata_get(id, facts[k], NULL);
     dt_image_t *image = dt_image_cache_get(id, 'w');
     const gboolean failed = !image || dt_exif_xmp_read(image, job->settings, FALSE);
     if(image)
     {
       image->final_width = image->final_height = 0; // it may be cropped now
       dt_image_cache_write_release(image, DT_IMAGE_CACHE_RELAXED);
+    }
+    for(size_t k = 0; k < G_N_ELEMENTS(facts); k++)
+    {
+      GList *there = dt_metadata_get(id, facts[k], NULL);
+      if(own[k] && !there) dt_metadata_set(id, facts[k], own[k]->data, FALSE);
+      g_list_free_full(there, g_free);
+      g_list_free_full(own[k], g_free);
     }
     if(failed) return "the photo’s edits could not be read";
   }

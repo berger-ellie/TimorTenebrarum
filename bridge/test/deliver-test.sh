@@ -77,14 +77,17 @@ has() { # FILE: which of these facts it has
   [[ $text == *"Some Artist"* ]] && found+=artist; [[ $text == *TestCamera* ]] && found+=camera; [[ $text == *boatword* ]] && found+=tag
   [[ $text == *Placeword* ]] && found+=city; [[ $text == *GPSL* ]] && found+=place; [[ $text == *"New Owner"* || $text == *New_Owner* ]] && found+=new
   [[ $text == *darktable:* || $text == *Xmp.darktable* || $text == *'darktable|'* ]] && found+=ENGINE
+  grep -q 'Xmp\.dc\.subject.*format' <<< $text && found+=ENGINE-WORDS
   echo $found; }
-run freeze "exposure=0.2" $fact $work/edits $work/files/fact.tif > $work/id; facts=$work/edits/$(awk '{ print $2 }' $work/id).xmp
+run freeze "exposure=0.2" $fact $work/edits $work/files/fact.tif > $work/id; facts=$work/edits/$(awk '/frozen/ { print $2 }' $work/id).xmp
 cp $facts $work/facts.xmp; cp $fact $work/photos/facts2.jpg
 for t in $types; do
   f=$work/files/facts-$t
   run deliver $work/photos/facts2.jpg $work/facts.xmp $f-all "type=$t metadata=all location" deliver $work/photos/facts2.jpg $work/facts.xmp $f-noplace "type=$t metadata=all" \
     deliver $work/photos/facts2.jpg $work/facts.xmp $f-copyright "type=$t metadata=copyright copyright=New_Owner" deliver $work/photos/facts2.jpg $work/facts.xmp $f-none "type=$t metadata=none" | grep problem
-  same "$t, all with location" "$(has $f-all)" "artist camera tag city place"
+  # darktable puts into the newer kinds only what it knows itself, and that is not the city
+  case $t in jpeg|tiff|png) city=" city" ;; *) city= ;; esac
+  same "$t, all with location" "$(has $f-all)" "artist camera tag$city place"
   same "$t, all" "$(has $f-noplace)" "artist camera tag"
   same "$t, copyright" "$(has $f-copyright)" "artist new"
   same "$t, none" "$(has $f-none)" ""
