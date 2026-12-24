@@ -698,6 +698,9 @@ static void drag(const char *what, const tt_adjust *from, const int part)
   if(getenv("DEBUG")) printf("DRAG\n");
   tt_drag_began(e);
   int smaller = 0;
+  // as the mouse does: a new value every so many ms, however long a step takes
+  const char *pace = getenv("PACE");
+  renders = 0;
   for(int k = 0; k < MOVES; k++)
   {
     const float y = 0.2f + 0.3f * (k + 1) / MOVES;
@@ -707,9 +710,15 @@ static void drag(const char *what, const tt_adjust *from, const int part)
     else a.curves[which] = SHAPE(0.2, 0, 0.35, y, 0.5, 0);
     const double t = now_ms();
     tt_set_adjust(e, photo.id, &a);
-    tt_wait(e);
+    if(pace) usleep(atof(pace) * 1000);
+    else tt_wait(e);
     took[k] = now_ms() - t;
-    smaller += last->reduced;
+    smaller += last && last->reduced;
+  }
+  if(pace)
+  {
+    qsort(render_ms, renders, sizeof(double), compare);
+    printf("  %d changes, %d pictures, median %.0f ms, worst %.0f ms\n", MOVES, renders, render_ms[renders / 2], render_ms[renders - 1]);
   }
   const double first = took[0], ended = now_ms();
   tt_drag_ended(e);

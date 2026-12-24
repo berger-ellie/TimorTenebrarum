@@ -28,6 +28,9 @@ import QuartzCore
 /// give files new names: only for copies.
 @MainActor
 final class SelfTest: NSObject {
+    /// What the last measured drag took in the engine, and how late the app was for each event.
+    var rendering: [Double] = [], holding: [Double] = []
+
     let library: Library, grid: GridView, window: NSWindow
     let out: String
     var options: [String: String] = [:]

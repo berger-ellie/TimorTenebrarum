@@ -1059,6 +1059,27 @@ gboolean adjust_uses_masks(const adjust_t *a)
   return FALSE;
 }
 
+dt_iop_module_t *adjust_begins_at(const adjust_t *a, dt_iop_module_t *m)
+{
+  if(!m) return NULL;
+  const dt_iop_module_t *before = NULL;
+  for(GList *l = a->dev->iop; l; l = g_list_next(l))
+  {
+    const dt_iop_module_t *other = l->data;
+    if(other->enabled && other->iop_order < m->iop_order && (!before || other->iop_order > before->iop_order)) before = other;
+  }
+  dt_iop_module_t *first = NULL;
+  gboolean is_mask = FALSE;
+  for(int k = SELECT; k < SELECT + TT_POINTS; k++)
+  {
+    dt_iop_module_t *mask = a->original[k].module;
+    if(!mask || !mask->enabled) continue;
+    is_mask |= mask == before;
+    if(!first || mask->iop_order < first->iop_order) first = mask;
+  }
+  return is_mask ? first : m;
+}
+
 int adjust_place(const adjust_t *a, const char *name)
 {
   char full[64];

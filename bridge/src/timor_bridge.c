@@ -21,6 +21,7 @@
 #include "common/image_cache.h"
 #include "common/introspection.h"
 #include "common/mipmap_cache.h"
+#include "common/opencl.h"
 #include "control/conf.h"
 #include "control/control.h"
 #include "develop/develop.h"
@@ -37,12 +38,16 @@
 #include <unistd.h>
 
 // a new value can arrive just after a render has begun and then waits for that
-// one and its own: to stay under 100 ms, a step may take less than half of it
-#define DEFAULT_BUDGET_MS 45.0
+// one and its own: to stay under 100 ms, a step may take a third of it
+#define DEFAULT_BUDGET_MS 32.0
 // after a pause the GPU needs about this long to reach its full speed again
 #define WAKE_MS 250.0
 // a drag may be shown at half or a third of the size; less was not faster
 #define SMALLEST 3
+// what a step takes at sizes that are not worth a try
+#define TOO_SLOW 1e6
+// a step takes this much longer while the app draws what changes and counts scopes
+#define IN_A_DRAG 1.4
 #define POOL_SIZE 3
 // how much of the memory darktable may use goes to finished steps: one part in
 // this many. Its own value is 8, too little for the full size picture of a
@@ -267,6 +272,7 @@ struct tt_engine
   // for full size [1], half [2] and a third [3]:
   gboolean ready[SMALLEST + 1]; // what a step needs is in the cache
   double step_ms[SMALLEST + 1]; // what a step takes, 0 if not known
+  int usual_part;           // what the last drag needed, for this photo
   double busy_since, busy_until; // the last stretch of rendering without a pause
   char kept[64];            // the module whose full size input is in the cache
   dt_colorspaces_color_profile_type_t output_type; // the photo's own
@@ -441,6 +447,7 @@ static const char *_load_photo(tt_engine *e, const char *path, dt_imgid_t imgid)
   e->dev = dev;
   e->adjust = adjust;
   e->imgid = imgid;
+  e->usual_part = 1;
   e->wanted = *adjust_stored(adjust);
   e->outdated = TRUE;
   pthread_mutex_unlock(&e->lock);
@@ -551,7 +558,7 @@ static tt_frame *_render(tt_engine *e, const tt_view *view, const char *focus,
     next = m;
     break;
   }
-  dev->history_last_module = next;
+  dev->history_last_module = adjust_begins_at(e->adjust, next);
   dev->gui_attached = TRUE;
   dt_dev_process_image_job(dev, port, port->pipe, -1, DT_DEVICE_NONE);
   dev->gui_attached = FALSE;
@@ -707,7 +714,8 @@ static int _drag_part(const tt_engine *e)
   int part = 1;
   while(part < SMALLEST && e->step_ms[part] > e->budget_ms) part++;
   // the first render at a new size is a slow one: not in the middle of a drag
-  while(e->dragged && part > 2 && !e->ready[part]) part--;
+  // unless the size before it is much too slow
+  while(e->dragged && part > 2 && !e->ready[part] && e->step_ms[part - 1] < 2.0 * e->budget_ms) part--;
   return part;
 }
 
@@ -716,6 +724,8 @@ static void _forget_steps(tt_engine *e)
   e->kept[0] = '\0';
   memset(e->ready, 0, sizeof(e->ready));
   memset(e->step_ms, 0, sizeof(e->step_ms));
+  // it takes long to find out by trying all sizes, and the mouse does not wait
+  for(int part = 1; part < e->usual_part; part++) e->step_ms[part] = TOO_SLOW;
 }
 
 /* why there is something to render, and at which part of the size; called with
@@ -753,7 +763,7 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
   e->curves_of = e->imgid;
   const float headroom = e->wanted.values[TT_HDR] != 0.0f ? e->headroom : 1.0f;
   tt_view view = e->view;
-  const gboolean prepare = reason == _KEEP || reason == _TIME;
+  const gboolean prepare = reason == _KEEP || reason == _TIME, dragged = e->dragged;
   const int kinds = e->scopes_kinds;
 
   g_strlcpy(focus, e->focus, sizeof(focus));
@@ -762,7 +772,7 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
   if(e->outdated || strcmp(focus, e->kept))
   {
     _forget_steps(e); // not true any more
-    part = 1;
+    part = !e->outdated && (prepare || dragged) ? e->usual_part : 1;
   }
   if(e->outdated) e->full_width = e->full_height = 0;
   dt_iop_module_t *next = prepare ? _module_of(e, focus) : NULL;
@@ -796,11 +806,16 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
     {
       double *step = &e->step_ms[part];
       if(*step == 0.0)
-        *step = ms;
+        *step = reason == _TIME ? IN_A_DRAG * ms : ms;
       else if(start - e->busy_since > WAKE_MS) // one slow step does not count for much
         *step = 0.7 * *step + 0.3 * MIN(ms, 1.5 * *step);
     }
+    if(adjust_uses_masks(e->adjust)) memset(e->ready, 0, sizeof(e->ready)); // the other sizes are gone
     e->ready[part] = TRUE;
+    if(dragged) e->usual_part = part;
+    // so fast that a larger size may do as well
+    if(reason == _TIME && part > 1 && ms < 0.3 * e->budget_ms && e->step_ms[part - 1] == TOO_SLOW) e->step_ms[part - 1] = 0.0;
+    g_strlcpy(e->kept, focus, sizeof(e->kept));
     if(part > 1)
     {
       frame->shown_width = e->full_width ? e->full_width : frame->width * part;
@@ -813,7 +828,6 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
     }
     else
     {
-      g_strlcpy(e->kept, focus, sizeof(e->kept));
       e->full_width = frame->width;
       e->full_height = frame->height;
     }
@@ -895,6 +909,10 @@ static const char *_start_darktable(tt_engine *e)
 {
   if(dt_init(e->arguments->len - 1, (char **)e->arguments->pdata, FALSE, TRUE, NULL))
     return "darktable's engine could not start";
+  // darktable's own option not to wait for the GPU after every module: with many
+  // modules most of a small picture's time is waiting. Exports always wait.
+  dt_opencl_t *cl = darktable.opencl;
+  for(int i = 0; cl && cl->inited && i < cl->num_devs; i++) cl->dev[i].asyncmode = TRUE;
   e->own_dev = darktable.develop;
   _set_display(e, 1.0f);
   if(e->callbacks.scopes)

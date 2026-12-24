@@ -51,6 +51,11 @@ void adjust_module(const adjust_t *a, const tt_adjust *values, int part, char na
 /* Whether a module uses another one's mask. Then darktable's cache only holds pictures
  * of one size from there on. */
 gboolean adjust_uses_masks(const adjust_t *a);
+/* The module to keep the input of, so that steps of this one are fast. darktable
+ * drops the picture right behind a module that writes a mask. What comes next must
+ * not begin there, or it would begin with the whole raw file every time: it begins
+ * before the first of these masks. */
+dt_iop_module_t *adjust_begins_at(const adjust_t *a, dt_iop_module_t *m);
 
 /* Where a copy with this name would come in the order, or 0 if there is none such. */
 int adjust_place(const adjust_t *a, const char *name);

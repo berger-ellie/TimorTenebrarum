@@ -35,7 +35,12 @@ extension SelfTest {
     func drag(_ places: [NSPoint], every seconds: Double = 0.016, _ modifiers: NSEvent.ModifierFlags = []) async {
         guard let first = places.first, let last = places.last else { return }
         mouse(.leftMouseDown, first, modifiers)
-        for place in places.dropFirst() { await pause(seconds); mouse(.leftMouseDragged, place, modifiers) }
+        for place in places.dropFirst() {
+            let start = CACurrentMediaTime()
+            await pause(seconds)
+            holding.append((CACurrentMediaTime() - start - seconds) * 1000)
+            mouse(.leftMouseDragged, place, modifiers)
+        }
         await pause(seconds)
         mouse(.leftMouseUp, last, modifiers)
         await pause(0.05)
@@ -473,6 +478,7 @@ extension SelfTest {
         editor.view?.onShown = { frame, time in
             guard time > 0 else { return }
             let change = frame.info.change
+            self.rendering.append(frame.info.render_ms)
             times += waiting.filter { $0.change <= change }.map { (time - $0.start) * 1000 }
             waiting.removeAll { $0.change <= change }
         }
@@ -481,6 +487,8 @@ extension SelfTest {
             scopes += forScopes.filter { $0.change <= change }.map { (now - $0.start) * 1000 }
             forScopes.removeAll { $0.change <= change }
         }
+        rendering = []
+        holding = []
         await act()
         _ = await wait(3) { waiting.isEmpty && forScopes.isEmpty }
         editor.onChange = nil

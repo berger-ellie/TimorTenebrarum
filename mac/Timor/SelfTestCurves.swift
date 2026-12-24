@@ -291,7 +291,7 @@ extension SelfTest {
             func measure(_ name: String, _ places: [NSPoint]) async {
                 let (times, scopes, missing) = await latency { await drag(places, every: 0.016) }
                 every += times
-                say("  \(name): \(spread(times)); scopes \(spread(scopes))" + (missing > 0 ? ", \(missing) not shown" : ""))
+                say("  \(name): \(spread(times)); scopes \(spread(scopes)); engine \(spread(rendering)); app late by \(spread(holding))" + (missing > 0 ? ", \(missing) not shown" : ""))
                 press("z", .command); await pause(0.1); _ = await ready(5)
             }
             for curve in Curve.allCases {

@@ -51,8 +51,12 @@ static void on_opened(void *c, const tt_photo *p, const char *error)
   if(p) photo = *p; else printf("opened: %s\n", error);
 }
 
+static double render_ms[4096]; // of all frames
+static int renders;
+
 static void on_frame(void *c, tt_frame *f)
 {
+  render_ms[renders++ % 4096] = f->render_ms;
   pthread_mutex_lock(&lock);
   tt_frame_release(last);
   last = f;
