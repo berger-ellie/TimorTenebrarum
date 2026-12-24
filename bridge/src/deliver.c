@@ -24,13 +24,13 @@
 #include "common/image.h"
 #include "common/image_cache.h"
 #include "common/metadata.h"
-#include "common/metadata_export.h"
 #include "common/mipmap_cache.h"
 #include "control/conf.h"
 #include "imageio/imageio_common.h"
 #include "imageio/imageio_module.h"
 
 #include <errno.h>
+#include <glib/gstdio.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -48,7 +48,7 @@ static const dt_colorspaces_color_profile_type_t COLORS[TT_FILE_COLORS] =
 
 static dt_imageio_module_format_t *_format(const tt_file_type type)
 {
-  return type >= 0 && type < TT_FILE_TYPES ? dt_imageio_get_format_by_name(FORMATS[type]) : NULL;
+  return (int)type >= 0 && type < TT_FILE_TYPES ? dt_imageio_get_format_by_name(FORMATS[type]) : NULL;
 }
 
 bool tt_can_write(tt_engine *engine, const tt_file_type type)
@@ -101,8 +101,8 @@ static void _freeze(void *context)
     struct stat info;
     if(!good || stat(settings, &info) || !info.st_size)
     {
-      unlink(settings);
-      unlink(controls);
+      g_unlink(settings);
+      g_unlink(controls);
       failed++;
     }
     g_free(settings);
@@ -299,7 +299,7 @@ static const char *_deliver_photo(const _job_t *job, const dt_imgid_t id)
       .list = NULL };
   const gboolean failed =
     dt_imageio_export(id, job->path, &writer.own, data, TRUE, scale > 1.0, scale != 1.0, scale, all, FALSE,
-                      COLORS[CLAMP(r->color, 0, TT_FILE_COLORS - 1)], NULL, DT_INTENT_LAST, NULL, NULL, 1, 1, &metadata);
+                      COLORS[CLAMP((int)r->color, 0, TT_FILE_COLORS - 1)], NULL, DT_INTENT_LAST, NULL, NULL, 1, 1, &metadata);
   format->free_params(format, data);
   if(failed || !writer.width) return writer.width ? "the file could not be written" : "there is not enough memory for this photo";
   return metadata_finish(job->path, r);
@@ -321,7 +321,7 @@ static void _deliver(void *context)
   }
   if(result.problem)
   {
-    unlink(job->path);
+    g_unlink(job->path);
     struct statfs disk;
     if(!statfs(folder, &disk) && (uint64_t)disk.f_bavail * disk.f_bsize < FULL_DISK) result.problem = "the disk is full";
   }
