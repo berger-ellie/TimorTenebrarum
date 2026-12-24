@@ -22,6 +22,8 @@ struct PatternEditor: View {
     var beginsWithJob = false
     /// For Esc in one of the fields.
     let close: () -> Void
+    /// Hears where the blocks are on screen; the test of renaming drags them.
+    var framed: (NamePattern.Kind, CGRect) -> Void = { _, _ in }
 
     /// Where the blocks are on screen. Nothing has to be drawn again when they move.
     private final class Places { var frames: [NamePattern.Kind: CGRect] = [:] }
@@ -75,7 +77,7 @@ struct PatternEditor: View {
         .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(isTarget ? Color.primaryText : Color(nsColor: Look.color(0x4c4c4c)), lineWidth: isTarget ? 2 : 1))
         .contentShape(Rectangle())
         .offset(isDragged ? dragged!.by : .zero)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("row")) } action: { places.frames[kind] = $0 }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("row")) } action: { places.frames[kind] = $0; framed(kind, $0) }
         .zIndex(isDragged ? 1 : 0)
         .onTapGesture { pattern.remove(kind) }
         .gesture(DragGesture(minimumDistance: 5, coordinateSpace: .named("row"))
