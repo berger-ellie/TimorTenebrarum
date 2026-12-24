@@ -16,8 +16,8 @@ exiv() { $DEPS_PREFIX/bin/exiv2 "$@" 2>> $work/log; }
 same() { # WHAT GOT EXPECTED
   if [[ $2 == $~3 ]]; then echo "ok     $1: $2"; else echo "FAILED $1: “$2”, expected “$3”"; failed=1; fi }
 size() { sips -g pixelWidth -g pixelHeight $1 2>/dev/null | awk '/pixel/ { print $2 }' | paste -sd x -; }
-both() { # A B: how many pixels are different
-  $DEPS_PREFIX/bin/magick compare -metric AE $1 $2 null: 2>&1 | awk '{ print $1 }'; }
+both() { # A B: how many pixels are different; magick also has warnings to tell, about TIFF tags
+  $DEPS_PREFIX/bin/magick compare -metric AE $1 $2 null: 2>&1 | grep -v '^compare' | awk '{ print $1 }'; }
 
 echo "- kinds of files: $(run types | tr -d '\n') (jpeg, tiff, png, avif, heif, jpegxl)"
 kinds=($(run types | tail -1 | grep -o .)); all=(jpeg tiff png avif heif jpegxl); types=()
@@ -58,7 +58,7 @@ mkdir -p $work/cli/{config,cache}
 $ENGINE_PREFIX/bin/darktable-cli $second $edits $work/files/cli.tif --width 1500 --height 1500 --hq true --icc-type SRGB \
   --core --configdir $work/cli/config --cachedir $work/cli/cache --library :memory: --conf plugins/imageio/format/tiff/bpp=16 >> $work/log 2>&1
 # on a Mac the two differ in the last bits at any size; an error in the size moves edges, which is hundreds of times more
-d=$($DEPS_PREFIX/bin/magick compare -metric PAE $work/files/scaled.tif $work/files/cli.tif null: 2>&1 | sed 's/.*(\(.*\)).*/\1/')
+d=$($DEPS_PREFIX/bin/magick compare -metric PAE $work/files/scaled.tif $work/files/cli.tif null: 2>&1 | grep -v '^compare' | sed 's/.*(\(.*\)).*/\1/')
 same "1500 on the long edge as darktable-cli makes it, no pixel more than a thousandth away ($d)" $(( d < 0.001 )) 1
 
 echo "- colors"
@@ -69,7 +69,7 @@ done
 # the same colors once a program has read the profile
 for c in p3 adobe prophoto; do
   d=$($DEPS_PREFIX/bin/magick compare -metric MAE \( $work/files/srgb.tif -profile "/System/Library/ColorSync/Profiles/sRGB Profile.icc" \) \
-    \( $work/files/$c.tif -profile "/System/Library/ColorSync/Profiles/sRGB Profile.icc" \) null: 2>&1 | sed 's/.*(\(.*\)).*/\1/')
+    \( $work/files/$c.tif -profile "/System/Library/ColorSync/Profiles/sRGB Profile.icc" \) null: 2>&1 | grep -v '^compare' | sed 's/.*(\(.*\)).*/\1/')
   same "$c looks like sRGB, on average less than 2 of 256 steps away ($d)" $(( d < 0.008 )) 1
 done
 
@@ -119,6 +119,17 @@ if [[ -n ${(M)types:#avif} ]]; then
     m=$($DEPS_PREFIX/bin/magick $work/files/$f.avif -format '%[fx:maxima]' info: 2>> $work/log)
     same "$f: something is brighter than white ($m)" $(( ${m:-0} > 0.6 )) 1
   done
+  # an area too, which has the photo's tone curve around it
+  mkdir $work/edits/area
+  run freeze "exposure=0.7 contrast=35 vibrance=30 shadows=40 clarity=30 area=-2" $second $work/edits/area $work/files/area.tif > $work/area
+  id=$(awk '/frozen/ { print $2 }' $work/area) area=$work/edits/area
+  sed -i '' '2s/$/ rgb-curve=0:0,0.25:0.1,0.75:0.6,1:1/' $area/$id.edit
+  run deliver $second $area/$id.xmp $work/files/area.avif "type=avif bits=10 color=hdr long=1000" | grep problem
+  mean() { $DEPS_PREFIX/bin/magick $1 -gravity $2 -crop 8%x8%+0+0 +repage -format '%[fx:mean]' info: 2>> $work/log; }
+  a=$(mean $work/files/curve.avif Center) b=$(mean $work/files/area.avif Center)
+  same "an area is in it ($a, $b)" $(( a - b > 0.05 )) 1
+  a=$(mean $work/files/curve.avif SouthEast) b=$(mean $work/files/area.avif SouthEast)
+  same "and only there ($a, $b)" $(( abs(a - b) < 0.003 )) 1
 fi
 
 echo "- metadata"

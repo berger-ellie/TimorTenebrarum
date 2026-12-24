@@ -94,7 +94,7 @@ final class Library: ObservableObject {
     private var matches: (Photo) -> Bool = { _ in true }
     /// What Cmd+Z takes back, the last one at the end. Marks have their own list
     /// in the engine, in the same order.
-    private enum Step { case marks, rename(Int), edit(photo: Int32, before: Adjust, after: Adjust) }
+    private enum Step { case marks, rename(Int), edit(photo: Int32, before: Edits, after: Edits) }
     private var steps: (undo: [Step], redo: [Step]) = ([], [])
     private var data: URL?
     /// Survey shows no more than this: more would be too small to judge.
@@ -159,7 +159,7 @@ final class Library: ObservableObject {
         thumbnails.onLoaded = { [weak self] ids in
             guard let self else { return }
             grid?.refresh(ids)
-            if tab == .adjust { strip.refresh(ids) } else if tab == .export { shelf.loaded.send(ids) }
+            if isEditing { strip.refresh(ids) } else if tab == .export { shelf.loaded.send(ids) }
             for view in zoom.all where ids.contains(view.photo?.id ?? 0) { view.refresh() }
             // until the large picture is there, or if there is none
             if large == nil || current?.edited ?? false, let current, ids.contains(current.id), case .image(let small)? = thumbnails[current.id] { large = small }
@@ -286,7 +286,7 @@ final class Library: ObservableObject {
         }
         count()
         showPictures()
-        if tab == .adjust { reloadStrip() } else if tab == .export { shelf.ask() }
+        if isEditing { reloadStrip() } else if tab == .export { shelf.ask() }
     }
 
     private func count() {
@@ -358,7 +358,7 @@ final class Library: ObservableObject {
     func leaveScope() {
         scope = nil
         showPictures()
-        if tab == .adjust { // out of the selected ones
+        if isEditing { // out of the selected ones
             selection = current.map { [$0.id] } ?? []
             anchor = current?.id
             grid?.selectionChanged(reveal: nil)
@@ -482,13 +482,16 @@ final class Library: ObservableObject {
             isCutOff = photo.map { $0.isRaw && Engine.isCutOff($0.path) } ?? false
         }
         current = photo
-        if isOther, tab == .adjust {
+        if isOther, isEditing {
             editor.show(photo)
             strip.currentChanged()
         }
     }
 
-    // MARK: Adjust
+    // MARK: Adjust and Edit
+
+    /// One photo is open, for all of it or for parts of it.
+    var isEditing: Bool { tab == .adjust || tab == .edit }
 
     /// Photos that would be filtered out by what happened to them in Adjust stay
     /// until one leaves it, so that nothing jumps.
@@ -498,13 +501,13 @@ final class Library: ObservableObject {
     @Published private(set) var stripIsPart = false
 
     private func tabChanged() {
-        if tab == .adjust {
+        if isEditing {
             reloadStrip()
         } else if !staying.isEmpty {
             staying = []
             arrange()
         }
-        editor.setVisible(tab == .adjust, current)
+        editor.setVisible(isEditing, current, areas: tab == .edit)
         showPictures()
         askForThumbnails()
         takeKeys()
@@ -541,7 +544,7 @@ final class Library: ObservableObject {
 
     private func askForThumbnails() {
         switch tab {
-        case .adjust: strip.reload(stripPhotos)
+        case .adjust, .edit: strip.reload(stripPhotos)
         case .export: shelf.ask()
         default: grid?.reload()
         }
@@ -558,7 +561,7 @@ final class Library: ObservableObject {
             photos[place].edited = isEdited
             for path in [\Library.current, \.favorite, \.challenger] where self[keyPath: path]?.id == id { self[keyPath: path] = photos[place] }
             revision += 1
-            if tab == .adjust { staying.insert(id) } else if matches(photos[place]) != (shownPlaces[id] != nil) { arrange() }
+            if isEditing { staying.insert(id) } else if matches(photos[place]) != (shownPlaces[id] != nil) { arrange() }
         }
         thumbnails.renew(photos[place])
         pictures.forget(id)
@@ -596,11 +599,12 @@ final class Library: ObservableObject {
         waiting.removeFirst()()
     }
 
-    /// Back or forward to other adjustments, in Adjust where one can see it.
-    private func restore(_ adjust: Adjust, of id: Int32) {
+    /// Back or forward to other adjustments, in the tab where one can see it.
+    private func restore(_ edits: Edits, from old: Edits, of id: Int32) {
         guard places[id] != nil else { return }
-        editor.restore(adjust, of: id)
-        if tab != .adjust { tab = .adjust }
+        let right: Tab = edits.areas != old.areas || edits.retouch != old.retouch ? .edit : .adjust
+        if tab != right { tab = right }
+        editor.restore(edits, of: id)
         if current?.id != id {
             if stripPhotos.contains(id) { goTo(id) } else { select(id) }
         }
@@ -698,7 +702,7 @@ final class Library: ObservableObject {
         guard canUndo, isFree(for: steps.undo.last), let step = steps.undo.popLast() else { return }
         steps.redo.append(step)
         // where one sees what changes
-        if case .edit(let id, let before, _) = step { return restore(before, of: id) }
+        if case .edit(let id, let before, let after) = step { return restore(before, from: after, of: id) }
         if tab != .culling { tab = .culling }
         switch step {
         case .edit: break
@@ -712,7 +716,7 @@ final class Library: ObservableObject {
         editor.end()
         guard canRedo, isFree(for: steps.redo.last), let step = steps.redo.popLast() else { return }
         steps.undo.append(step)
-        if case .edit(let id, _, let after) = step { return restore(after, of: id) }
+        if case .edit(let id, let before, let after) = step { return restore(after, from: before, of: id) }
         if tab != .culling { tab = .culling }
         switch step {
         case .edit: break

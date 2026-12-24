@@ -12,7 +12,8 @@ import AppKit
 import SwiftUI
 import TimorBridge
 
-/// The Adjust tab: the photo, the row of photos under it, and the panels.
+/// The Adjust and Edit tabs: the photo, the row of photos under it, and the panels for the
+/// photo or for its areas.
 struct AdjustView: View {
     @ObservedObject var library: Library
     @ObservedObject var editor: Editor
@@ -42,7 +43,8 @@ struct AdjustView: View {
                     }
                 }
                 Rectangle().fill(Color.border).frame(width: 1)
-                AdjustSidebar(editor: editor).frame(width: isWide ? min(600, max(330, area.size.width * 0.5)) : 330)
+                Group { if editor.isLocal { EditSidebar(editor: editor, areas: editor.areas, retouching: editor.retouching) } else { AdjustSidebar(editor: editor) } }
+                    .frame(width: isWide ? min(600, max(330, area.size.width * 0.5)) : 330)
             } }
         }
     }
@@ -52,13 +54,9 @@ struct AdjustView: View {
 
     @ViewBuilder private var notice: some View {
         if let text = editor.notice {
-            HStack(spacing: 10) {
-                Text(text)
-                if editor.picking != nil { Button("Stop picking") { editor.stopPicking() }.buttonStyle(SmallButton()).focusable(false) }
-            }
-            .padding(.horizontal, 12).padding(.vertical, 7)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.window.opacity(0.9)))
-            .padding(.bottom, 14)
+            Notice(text: text, button: editor.picking == nil ? nil : "Stop picking") { editor.stopPicking() }
+        } else if editor.isLocal {
+            ToolNotice(areas: editor.areas)
         }
     }
 
@@ -70,6 +68,22 @@ struct AdjustView: View {
         .multilineTextAlignment(.center).padding(.horizontal, 20).padding(.vertical, 14)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.window.opacity(0.9))) // there may be a small picture behind
         .padding(30)
+    }
+}
+
+/// A line of text on the photo, with what one can do about it.
+struct Notice: View {
+    let text: String, button: String?
+    let act: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(text)
+            if let button { Button(button, action: act).buttonStyle(SmallButton()).focusable(false) }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.window.opacity(0.9)))
+        .padding(.bottom, 14)
     }
 }
 
@@ -134,7 +148,7 @@ private struct AdjustBar: View {
             Button("Show original") { editor.setOriginal(!editor.showsOriginal) }.buttonStyle(SmallButton(isOn: editor.showsOriginal))
                 .disabled(editor.opened == nil).help("The photo without your changes (O)")
             if editor.brightest > 1 {
-                Choice(values: [(false, "SDR"), (true, "HDR")], selected: editor.isHDR, width: 48) { hdr in editor.change { $0[TT_HDR] = hdr ? 1 : 0 } }
+                Choice(values: [(false, "SDR"), (true, "HDR")], selected: editor.isHDR, width: 48) { editor.setHDR($0) }
                     .disabled(editor.opened == nil)
                     .help("HDR shows the photo’s highlights brighter than normal white, as far as this screen can. It is remembered for each photo.")
             }
@@ -176,29 +190,31 @@ private struct AdjustSidebar: View {
     }
 }
 
-private struct PanelView: View {
+struct PanelView: View {
     @ObservedObject var editor: Editor
     let panel: Editor.Panel
 
     var body: some View {
         let isOpen = editor.openPanels.contains(panel), isReady = editor.opened != nil
+        // an area has only a part of it
+        let name = editor.target != nil && panel == .finish ? "Detail" : panel.rawValue
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Button { if isOpen { editor.openPanels.remove(panel) } else { editor.openPanels.insert(panel) } } label: {
                     HStack(spacing: 7) {
                         Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
                             .rotationEffect(.degrees(isOpen ? 90 : 0)).foregroundStyle(Color.secondaryText)
-                        Text(panel.rawValue).font(.system(size: 14, weight: .semibold))
+                        Text(name).font(.system(size: 14, weight: .semibold))
                         Spacer(minLength: 0)
                     }
                     .frame(height: 40).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(panel.rawValue), \(isOpen ? "open" : "closed")")
+                .accessibilityLabel("\(name), \(isOpen ? "open" : "closed")")
                 Button("Reset") { editor.reset(panel) }.buttonStyle(SmallButton()).disabled(!editor.isChanged(panel))
                 Choice(values: [(true, "On"), (false, "Off")], selected: editor.isOn(panel) || !isReady, width: 34) { editor.turn(panel, on: $0) }
                     .disabled(!isReady)
-                    .help("Off shows the photo without this panel’s changes. They are kept.")
+                    .help("Off shows the \(editor.target == nil ? "photo" : "area") without this panel’s changes. They are kept.")
             }
             if isOpen {
                 VStack(alignment: .leading, spacing: 8) {
@@ -286,22 +302,26 @@ private struct WhitePanel: View {
     var body: some View {
         if editor.opened?.isMonochrome ?? false {
             note("This camera records no colors, so there is nothing to balance.")
+        } else if editor.isGray, editor.target != nil {
+            note("The photo is black and white, so an area has no colors to balance.")
         } else {
-            let isReady = editor.opened != nil
+            let isReady = editor.opened != nil, isArea = editor.target != nil
             Group {
                 HStack(spacing: 6) {
                     Button("Pick a neutral") { editor.pick(.white) }.buttonStyle(SmallButton(isOn: editor.picking == .white))
                         .help("Then click something in the photo that should be neutral gray or white")
-                    Button("Auto") { editor.findWhite() }.buttonStyle(SmallButton())
-                        .help("Guess the color of the light from the photo")
-                    Button("As shot") { editor.useAsShot() }.buttonStyle(SmallButton(isOn: isReady && editor.light == "As shot"))
-                        .help("What the camera has chosen")
+                    if !isArea {
+                        Button("Auto") { editor.findWhite() }.buttonStyle(SmallButton())
+                            .help("Guess the color of the light from the photo")
+                    }
+                    Button(editor.usualLight) { editor.useAsShot() }.buttonStyle(SmallButton(isOn: isReady && editor.light == editor.usualLight))
+                        .help(isArea ? "The same light as in the rest of the photo" : "What the camera has chosen")
                     Spacer(minLength: 0)
                 }
                 HStack {
                     Text("Light source").opacity(isReady ? 1 : 0.45)
                     Spacer()
-                    Pick(title: editor.light, items: [("As shot", { editor.useAsShot() }), nil]
+                    Pick(title: editor.light, items: [(editor.usualLight, { editor.useAsShot() }), nil]
                          + Editor.lights.map { light in (light.name, { editor.use(light) }) }
                          + (editor.light == "Custom" ? [nil, ("Custom", {})] : []))
                         .frame(width: 150)
@@ -328,8 +348,20 @@ private struct LightPanel: View {
     var body: some View {
         let isReady = editor.opened != nil, isRaw = editor.opened?.isRaw ?? true
         // a film has a tone mapping of its own
-        let isFilm = editor.hasFilmTone, hasNone = isReady && (isFilm || tone == Self.inFile)
+        let isArea = editor.target != nil
+        let isFilm = editor.hasFilmTone, hasNone = isReady && !isArea && (isFilm || tone == Self.inFile)
         let names = (isRaw ? [] : [(value: TT_AS_IN_FILE, name: Self.inFile)]) + Self.tones
+        if !isArea { toneMapping(names, isReady, isFilm) }
+        ControlSlider(editor: editor, name: "Exposure", control: TT_EXPOSURE, help: "The brightness of everything. One stop is twice or half the light.")
+        ControlSlider(editor: editor, name: "Contrast", control: editor.contrastControl, help: "The difference between dark and bright.")
+            .disabled(hasNone).opacity(hasNone ? 0.45 : 1)
+        ControlSlider(editor: editor, name: "Highlights", control: TT_HIGHLIGHTS, help: "Bright parts, like a sky.")
+        ControlSlider(editor: editor, name: "Shadows", control: TT_SHADOWS, help: "Dark parts that still have detail.")
+        ControlSlider(editor: editor, name: "Whites", control: TT_WHITES, help: "The very brightest parts.")
+        ControlSlider(editor: editor, name: "Blacks", control: TT_BLACKS, help: "The very darkest parts.")
+    }
+
+    @ViewBuilder private func toneMapping(_ names: [(value: tt_tone, name: String)], _ isReady: Bool, _ isFilm: Bool) -> some View {
         HStack {
             Text("Tone mapping").opacity(isReady && !isFilm ? 1 : 0.45).help("How the light in the scene is fitted into what a screen or paper can show")
             Spacer()
@@ -342,24 +374,21 @@ private struct LightPanel: View {
         if isReady, isFilm {
             note("The film look “\(editor.film?.name ?? "")” takes the place of Tone mapping and Contrast. They come back as they were when you choose None under Detail and finish.")
         } else if isReady, tone == Self.inFile { note("This picture was finished before, so it has no tone mapping of ours, and Contrast has nothing to work on. Choose one to use it.") }
-        ControlSlider(editor: editor, name: "Exposure", control: TT_EXPOSURE, help: "The brightness of everything. One stop is twice or half the light.")
-        ControlSlider(editor: editor, name: "Contrast", control: editor.contrastControl, help: "The difference between dark and bright.")
-            .disabled(hasNone).opacity(hasNone ? 0.45 : 1)
-        ControlSlider(editor: editor, name: "Highlights", control: TT_HIGHLIGHTS, help: "Bright parts, like a sky.")
-        ControlSlider(editor: editor, name: "Shadows", control: TT_SHADOWS, help: "Dark parts that still have detail.")
-        ControlSlider(editor: editor, name: "Whites", control: TT_WHITES, help: "The very brightest parts.")
-        ControlSlider(editor: editor, name: "Blacks", control: TT_BLACKS, help: "The very darkest parts.")
     }
 }
 
 private struct ColorPanel: View {
     @ObservedObject var editor: Editor
     var body: some View {
-        let isReady = editor.opened != nil
-        if editor.opened?.isMonochrome ?? false { note("This camera records no colors. The wheels tint the photo.") }
-        Choice(values: [(false, "Color"), (true, "Black and white")], selected: editor.isGray) { editor.setGray($0) }
-            .disabled(!isReady)
-        if editor.isGray {
+        let isReady = editor.opened != nil, isArea = editor.target != nil
+        if editor.opened?.isMonochrome ?? false { note("This camera records no colors. The wheels tint the \(isArea ? "area" : "photo").") }
+        if !isArea {
+            Choice(values: [(false, "Color"), (true, "Black and white")], selected: editor.isGray) { editor.setGray($0) }
+                .disabled(!isReady)
+        }
+        if editor.isGray, isArea {
+            note("The photo is black and white, so an area has no colors to change.")
+        } else if editor.isGray {
             note("How bright each color becomes in gray").padding(.top, 2)
             ControlSlider(editor: editor, name: "Red", control: TT_GRAY_RED, look: .red)
             ControlSlider(editor: editor, name: "Green", control: TT_GRAY_GREEN, look: .green)
