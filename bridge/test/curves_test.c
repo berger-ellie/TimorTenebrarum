@@ -16,6 +16,9 @@
  *   points     point color: what it reaches, and that several add up
  *   gray       black and white after the color curves
  *   speed PHOTO   how long each drag takes
+ *                 PACE=16 in the environment: a new value every 16 ms, as from a mouse
+ *   clicks PHOTO  that a click for a color gets its answer, whatever is being rendered
+ *   histograms PHOTO  what is drawn behind each curve
  *   look "VALUES" PHOTO OUT.pfm   one picture, VALUES as in the library
  */
 

@@ -748,7 +748,13 @@ extension SelfTest {
         for wanted in lines {
             guard let name = wanted.split(separator: " ").first, let photo = library.photos.first(where: { $0.name == name }) else { continue }
             library.select(photo.id); await settle()
-            if photo.edited, await ready(), line() == wanted { good += 1 } else { say("  other than before: \(line()) instead of \(wanted)") }
+            _ = await ready()
+            // an earlier version knew fewer settings: they come first, and the others are as in a new photo
+            let old = wanted.split(separator: " "), new = line().split(separator: " ")
+            let isNew = old.count > Int(TT_CONTROLS.rawValue)
+            let same = isNew ? line() == wanted : new.starts(with: old) && Curve.allCases.allSatisfy { editor.adjust[$0.raw].isEmpty }
+                && editor.colors.isEmpty && editor.adjust[TT_GRAY_LAST] == 0
+            if photo.edited, same { good += 1 } else { say("  other than before: \(line()) instead of \(wanted)") }
         }
         check("all \(lines.count) edited photos have their numbers from before", good == lines.count && good > 0 && library.photos.filter(\.edited).count == good)
         await go(.culling)
