@@ -11,6 +11,8 @@
  *
  *   numbers       only the numbers: crops, handles, shapes, turning and level lines, many at random
  *   sizes PHOTO   whether the engine's pictures have the size that the numbers say, and show that part
+ *   drag PHOTO    straightening and perspective in drags: how long each step takes, that the pictures
+ *                 show the right part, and that nothing is left of them after it
  *   lens PHOTO... what is known about each photo's lens, and if correcting it changes anything
  *   choose PHOTO... all lenses that can be chosen for a photo, and what some of them do; one that the
  *                 engine finds by itself has to do the same if it is chosen
@@ -187,6 +189,113 @@ static void numbers(void)
   CHECK(moved <= 2, "%d drags moved what should stay", moved);
   CHECK(grown == 0, "%d crops could be larger", grown);
   printf("  at most %.2f pixels outside\n", worst);
+}
+
+/* how far the average pixel of a smaller picture is from the same place of a larger one, or from
+ * one that is so many pixels beside it */
+static double apart(const tt_frame *small, const tt_frame *large, const int across, const int down)
+{
+  double sum = 0;
+  int n = 0;
+  for(int y = 4; y < small->height - 4; y += 3)
+    for(int x = 4; x < small->width - 4; x += 3, n++)
+    {
+      const int left = x * large->width / small->width, right = fmax(left + 1, (x + 1) * large->width / small->width);
+      const int top = y * large->height / small->height, bottom = fmax(top + 1, (y + 1) * large->height / small->height);
+      double v = 0;
+      for(int j = top; j < bottom; j++)
+        for(int i = left; i < right; i++)
+          v += ((const __fp16 *)((const char *)large->pixels + j * large->bytes_per_row))[4 * i + 1] / (double)((right - left) * (bottom - top));
+      sum += fabs(v - ((const __fp16 *)((const char *)small->pixels + (y + down) * small->bytes_per_row))[4 * (x + across) + 1]);
+    }
+  return sum / n;
+}
+
+static void drag(const char *path)
+{
+  static const struct { const char *name; int control; float from, step; bool crop, whole, much; float zoom; } ways[] = {
+    { "from level", TT_STRAIGHTEN, 0, 0.13f, false, false, false, 0 },
+    { "over level", TT_STRAIGHTEN, -1.3f, 0.1f, false, false, false, 0 },
+    { "the whole one", TT_STRAIGHTEN, 0, 0.7f, false, true, false, 0 },
+    { "a small crop", TT_STRAIGHTEN, 2, 0.2f, true, false, false, 0 },
+    { "at 100 %", TT_STRAIGHTEN, 1, 0.05f, false, false, false, 1 },
+    { "vertical", TT_VERTICAL, 0, 1.5f, false, false, false, 0 },
+    { "horizontal, the whole one", TT_HORIZONTAL, -10, 1.5f, false, true, false, 0 },
+    { "with much else", TT_STRAIGHTEN, 0, 0.13f, false, false, true, 0 },
+    { "a crop with much else", TT_VERTICAL, 5, 1, true, true, true, 0 } };
+  if(!open_photo(path)) { failures++; return; }
+  const tt_adjust start = photo.start;
+  for(int k = 0; k < (int)(sizeof(ways) / sizeof(ways[0])); k++)
+  {
+    tt_adjust a = start;
+    a.values[TT_FRAME] = 1;
+    a.values[ways[k].control] = ways[k].from;
+    if(ways[k].crop)
+    {
+      a.values[TT_CROP_SIZE] = 0.3f;
+      a.values[TT_CROP_X] = 0.4f;
+    }
+    if(ways[k].much)
+    {
+      a.values[TT_DEHAZE] = 30; a.values[TT_CLARITY] = 25; a.values[TT_NOISE] = 40; a.values[TT_SHARPNESS] = 40;
+      a.values[TT_HIGHLIGHTS] = -30; a.values[TT_SHADOWS] = 20; a.values[TT_VIBRANCE] = 20; a.values[TT_GRAIN] = 20;
+    }
+    tt_set_view(e, &(tt_view){ 2400, 1600, ways[k].zoom, 0.5, 0.5 });
+    tt_show_whole(e, ways[k].whole);
+    set(&a);
+    tt_focus_control(e, ways[k].control);
+    tt_wait(e);
+    tt_drag_began(e);
+    double ms[24], most = 0, sum = 0, worst = 0;
+    int slow = 0;
+    enum { STEPS_OF_IT = 24 };
+    for(int n = 0; n < STEPS_OF_IT; n++)
+    {
+      a.values[ways[k].control] = ways[k].from + (n + 1) * ways[k].step;
+      const double t = now_ms();
+      set(&a);
+      ms[n] = now_ms() - t;
+      most = fmax(most, ms[n]);
+      sum += ms[n];
+      slow += ms[n] > 60;
+    }
+    tt_frame *dragged = tt_frame_retain(last);
+    tt_drag_ended(e);
+    tt_wait(e);
+    // TODO haze is not looked for again while the whole photo shows
+    const bool whole = ways[k].whole && !ways[k].much;
+    tt_frame *released = tt_frame_retain(last);
+    CHECK(dragged->reduced && !released->reduced, "%s: a drag's picture is followed by an exact one", ways[k].name);
+    CHECK(dragged->full_width == released->full_width && dragged->full_height == released->full_height, "%s: %d x %d in the drag, %d x %d after it", ways[k].name,
+          dragged->full_width, dragged->full_height, released->full_width, released->full_height);
+    // darktable's crop begins at a whole pixel of the smaller picture, up to one before the right place
+    int best = 0;
+    for(int beside = 0; beside < 49; beside++)
+    {
+      const double here = apart(dragged, released, beside % 7 - 3, beside / 7 - 3);
+      if(beside == 0 || here < worst) { worst = here; best = beside; }
+    }
+    CHECK(abs(best % 7 - 3) <= 1 && abs(best / 7 - 3) <= 1, "%s: the drag's picture is %d, %d of its pixels beside the right place", ways[k].name, best % 7 - 3, best / 7 - 3);
+    // from the library again, without anything in the cache
+    if(!whole)
+    {
+      tt_show_whole(e, false);
+      tt_wait(e);
+      tt_frame_release(released);
+      released = tt_frame_retain(last);
+    }
+    if(!open_photo(path)) { failures++; return; }
+    CHECK(!memcmp(&photo.adjust, &a, sizeof(a)), "%s: it is stored as it was set", ways[k].name);
+    tt_show_whole(e, whole);
+    tt_wait(e);
+    double mean;
+    const double off = difference(released, last, &mean);
+    CHECK(off == 0, "%s: the picture after the drag is up to %.5f from that of a photo just opened, %.7f on average", ways[k].name, off, mean);
+    tt_frame_release(dragged);
+    tt_frame_release(released);
+    printf("  %-28s %5.1f ms on average, %5.1f at most, %d of %d over 60; %.4f away from the exact one\n", ways[k].name, sum / STEPS_OF_IT, most, slow, STEPS_OF_IT, worst);
+    tt_show_whole(e, false);
+  }
 }
 
 static void sizes(const char *path)
@@ -698,6 +807,7 @@ int main(int count, char **words)
     else for(; k < count; k++)
     {
       if(!strcmp(suite, "sizes")) { printf("%s\n", strrchr(words[k], '/') + 1); sizes(words[k]); }
+      else if(!strcmp(suite, "drag")) { printf("%s\n", strrchr(words[k], '/') + 1); drag(words[k]); }
       else if(!strcmp(suite, "lens")) lens(words[k]);
       else if(!strcmp(suite, "choose")) choose(words[k]);
       else if(!strcmp(suite, "thin")) thin(words[k]);

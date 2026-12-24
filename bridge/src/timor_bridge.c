@@ -253,6 +253,9 @@ typedef struct haze_t
   float exposure;    // when it was found
 } haze_t;
 
+/* a part of the photo in its own pixels, and how large it is rendered, see _steady_roi_in() */
+typedef struct held_t { double scale, left, top, right, bottom; } held_t;
+
 struct tt_engine
 {
   tt_callbacks callbacks;
@@ -326,6 +329,11 @@ struct tt_engine
   double scopes_step_ms;       // and how long it takes in a drag of the control in focus, or 0
   tt_frame scopes_about;
   uint64_t geometry; // where in the photo each place of the picture is, see adjust_geometry()
+  // while the photo is being straightened, see _steady_roi_in()
+  gboolean steady, asked;  // this render is for that; the module has asked for its picture
+  int part;                // of the size
+  gboolean was_steady;     // the last one was
+  held_t held[SMALLEST + 1]; // for each size
   picture_t plain; // the photo before white balance, or nothing
   float plain_dehaze; // how much haze was removed from it
   haze_t haze[TT_AREAS + 1]; // of the photo, and by the id of those of the areas
@@ -425,8 +433,11 @@ static gboolean _apply(tt_engine *e, const gboolean original)
   // the view's own part first, as what follows is made for it
   const gboolean hdr = e->wanted.values[TT_HDR] != 0.0f && e->headroom > 1.0f;
   const gboolean seen = adjust_view(e->adjust, hdr, e->shown_range, e->whole), sized = areas_coarse(adjust_areas(e->adjust), e->moving);
+  const gboolean leaned = adjust_lean(e->adjust, e->steady);
   if(seen || sized || e->adjusted || original != e->has_original)
     any |= _adjust(e, original, e->whole);
+  else if(leaned)
+    _adjust(e, original, e->whole); // nobody can see that
   const uint64_t geometry = adjust_geometry(e->adjust);
   if(geometry != e->geometry)
   {
@@ -447,6 +458,7 @@ static void _write_history(tt_engine *e)
 {
   pthread_mutex_lock(&e->lock);
   e->moving = 0;
+  e->steady = FALSE;
   if(_apply(e, FALSE)) e->outdated = TRUE; // still to be shown
   const gboolean any = e->unstored || e->unwritten;
   const tt_adjust values = e->wanted;
@@ -533,6 +545,56 @@ static dt_develop_t *_load_dev(tt_engine *e, const dt_imgid_t imgid)
   return dev;
 }
 
+static tt_engine *the_engine; // there is only one
+
+/* Straightening and perspective ask the steps before them for just the part of the photo that
+ * they need, at the size it is shown. Both are a little different for every angle, so darktable
+ * would read the raw file anew for each step of a drag. During a drag they get the same picture
+ * all the time instead, a little larger than needed. Released, everything is as darktable does
+ * it, and so is all that is saved or exported. */
+#define HELD_AROUND 0.12 // of what is needed, on each side
+#define HELD_LARGER 1.25 // than it is shown: enough for 9 degrees more
+#define HELD_LARGEST 1.8 // it is still good enough if it is that much larger
+
+static void _steady_roi_in(dt_iop_module_t *self, dt_dev_pixelpipe_iop_t *piece, const dt_iop_roi_t *const roi_out,
+                           dt_iop_roi_t *roi_in)
+{
+  self->so->modify_roi_in(self, piece, roi_out, roi_in);
+  tt_engine *e = the_engine;
+  if(!e || !e->steady || !e->dev || piece->pipe != e->dev->full.pipe) return;
+  const double scale = roi_in->scale, width = piece->buf_in.width, height = piece->buf_in.height;
+  const double left = roi_in->x / scale, top = roi_in->y / scale;
+  const double right = (roi_in->x + roi_in->width) / scale, bottom = (roi_in->y + roi_in->height) / scale;
+  held_t *h = &e->held[e->part];
+  if(e->asked) // for a tile: this part of the same picture
+  {
+    const int x = h->left * h->scale, y = h->top * h->scale;
+    const int width_of_it = (int)floor(fmin(width, h->right) * h->scale), height_of_it = (int)floor(fmin(height, h->bottom) * h->scale);
+    roi_in->scale = h->scale;
+    roi_in->x = MAX(x, (int)floor(left * h->scale));
+    roi_in->y = MAX(y, (int)floor(top * h->scale));
+    roi_in->width = MIN(width_of_it, (int)ceil(right * h->scale)) - roi_in->x;
+    roi_in->height = MIN(height_of_it, (int)ceil(bottom * h->scale)) - roi_in->y;
+    return;
+  }
+  e->asked = TRUE;
+  if(h->scale < scale || h->scale > HELD_LARGEST * scale || h->left > left || h->top > top || h->right < right || h->bottom < bottom)
+  {
+    const double x = HELD_AROUND * (right - left), y = HELD_AROUND * (bottom - top);
+    h->scale = fmax(scale, fmin(1.0, HELD_LARGER * scale));
+    h->left = fmax(0.0, left - x);
+    h->top = fmax(0.0, top - y);
+    // what cannot be there does not have to be
+    h->right = right + x >= width ? INFINITY : right + x;
+    h->bottom = bottom + y >= height ? INFINITY : bottom + y;
+  }
+  roi_in->scale = h->scale;
+  roi_in->x = h->left * h->scale;
+  roi_in->y = h->top * h->scale;
+  roi_in->width = (int)floor(fmin(width, h->right) * h->scale) - roi_in->x;
+  roi_in->height = (int)floor(fmin(height, h->bottom) * h->scale) - roi_in->y;
+}
+
 #define NOT_READ "the picture data could not be read"
 static const char *_load_photo(tt_engine *e, const char *path, dt_imgid_t imgid)
 {
@@ -557,6 +619,10 @@ static const char *_load_photo(tt_engine *e, const char *path, dt_imgid_t imgid)
   e->uncropped = FALSE;
   e->geometry = adjust_geometry(adjust);
   dev->full.pipe->cache.mem_fraction = CACHE_SHARE;
+  dt_iop_module_t *perspective = bridge_module(dev, "ashift");
+  if(perspective) perspective->modify_roi_in = _steady_roi_in;
+  e->steady = e->was_steady = FALSE;
+  memset(e->held, 0, sizeof(e->held));
   for(int k = 0; k <= TT_AREAS; k++) e->haze[k] = (haze_t){ .whole = { 0.0f, 0.0f, 0.0f, NAN } };
   dt_introspection_type_t type;
   const int *output = bridge_parameter(bridge_module(dev, "colorout"), NULL, "type", &type);
@@ -819,7 +885,8 @@ static picture_t _picture_with(tt_engine *e, const int order, const gboolean lig
          || (!lights && (dt_iop_module_is(piece->module, "exposure") || dt_iop_module_is(piece->module, "toneequal")))
          // rawprepare cuts off what is not picture, and has to
          || (place && (piece->module->operation_tags() & IOP_TAG_DISTORT) && !dt_iop_module_is(piece->module, "rawprepare"))
-         || (place && dt_iop_module_is(piece->module, "lens")))
+         || (place && dt_iop_module_is(piece->module, "lens"))
+         || (dt_iop_module_is(piece->module, "ashift") && adjust_is_level(e->adjust)))
         piece->enabled = FALSE;
       if(piece->module != only) continue;
       piece->enabled = TRUE;
@@ -896,6 +963,7 @@ static uint64_t _before_haze(const tt_engine *e, const dt_iop_module_t *haze)
   {
     const dt_iop_module_t *m = l->data;
     if(!m->enabled || (m->iop_order >= haze->iop_order && !_is_frame(m))) continue;
+    if(adjust_is_level(e->adjust) && dt_iop_module_is(m, "ashift")) continue;
     hash = dt_hash(hash, m->op, strlen(m->op));
     hash = dt_hash(hash, m->params, m->params_size);
     dt_develop_blend_params_t blend = *m->blend_params;
@@ -918,8 +986,9 @@ static void _prepare_haze(tt_engine *e, const tt_view *view)
     if(!m) continue;
     m->data = h->whole;
     if(!m->enabled || h->of == _before_haze(e, m)) continue;
-    // what is around the crop is not a part of the photo
-    if(e->uncropped && !isnan(h->whole[3])) continue;
+    // what is around the crop is not a part of the photo, and while the photo is being
+    // straightened it has to stay the same picture
+    if((e->uncropped || e->steady) && !isnan(h->whole[3])) continue;
     const float exposure = _exposure(e);
     h->of = 0;
     if(view->zoom <= 0.0f)
@@ -1386,6 +1455,10 @@ static void _keep_crop(const tt_engine *e, tt_frame *frame)
 static void _render_next(tt_engine *e, const _reason_t reason, int part)
 {
   char focus[64];
+  const gboolean prepare = reason == _KEEP || reason == _TIME, dragged = e->dragged;
+  const gboolean straightens = !strcmp(e->focus, "ashift"), steady = straightens && (prepare || dragged);
+  e->steady = steady;
+  e->asked = FALSE;
   const gboolean changed = _apply(e, e->original);
   const uint64_t change = e->applied;
   for(int k = 0; changed && k < e->areas->count; k++)
@@ -1402,7 +1475,6 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
   tt_view view = e->view;
   const gboolean whole = e->whole;
   if(whole) view.zoom = 0.0f; // it is there to be seen around the crop
-  const gboolean prepare = reason == _KEEP || reason == _TIME, dragged = e->dragged;
   const int kinds = e->scopes_kinds;
 
   g_strlcpy(focus, e->focus, sizeof(focus));
@@ -1419,6 +1491,11 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
   dt_iop_module_t *next = prepare ? _module_of(e, focus) : NULL;
   if(next) // do the work again from this module on, as a step would
     dt_dev_pixelpipe_cache_invalidate_later(e->dev->full.pipe, next->iop_order, "timor: ");
+  // what was made during such a drag is only about right, and the cache does not know
+  if(e->was_steady && !steady)
+    dt_dev_pixelpipe_cache_invalidate_later(e->dev->full.pipe, bridge_module(e->dev, "ashift")->iop_order, "timor: ");
+  e->was_steady = steady;
+  e->part = part;
   e->outdated = e->dragged = FALSE;
   // the size of the finished photo is only known after its first picture
   if(view.zoom > 0.0f && !e->dev->full.pipe->processed_width)
@@ -1446,10 +1523,11 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
     if(e->tells_times)
       fprintf(stderr, "%.0f render: %s, 1/%d, %.1f ms, modules %.1f, %s\n", end,
               (const char *[]){ "", "change", "after a drag", "prepare", "try" }[reason], part, ms, frame->modules_ms, focus);
-    frame->reduced = part > 1;
+    frame->reduced = part > 1 || steady;
     // a render that found its input in the cache shows what a step costs
     double *step = &e->step_ms[part];
-    if(e->ready[part] && (changed || reason == _TIME))
+    const gboolean is_step = steady || !straightens;
+    if(is_step && e->ready[part] && (changed || reason == _TIME))
     {
       if(*step == 0.0)
         *step = reason == _TIME ? (_starts_slowly(_module_of(e, focus)) ? ONCE_ON : IN_A_DRAG) * ms : ms;
@@ -1458,11 +1536,11 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
       _remember_step(e, _module_of(e, focus), part);
     }
     if(adjust_uses_masks(e->adjust)) memset(e->ready, 0, sizeof(e->ready)); // the other sizes are gone
-    e->ready[part] = TRUE;
+    if(is_step) e->ready[part] = TRUE;
     if(dragged) e->usual_part = part;
     // a photo with a lot of work on it: the first drag of it should not have to find
     // out. If that was too careful, trying the size tells
-    else if(changed && part == 1 && ms > SLOW_PHOTO * e->budget_ms) e->usual_part = SMALLEST;
+    else if(is_step && changed && part == 1 && ms > SLOW_PHOTO * e->budget_ms) e->usual_part = SMALLEST;
     _allow_larger(e);
     g_strlcpy(e->kept, focus, sizeof(e->kept));
     if(part > 1)
@@ -1490,8 +1568,8 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
     }
     e->full_of[0] = frame->full_width;
     e->full_of[1] = frame->full_height;
-    if(!prepare) e->showing_reduced = part > 1;
-    if(part == 1 && view.zoom <= 0.0f) _keep_haze(e, frame);
+    if(!prepare) e->showing_reduced = frame->reduced;
+    if(part == 1 && !steady && view.zoom <= 0.0f) _keep_haze(e, frame);
   }
   else if(!e->dev->gui_leaving) // it failed: trying the same again would not help
   {
@@ -1522,8 +1600,6 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
   e->zoomed = view.zoom > 0.0f;
   e->rendering = e->extra = FALSE;
 }
-
-static tt_engine *the_engine; // there is only one
 
 /* darktable hands over what its scopes would show */
 static void _scopes_picture(struct dt_lib_module_t *module, const float *const pixels,
@@ -1750,12 +1826,12 @@ static const char *_start_darktable(tt_engine *e)
   dt_opencl_t *cl = darktable.opencl;
   for(int i = 0; cl && cl->inited && i < cl->num_devs; i++) cl->dev[i].asyncmode = TRUE;
   e->own_dev = darktable.develop;
+  the_engine = e;
   _set_display(e, 1.0f);
   if(e->callbacks.scopes)
   {
     e->scopes = scopes_begin(e->callbacks.scopes, e->context);
     // where darktable's window would sit
-    the_engine = e;
     darktable.lib = g_malloc0(sizeof(dt_lib_t));
     darktable.lib->proxy.histogram.process = _scopes_picture;
   }

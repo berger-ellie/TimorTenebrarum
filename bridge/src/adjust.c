@@ -197,6 +197,7 @@ struct adjust_t
   gboolean whole; // the view shows what is around the crop, too
   tt_sheet sheet;
   gboolean coarse; // see adjust_refine()
+  gboolean lean, level; // see adjust_lean()
   areas_t *areas;
   struct { dt_iop_module_t *module; gboolean enabled; void *params; dt_develop_blend_params_t blend; } original[MODULES];
 };
@@ -794,10 +795,16 @@ static void _put_exposure(dt_iop_module_t *m, void *params, const float stops)
 
 /* ----------------------------------------------------------------- frame */
 
+static gboolean _is_level(const double rotation, const double vertical, const double horizontal)
+{
+  return fmax(fabs(rotation), fmax(fabs(vertical), fabs(horizontal))) < ADJUST_LEAST_ANGLE;
+}
+
 static gboolean _put_perspective(const adjust_t *a, dt_iop_module_t *m, void *params, const tt_adjust *all)
 {
   double rotation, vertical, horizontal;
   crop_straighten(&a->sheet, all, &rotation, &vertical, &horizontal);
+  if(a->lean && _is_level(rotation, vertical, horizontal)) rotation = ADJUST_LEAST_ANGLE;
   if(rotation == 0.0 && vertical == 0.0 && horizontal == 0.0) return FALSE;
   _put(m, params, "rotation", rotation);
   _put(m, params, "lensshift_v", vertical);
@@ -1409,6 +1416,9 @@ gboolean adjust_apply(adjust_t *a, const tt_adjust *values, const areas_list_t *
     a->scale = fmaxf(a->scale, _scale_for(&v));
   }
   adjust_effective(a, values, &v);
+  double rotation, vertical, horizontal;
+  crop_straighten(&a->sheet, &v, &rotation, &vertical, &horizontal);
+  a->level = a->lean && _is_level(rotation, vertical, horizontal);
   if(a->hdr) a->scale = fmaxf(a->scale, _scale_for(&v));
   for(int k = 0; k < MODULES; k++)
   {
@@ -1448,6 +1458,18 @@ gboolean adjust_refines(const adjust_t *a)
   for(int k = 0; k < MODULES; k++)
     if(_finds(a, k)) return TRUE;
   return areas_refines(a->areas);
+}
+
+gboolean adjust_lean(adjust_t *a, const gboolean lean)
+{
+  const gboolean changed = lean != a->lean;
+  a->lean = lean;
+  return changed;
+}
+
+gboolean adjust_is_level(const adjust_t *a)
+{
+  return a->level;
 }
 
 gboolean adjust_refine(adjust_t *a, const gboolean fine)

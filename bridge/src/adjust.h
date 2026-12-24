@@ -68,6 +68,14 @@ void adjust_valid(tt_adjust *values);
 gboolean adjust_refine(adjust_t *a, gboolean fine);
 gboolean adjust_refines(const adjust_t *a); // whether there is any such mask
 
+/* darktable leaves the perspective out of a photo that is straight, and takes another way
+ * then. While the photo is being straightened it stays on, with an angle that moves no pixel
+ * by more than a tenth. What is saved must be without. Returns whether that is new; it counts
+ * from the next adjust_apply() on. */
+#define ADJUST_LEAST_ANGLE 5e-4
+gboolean adjust_lean(adjust_t *a, gboolean lean);
+gboolean adjust_is_level(const adjust_t *a); // it is only on because of that
+
 /* What only the view needs: if it can be brighter than white, the point color whose
  * range is to be shown, or -1, and if it shows what is around the crop, too. Returns
  * whether that is new; it counts from the next adjust_apply() on. What is stored must be
