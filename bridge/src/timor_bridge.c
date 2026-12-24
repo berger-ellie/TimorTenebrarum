@@ -1454,6 +1454,11 @@ bool tt_has_lut(tt_engine *e, const char *name)
   return lut_exists(e->luts, name);
 }
 
+bool tt_lut(tt_engine *e, const int number, char name[TT_NAME])
+{
+  return lut_at(e->luts, number, name);
+}
+
 uint64_t tt_set_adjust(tt_engine *e, const int32_t photo, const tt_adjust *values)
 {
   uint64_t number = 0;

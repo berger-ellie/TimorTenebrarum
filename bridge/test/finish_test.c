@@ -350,6 +350,17 @@ static void luts(const char *path)
   CHECK(difference(looks[2], last, NULL) == 0, "without the file the photo looks the same");
   CHECK(tt_has_lut(e, a.lut) && !tt_has_lut(e, "0123456789abcdef/gone.cube"), "whether a copy is there");
 
+  char name[TT_NAME], before[TT_NAME] = "";
+  int count = 0;
+  bool sorted = true, own = false;
+  for(; tt_lut(e, count, name); count++)
+  {
+    sorted = sorted && (!count || strcasecmp(strchr(before, '/') + 1, strchr(name, '/') + 1) <= 0);
+    own = own || !strcmp(name, a.lut);
+    strcpy(before, name);
+  }
+  CHECK(count == 3 && sorted && own && !name[0], "all %d of them are listed", count);
+
   a.values[TT_LUT_STRENGTH] = 0;
   set(&a);
   CHECK(difference(without, last, NULL) == 0, "at strength 0 it does nothing");

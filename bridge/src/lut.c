@@ -187,6 +187,40 @@ gboolean lut_exists(const char *folder, const char *name)
   return there;
 }
 
+static gint _by_own_name(gconstpointer a, gconstpointer b)
+{
+  const char *one = *(const char *const *)a, *other = *(const char *const *)b;
+  const int order = g_utf8_collate(one + HASH + 1, other + HASH + 1);
+  return order ? order : strcmp(one, other);
+}
+
+gboolean lut_at(const char *folder, const int number, char name[TT_NAME])
+{
+  GPtrArray *names = g_ptr_array_new_with_free_func(g_free);
+  GDir *all = g_dir_open(folder, 0, NULL);
+  for(const char *hash; all && (hash = g_dir_read_name(all));)
+  {
+    char *place = g_build_filename(folder, hash, NULL);
+    GDir *files = g_dir_open(place, 0, NULL);
+    for(const char *own; files && (own = g_dir_read_name(files));)
+    {
+      char valid[TT_NAME] = { 0 };
+      if(snprintf(valid, TT_NAME, "%s/%s", hash, own) < TT_NAME) lut_valid(valid);
+      else valid[0] = '\0';
+      if(valid[0]) g_ptr_array_add(names, g_strdup(valid));
+    }
+    if(files) g_dir_close(files);
+    g_free(place);
+  }
+  if(all) g_dir_close(all);
+  g_ptr_array_sort(names, _by_own_name);
+  const gboolean there = number >= 0 && number < (int)names->len;
+  memset(name, 0, TT_NAME);
+  if(there) g_strlcpy(name, g_ptr_array_index(names, number), TT_NAME);
+  g_ptr_array_unref(names);
+  return there;
+}
+
 void lut_valid(char name[TT_NAME])
 {
   name[TT_NAME - 1] = '\0';

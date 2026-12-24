@@ -108,11 +108,16 @@ extension SelfTest {
         ("Shadows: brightness", TT_SHADOWS_BRIGHTNESS, 30), ("Mids: brightness", TT_MIDS_BRIGHTNESS, -25),
         ("Highs: brightness", TT_HIGHS_BRIGHTNESS, 25), ("Overall: brightness", TT_OVERALL_BRIGHTNESS, 20),
         ("Vibrance", TT_VIBRANCE, 50), ("Saturation", TT_SATURATION, -30), ("Middle", TT_MIDDLE, 1),
-        ("Reach of the shadows", TT_SHADOWS_REACH, 40), ("Reach of the highlights", TT_HIGHS_REACH, -40)]
+        ("Reach of the shadows", TT_SHADOWS_REACH, 40), ("Reach of the highlights", TT_HIGHS_REACH, -40),
+        ("Texture", TT_TEXTURE, 60), ("Clarity", TT_CLARITY, 50), ("Dehaze", TT_DEHAZE, 40), ("Noise reduction", TT_NOISE, 60),
+        ("Noise reduction: brightness", TT_NOISE_BRIGHTNESS, 40), ("Noise reduction: color", TT_NOISE_COLOR, 70),
+        ("Sharpening", TT_SHARPNESS, 50), ("Width of the edges", TT_SHARP_RADIUS, 3), ("Leave out weak edges", TT_SHARP_THRESHOLD, 30),
+        ("Grain: amount", TT_GRAIN, 40), ("Grain: size", TT_GRAIN_SIZE, 70), ("Vignette: amount", TT_VIGNETTE, 60),
+        ("Vignette: size", TT_VIGNETTE_SIZE, 70), ("Vignette: softness", TT_VIGNETTE_SOFTNESS, 30)]
 
     func openEverything() async {
         editor.openPanels = Set(Editor.Panel.allCases)
-        editor.showsRanges = true
+        editor.openDetails = [.ranges, .noise, .sharpness]
         editor.showsStrip = true
         if editor.isGray { editor.setGray(false) }
         await pause(0.2)

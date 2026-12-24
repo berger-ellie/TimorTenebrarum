@@ -21,6 +21,8 @@
 const char *lut_add(const char *folder, const char *path, char name[TT_NAME]);
 /* Whether the copy is still there. */
 gboolean lut_exists(const char *folder, const char *name);
+/* The copies there are, by their own names from 0 on. */
+gboolean lut_at(const char *folder, const int number, char name[TT_NAME]);
 /* A name that lut_add() can't have given becomes "". */
 void lut_valid(char name[TT_NAME]);
 

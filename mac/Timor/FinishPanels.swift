@@ -1,0 +1,107 @@
+/*
+    Timor: a photo editor for the Mac, on darktable's engine.
+    Copyright (C) 2026 the Timor Tenebrarum contributors.
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version. See the LICENSE file.
+*/
+
+import AppKit
+import SwiftUI
+import TimorBridge
+import UniformTypeIdentifiers
+
+struct PresencePanel: View {
+    @ObservedObject var editor: Editor
+
+    var body: some View {
+        ControlSlider(editor: editor, name: "Texture", control: TT_TEXTURE,
+                      help: "Fine detail like skin, fabric and bark: stronger to the right, softer to the left. Best judged at 100%.")
+        ControlSlider(editor: editor, name: "Clarity", control: TT_CLARITY,
+                      help: "The contrast of larger shapes: stronger to the right, softer to the left.")
+        ControlSlider(editor: editor, name: "Dehaze", control: TT_DEHAZE, help: "To the right haze goes away, to the left there is more of it.")
+    }
+}
+
+struct FinishPanel: View {
+    @ObservedObject var editor: Editor
+
+    var body: some View {
+        let isReady = editor.opened != nil
+        HStack(alignment: .center, spacing: 10) {
+            note(editor.isFit ? "Noise and sharpness can only be judged at 100%." : "At 100%, noise and sharpness look as they will in the exported photo.")
+            Spacer(minLength: 0)
+            Button(editor.isFit ? "Show 100%" : "Show all") { editor.toggleZoom() }.buttonStyle(SmallButton()).fixedSize()
+        }
+        .disabled(!isReady).opacity(isReady ? 1 : 0.45)
+        ControlSlider(editor: editor, name: "Noise reduction", control: TT_NOISE,
+                      help: "Takes away the grain and color specks of photos made in little light. It knows how much noise this camera makes.")
+        Deeper(editor: editor, detail: .noise, title: "Brightness and color noise") {
+            ControlSlider(editor: editor, name: "Brightness", control: TT_NOISE_BRIGHTNESS, help: "How much of the grain goes away.",
+                          spoken: "Noise reduction: brightness")
+            ControlSlider(editor: editor, name: "Color", control: TT_NOISE_COLOR, help: "How much of the color specks goes away.",
+                          spoken: "Noise reduction: color")
+        }
+        ControlSlider(editor: editor, name: "Sharpening", control: TT_SHARPNESS, help: "Makes edges crisper.")
+        Deeper(editor: editor, detail: .sharpness, title: "Which edges are sharpened") {
+            ControlSlider(editor: editor, name: "Width of the edges", control: TT_SHARP_RADIUS,
+                          help: "In pixels of the photo. Narrow for fine detail, wide for a photo that is a little out of focus.")
+            ControlSlider(editor: editor, name: "Leave out weak edges", control: TT_SHARP_THRESHOLD,
+                          help: "Further to the right only strong edges are sharpened, and smooth areas and noise stay as they are.")
+        }
+        line
+        LUTPart(editor: editor)
+        line
+        title("Grain")
+        ControlSlider(editor: editor, name: "Amount", control: TT_GRAIN, help: "Grain as on film.", spoken: "Grain: amount")
+        ControlSlider(editor: editor, name: "Size", control: TT_GRAIN_SIZE, help: "From fine to coarse.", spoken: "Grain: size")
+        line
+        title("Vignette")
+        ControlSlider(editor: editor, name: "Amount", control: TT_VIGNETTE, help: "To the right the edges of the photo get darker, to the left brighter.",
+                      spoken: "Vignette: amount")
+        ControlSlider(editor: editor, name: "Size", control: TT_VIGNETTE_SIZE, help: "How far it reaches from the corners into the photo.",
+                      spoken: "Vignette: size")
+        ControlSlider(editor: editor, name: "Softness", control: TT_VIGNETTE_SOFTNESS, help: "How gently it begins.", spoken: "Vignette: softness")
+    }
+
+    private var line: some View { Rectangle().fill(Color.border).frame(height: 1).padding(.vertical, 4) }
+    private func title(_ text: String) -> some View {
+        Text(text).font(.system(size: 13, weight: .semibold)).opacity(editor.opened == nil ? 0.45 : 1)
+    }
+}
+
+/// A look from a file, made with another program.
+private struct LUTPart: View {
+    @ObservedObject var editor: Editor
+
+    var body: some View {
+        let isReady = editor.opened != nil, name = editor.adjust.lut, title = Editor.title(ofLUT: name)
+        HStack {
+            Text("LUT").font(.system(size: 13, weight: .semibold)).opacity(isReady ? 1 : 0.45)
+                .help("A look from a .cube or .png file, made with another program")
+            Spacer()
+            Pick(title: name.isEmpty ? "None" : title, items: [("None", { editor.useLUT("") }), nil]
+                 + editor.luts.map { lut in (Editor.title(ofLUT: lut), { editor.useLUT(lut) }) }
+                 + (editor.luts.isEmpty ? [] : [nil]) + [("Choose a file…", choose)])
+                .frame(width: 180)
+        }
+        .disabled(!isReady)
+        if let problem = editor.lutProblem { note(problem) }
+        if editor.isLUTMissing {
+            note("The app’s copy of this LUT is gone, so the photo shows without it. Choose the file again.")
+        } else if !name.isEmpty {
+            ControlSlider(editor: editor, name: "Strength", control: TT_LUT_STRENGTH, help: "0 leaves the photo as it is.", spoken: "LUT: strength")
+            if editor.isHDR { note("LUTs are SDR only: with one, highlights are no brighter than normal white.") }
+        }
+    }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "cube") ?? .data, .png]
+        panel.prompt = "Use"
+        panel.message = "Choose a LUT as .cube or .png. The app keeps its own copy, so you can move the file later."
+        if panel.runModal() == .OK, let file = panel.url { editor.addLUT(file) }
+    }
+}

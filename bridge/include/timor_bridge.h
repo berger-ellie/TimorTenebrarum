@@ -389,6 +389,7 @@ void tt_xy_to_white(float x, float y, float *temperature, float *tint);
  * NULL, or in plain words why the file can't be used. Any thread. */
 const char *tt_add_lut(tt_engine *engine, const char *path, char name[TT_NAME]);
 bool tt_has_lut(tt_engine *engine, const char *name); // or has the copy been deleted?
+bool tt_lut(tt_engine *engine, int number, char name[TT_NAME]); // all there are, from 0 on
 /* "exposure" for TT_EXPOSURE and so on, and which values it can have. */
 const char *tt_control_name(tt_control control, float *lowest, float *highest);
 

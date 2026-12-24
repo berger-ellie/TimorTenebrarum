@@ -17,8 +17,8 @@ import TimorBridge
 @MainActor
 final class Editor: ObservableObject {
     enum Panel: String, CaseIterable, Codable {
-        case whiteBalance = "White balance", light = "Light", toneCurves = "Tone curves"
-        case color = "Color", colorCurves = "Color curves", pointColor = "Point color"
+        case whiteBalance = "White balance", light = "Light", presence = "Presence", toneCurves = "Tone curves"
+        case color = "Color", colorCurves = "Color curves", pointColor = "Point color", finish = "Detail and finish"
     }
 
     private let engine: Engine
@@ -29,7 +29,7 @@ final class Editor: ObservableObject {
     /// The photo to show, and once the engine has it open, its details.
     @Published private(set) var photo: Photo?
     @Published private(set) var opened: OpenPhoto?
-    @Published private(set) var adjust = Editor.nothing
+    @Published private(set) var adjust = Editor.nothing { didSet { if adjust.lut != oldValue.lut { checkLUT() } } }
     @Published private(set) var problem: String?
     /// Something to tell about the last action, until the next one.
     @Published private(set) var notice: String?
@@ -50,7 +50,13 @@ final class Editor: ObservableObject {
     @Published private(set) var selection: (curve: Curve, point: Int)?
     /// The point color whose sliders show.
     @Published private var chosenColor = 0
-    @Published var showsRanges = false
+    /// The settings one step deeper that are open.
+    @Published var openDetails: Set<Detail> = []
+    enum Detail { case ranges, noise, sharpness }
+    /// Why the last file was no LUT, until another one is chosen.
+    @Published private(set) var lutProblem: String?
+    /// The copy of this photo's LUT is gone.
+    @Published private(set) var isLUTMissing = false
     @Published var showsStrip = true { didSet { if showsStrip != oldValue { onSettings() } } }
 
     var onSettings: () -> Void = {}
@@ -151,6 +157,10 @@ final class Editor: ObservableObject {
         new[TT_PRESERVE_COLOR] = Float(TT_PRESERVE_BY_BRIGHTEST.rawValue)
         new[TT_TONE] = Float(TT_SMOOTH.rawValue)
         new[TT_TEMPERATURE] = 5000
+        for (control, start) in [(TT_NOISE_BRIGHTNESS, 100), (TT_NOISE_COLOR, 100), (TT_SHARP_RADIUS, 2), (TT_SHARP_THRESHOLD, 10),
+                                 (TT_LUT_STRENGTH, 100), (TT_GRAIN_SIZE, 50), (TT_VIGNETTE_SIZE, 50), (TT_VIGNETTE_SOFTNESS, 50)] as [(tt_control, Float)] {
+            new[control] = start
+        }
         return new
     }()
 
@@ -326,6 +336,7 @@ final class Editor: ObservableObject {
         chosenColor = 0
         hoverRange(nil)
         notice = nil
+        lutProblem = nil
         setOriginal(false)
         showsOriginal = false
     }
@@ -369,6 +380,7 @@ final class Editor: ObservableObject {
         // only what shows: color keeps its settings while the photo is black and white
         for control in panel.controls where panel != .color || Self.gray.contains(control) == isGray { new[control] = start[control] }
         for curve in panel.curves where !isGray || Curve.grays.contains(curve) { new[curve.raw] = start[curve.raw] }
+        if panel == .finish { new.lut = start.lut }
         if panel == .pointColor { for k in 0..<Adjust.mostColors { new[point: k] = start[point: k] } }
         new[panel.power] = 1
         if panel == .light { // the one for black and white or the one for color, whichever shows
@@ -683,6 +695,42 @@ final class Editor: ObservableObject {
         engine.showRange(of: hoveredRange)
     }
 
+    // MARK: a LUT
+
+    /// A look that is there already, or "" for none.
+    func useLUT(_ name: String) {
+        lutProblem = nil
+        change {
+            $0.lut = name
+            if !name.isEmpty { $0[TT_FINISH] = 1 }
+        }
+    }
+
+    /// From a file. The app keeps its own copy, so the file may be moved after that.
+    func addLUT(_ file: URL) {
+        guard let id = opened?.id else { return }
+        lutProblem = nil
+        let engine = engine
+        Task { [weak self] in
+            // a large one takes a moment
+            let (name, problem) = await Task.detached { engine.addLUT(file.path) }.value
+            guard let self, opened?.id == id else { return }
+            if let problem { lutProblem = "“\(file.lastPathComponent)”: \(problem)" } else { useLUT(name) }
+            checkLUT()
+        }
+    }
+
+    var luts: [String] { engine.luts }
+
+    static func title(ofLUT name: String) -> String {
+        ((name as NSString).lastPathComponent as NSString).deletingPathExtension
+    }
+
+    private func checkLUT() {
+        let missing = !adjust.lut.isEmpty && !engine.hasLUT(adjust.lut)
+        if missing != isLUTMissing { isLUTMissing = missing }
+    }
+
     // MARK: speed
 
     /// The control the mouse is over will probably move next.
@@ -696,10 +744,12 @@ extension Editor.Panel {
         switch self {
         case .whiteBalance: TT_WHITE_BALANCE
         case .light: TT_LIGHT
+        case .presence: TT_PRESENCE
         case .toneCurves: TT_TONE_CURVES
         case .color: TT_COLOR
         case .colorCurves: TT_COLOR_CURVES
         case .pointColor: TT_POINT_COLOR
+        case .finish: TT_FINISH
         }
     }
 
@@ -708,9 +758,12 @@ extension Editor.Panel {
         switch self {
         case .whiteBalance: [TT_WHITE_CHOSEN, TT_TEMPERATURE, TT_TINT]
         case .light: [TT_EXPOSURE, TT_HIGHLIGHTS, TT_SHADOWS, TT_WHITES, TT_BLACKS]
+        case .presence: [TT_TEXTURE, TT_CLARITY, TT_DEHAZE]
         case .toneCurves: [TT_PRESERVE_COLOR]
         case .colorCurves: [TT_SOFTNESS]
         case .pointColor: []
+        case .finish: [TT_NOISE, TT_NOISE_BRIGHTNESS, TT_NOISE_COLOR, TT_SHARPNESS, TT_SHARP_RADIUS, TT_SHARP_THRESHOLD, TT_LUT_STRENGTH,
+                       TT_GRAIN, TT_GRAIN_SIZE, TT_VIGNETTE, TT_VIGNETTE_SIZE, TT_VIGNETTE_SOFTNESS]
         case .color: Wheel.allCases.flatMap { [$0.hue, $0.strength, $0.brightness] }
             + [TT_VIBRANCE, TT_SATURATION, TT_MIDDLE, TT_SHADOWS_REACH, TT_HIGHS_REACH, TT_GRAY_RED, TT_GRAY_GREEN, TT_GRAY_BLUE]
         }
