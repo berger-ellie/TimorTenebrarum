@@ -133,9 +133,13 @@ if [[ -e $to && $(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" $to/Con
 fi
 library="$HOME/Library/Application Support/Timor"
 if [[ -f $library/library.db ]]; then # as it was before the newer version has it
-  mkdir -p $library/before; cp -c $library/library.db $library/before/library-$(date +%Y%m%d-%H%M%S).db
+  before=$library/before/$(date +%Y%m%d-%H%M%S); mkdir -p $before/config
+  cp -c $library/library.db*(N) $library/*.json(N) $before/
+  cp -c $library/config/*.db*(N.) $before/config/ 2>/dev/null || true
+  echo "a copy of the library is in $before"
 fi
 new=/Applications/.Timor.new.app
 rm -rf $new; cp -cR $app $new
-rm -rf $to; mv $new $to
+[[ -e $to ]] && { mv $to $out/package/Timor.before.app 2>/dev/null || { rm -rf $new; echo "macOS doesn't let $to be replaced"; exit 1 } }
+mv $new $to; rm -rf $out/package/Timor.before.app
 echo "installed $to"
