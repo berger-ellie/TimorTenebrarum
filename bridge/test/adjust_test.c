@@ -277,6 +277,12 @@ static void random_values(tt_adjust *a, const unsigned seed)
   a->values[TT_GRAY_LAST] = seed % 2;
   a->values[TT_TURN] = seed % 8;
   a->values[TT_CROP_SHAPE] = seed % 4;
+  // ordinary shapes, not strips, so that most of the photo is there to be compared
+  a->values[TT_SHAPE_WIDTH] = 2 + seed % 3;
+  a->values[TT_SHAPE_HEIGHT] = 3;
+  a->values[TT_CROP_ASPECT] = 0.6f + 0.3f * (seed % 5);
+  a->values[TT_CROP_SIZE] = 0.7f + 0.1f * (seed % 4);
+  a->values[TT_STRAIGHTEN] /= 5; // and at most 9 degrees
   a->values[TT_LENS_FOCAL] = 0; // for a lens that was chosen
   a->values[TT_PRESERVE_COLOR] = seed / 2 % 3;
   a->values[TT_SOFTNESS] = seed % 4 ? 25 * (seed % 4) : 0;

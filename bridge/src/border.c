@@ -20,13 +20,23 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* darktable drops what is left of a pixel, and 2048 / width * width may be a hair less than
- * 2048. So little more makes the size the one that was asked for, and changes no color. */
-#define EXTRA 1e-6
+#define SAME 1e-6 // of a pixel
 #define WIDEST 10.0 // times as long as high
 
 static double _least(const double a, const double b) { return a < b ? a : b; }
 static double _most(const double a, const double b) { return a > b ? a : b; }
+
+/* darktable drops what is left of a pixel, and 2048 / width * width may be a hair less than
+ * 2048. Only then the scale gets larger, and by as little as there is: where the photo's
+ * size is a simple multiple of the picture's, places lie right between two pixels, and any
+ * more would take the other one there than darktable-cli does. */
+static double _whole(double scale, const double side)
+{
+  const double pixels = round(scale * side);
+  if(fabs(scale * side - pixels) < SAME)
+    while(floor(scale * side) < pixels) scale = nextafter(scale, INFINITY);
+  return scale;
+}
 
 tt_layout tt_lay_out(const tt_recipe *r, const int32_t width, const int32_t height)
 {
@@ -73,21 +83,22 @@ tt_layout tt_lay_out(const tt_recipe *r, const int32_t width, const int32_t heig
   }
   if(scale != 1.0)
   {
-    if(shape > 0.0) l.scale = _least((l.width - both + EXTRA) / w, (l.height - both + EXTRA) / h);
+    if(shape > 0.0) l.scale = _least((l.width - both) / w, (l.height - both) / h);
     else switch(r->size)
     {
-      case TT_LONG_EDGE:  l.scale = (_most(r->width - both, 1.0) + EXTRA) / _most(w, h); break;
-      case TT_SHORT_EDGE: l.scale = (_most(r->width - both, 1.0) + EXTRA) / _least(w, h); break;
-      case TT_FIT_WITHIN: l.scale = _least((_most(box_w - both, 1.0) + EXTRA) / w, (_most(box_h - both, 1.0) + EXTRA) / h); break;
-      default: l.scale = scale + EXTRA / _most(w, h); break;
+      case TT_LONG_EDGE:  l.scale = _most(r->width - both, 1.0) / _most(w, h); break;
+      case TT_SHORT_EDGE: l.scale = _most(r->width - both, 1.0) / _least(w, h); break;
+      case TT_FIT_WITHIN: l.scale = _least(_most(box_w - both, 1.0) / w, _most(box_h - both, 1.0) / h); break;
+      default: l.scale = scale; break;
     }
-    l.scale = _most(l.scale, (1.0 + EXTRA) / _least(w, h)); // at least a pixel
+    l.scale = _most(l.scale, 1.0 / _least(w, h)); // at least a pixel
+    l.scale = _whole(_whole(l.scale, w), h);
     if(scale < 1.0) l.scale = _least(l.scale, 1.0);
   }
   if(shape <= 0.0)
   {
-    l.width = (int32_t)(l.scale * w + both);
-    l.height = (int32_t)(l.scale * h + both);
+    l.width = (int32_t)(floor(l.scale * w) + both);
+    l.height = (int32_t)(floor(l.scale * h) + both);
   }
   return l;
 }
