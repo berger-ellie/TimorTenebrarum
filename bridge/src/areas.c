@@ -794,6 +794,28 @@ static void _effective(const areas_t *s, const tt_area *a, tt_adjust *v)
   adjust_effective(s->adjust, &adjust, v);
 }
 
+void areas_drop_forms(GList **forms)
+{
+  GList *old = NULL;
+  for(GList *l = *forms; l;)
+  {
+    GList *next = g_list_next(l);
+    if(IS_OURS(((dt_masks_form_t *)l->data)->formid))
+    {
+      *forms = g_list_remove_link(*forms, l);
+      old = g_list_concat(l, old);
+    }
+    l = next;
+  }
+  g_list_free_full(old, (GDestroyNotify)dt_masks_free_form);
+}
+
+void areas_forms_range(int *first, int *last)
+{
+  *first = FORMS;
+  *last = RETOUCH + TT_SPOTS;
+}
+
 /* The forms of all areas and of what is retouched in the place of those from before. Returns
  * a bit for each area whose mask is another one now, and the first bit for the retouching. */
 static uint32_t _replace_forms(areas_t *s, GList *forms)
@@ -804,20 +826,9 @@ static uint32_t _replace_forms(areas_t *s, GList *forms)
     if(_hash(dev->forms, FORMS_OF(id) + GROUP) != _hash(forms, FORMS_OF(id) + GROUP)
        || _hash(dev->forms, FORMS_OF(id) + HUES_GROUP) != _hash(forms, FORMS_OF(id) + HUES_GROUP)) changed |= 1u << id;
   dt_pthread_mutex_lock(&dev->history_mutex);
-  GList *old = NULL;
-  for(GList *l = dev->forms; l;)
-  {
-    GList *next = g_list_next(l);
-    if(IS_OURS(((dt_masks_form_t *)l->data)->formid))
-    {
-      dev->forms = g_list_remove_link(dev->forms, l);
-      old = g_list_concat(l, old);
-    }
-    l = next;
-  }
+  areas_drop_forms(&dev->forms);
   dev->forms = g_list_concat(dev->forms, forms);
   dt_pthread_mutex_unlock(&dev->history_mutex);
-  g_list_free_full(old, (GDestroyNotify)dt_masks_free_form);
   return changed;
 }
 

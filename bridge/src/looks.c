@@ -10,6 +10,7 @@
 
 #include "looks.h"
 #include "adjust.h"
+#include "areas.h"
 #include "library.h"
 
 #include "common/darktable.h"
@@ -194,4 +195,56 @@ void looks_correct_unchanged(void)
   }
   _do("RELEASE timor_lenses", 0, 0, 0);
   _do("DROP TABLE IF EXISTS memory.unchanged", 0, 0, 0);
+}
+
+void looks_correct_areas(void)
+{
+  adjust_begin_library();
+  _do("CREATE TABLE IF NOT EXISTS main.timor_done (what TEXT PRIMARY KEY)", 0, 0, 0);
+  int first, last;
+  areas_forms_range(&first, &last);
+  gboolean good = _do("SAVEPOINT timor_areas", 0, 0, 0);
+  _do("INSERT OR IGNORE INTO main.timor_done VALUES ('areas')", 0, 0, 0);
+  if(good && sqlite3_changes(_db()))
+  {
+    // nothing that belongs to an area is the engine's own, so the user's part begins there at the latest
+    good = _do("CREATE TABLE memory.mixed AS SELECT imgid, MIN(num) AS first FROM main.history AS h"
+               " WHERE (multi_priority > 0 AND multi_name LIKE 'area %') OR operation = 'retouch' GROUP BY imgid"
+               " HAVING first < IFNULL((SELECT basis FROM main.timor_edits AS e WHERE e.imgid = h.imgid), 1000000)", 0, 0, 0)
+      && _do("INSERT OR REPLACE INTO main.timor_edits (imgid, basis, controls) SELECT imgid, first,"
+             " IFNULL((SELECT controls FROM main.timor_edits AS e WHERE e.imgid = m.imgid), '') FROM memory.mixed AS m", 0, 0, 0)
+      && _do("CREATE TABLE IF NOT EXISTS main.timor_again (imgid INTEGER PRIMARY KEY)", 0, 0, 0)
+      && _do("INSERT OR IGNORE INTO main.timor_again SELECT imgid FROM memory.mixed", 0, 0, 0)
+      // and those with masks that nothing uses any more, as they count as edited
+      && _do("INSERT OR IGNORE INTO main.timor_again SELECT imgid FROM main.masks_history AS k WHERE formid BETWEEN ?1 AND ?2"
+             " AND NOT EXISTS (SELECT 1 FROM main.history AS h WHERE h.imgid = k.imgid"
+             "                 AND ((multi_priority > 0 AND multi_name LIKE 'area %') OR operation = 'retouch'))", first, last, 0);
+    if(!good) _do("ROLLBACK TO timor_areas", 0, 0, 0); // and the next start tries again
+  }
+  _do("RELEASE timor_areas", 0, 0, 0);
+  _do("DROP TABLE IF EXISTS memory.mixed", 0, 0, 0);
+}
+
+dt_imgid_t *looks_again(int *count)
+{
+  GArray *all = g_array_new(FALSE, FALSE, sizeof(dt_imgid_t));
+  sqlite3_stmt *stmt = NULL;
+  // there is no such table in a library that never needed it
+  if(sqlite3_prepare_v2(_db(), "SELECT imgid FROM main.timor_again WHERE imgid IN (SELECT id FROM main.images)",
+                        -1, &stmt, NULL) == SQLITE_OK)
+    while(sqlite3_step(stmt) == SQLITE_ROW)
+    {
+      const dt_imgid_t id = sqlite3_column_int(stmt, 0);
+      g_array_append_val(all, id);
+    }
+  sqlite3_finalize(stmt);
+  *count = all->len;
+  return (dt_imgid_t *)g_array_free(all, FALSE);
+}
+
+void looks_stored_again(const dt_imgid_t id)
+{
+  library_lock_database();
+  _do("DELETE FROM main.timor_again WHERE imgid = ?1", id, 0, 0);
+  library_unlock_database();
 }

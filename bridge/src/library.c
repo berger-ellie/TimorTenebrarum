@@ -1063,6 +1063,7 @@ const char *library_begin(library_t *l)
                       "PRAGMA data.journal_mode = WAL; PRAGMA data.synchronous = NORMAL",
                NULL, NULL, NULL);
   looks_correct_unchanged();
+  looks_correct_areas();
   l->busy = l->running = TRUE;
   dt_pthread_create(&l->thread, _run, l);
   return NULL;

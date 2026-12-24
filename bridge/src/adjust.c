@@ -1932,6 +1932,7 @@ adjust_t *adjust_begin(dt_develop_t *dev)
   char *text = _stored_text(image->id, &basis);
   a->basis = CLAMP(basis, 0, a->basis);
 
+  for(GList *l = dev->history; l; l = g_list_next(l)) areas_drop_forms(&((dt_dev_history_item_t *)l->data)->forms);
   // the modules as darktable has set them, without the user's changes
   for(GList *l = g_list_nth(dev->history, a->basis); l;)
   {
@@ -2088,6 +2089,10 @@ const char *adjust_store(adjust_t *a, const tt_adjust *values, const areas_list_
     if(k < a->basis || _is_change(a, l->data)) kept = g_list_prepend(kept, l->data);
   kept = g_list_reverse(kept);
   const int length = g_list_length(kept);
+  // an area that is switched off has a mask too, but nothing in the photo uses it
+  gboolean masked = FALSE;
+  for(GList *l = g_list_nth(kept, a->basis); l && !masked; l = g_list_next(l))
+    masked = _known(a, ((dt_dev_history_item_t *)l->data)->module) < 0;
   GList *order = _order_for(a, kept), *whole_order = dev->iop_order_list;
   // for HDR the tone curves look different to darktable, but the photo's own are for
   // white at 1
@@ -2117,7 +2122,7 @@ const char *adjust_store(adjust_t *a, const tt_adjust *values, const areas_list_
   // darktable takes the masks from the last entry that has any
   dt_dev_history_item_t *last = kept ? g_list_last(kept)->data : NULL;
   GList *own_forms = last ? last->forms : NULL;
-  if(last && areas_use_forms(a->areas)) last->forms = dev->forms;
+  if(last && masked && areas_use_forms(a->areas)) last->forms = dev->forms;
 
   library_lock_database();
   dt_database_start_transaction(darktable.db);
@@ -2128,9 +2133,11 @@ const char *adjust_store(adjust_t *a, const tt_adjust *values, const areas_list_
   dev->history = all;
   dev->history_end = end;
   dev->iop_order_list = whole_order;
-  sqlite3_stmt *stmt = _query(text[0] ? "INSERT OR REPLACE INTO " TABLE " (imgid, basis, controls) VALUES (?1, ?2, ?3)"
-                                      : "DELETE FROM " TABLE " WHERE imgid = ?1", id);
-  if(stmt && text[0])
+  // also with nothing but areas: without this, the next one to open the photo takes them for the engine's own
+  const gboolean any = text[0] || length > a->basis;
+  sqlite3_stmt *stmt = _query(any ? "INSERT OR REPLACE INTO " TABLE " (imgid, basis, controls) VALUES (?1, ?2, ?3)"
+                                  : "DELETE FROM " TABLE " WHERE imgid = ?1", id);
+  if(stmt && any)
   {
     sqlite3_bind_int(stmt, 2, a->basis);
     sqlite3_bind_text(stmt, 3, text, -1, SQLITE_STATIC);

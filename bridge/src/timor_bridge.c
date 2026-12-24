@@ -278,6 +278,8 @@ struct tt_engine
   gboolean close;
   GQueue *files; // what to save, in order: "e" or "s" and the path
   GQueue *pastings; // _pasting_t, in order
+  dt_imgid_t *again; // photos to be stored again, see looks_correct_areas()
+  int again_count;
   gboolean stop_pasting;
   int32_t steps; // how many there were
   GQueue *works; // of engine_between()
@@ -1711,6 +1713,53 @@ static void _set_open(tt_engine *e, const tt_adjust *values)
   _write_history(e);
 }
 
+/* a photo that is not the open one, to change its adjustments */
+static dt_develop_t *_borrow(tt_engine *e, const dt_imgid_t id, adjust_t **adjust)
+{
+  dt_develop_t *dev = _load_dev(e, id);
+  if(dev) *adjust = adjust_begin(dev);
+  return dev;
+}
+
+static void _give_back(tt_engine *e, dt_develop_t *dev, adjust_t *adjust)
+{
+  const dt_imgid_t id = dev->image_storage.id;
+  darktable.develop = e->dev ? e->dev : e->own_dev;
+  adjust_end(adjust);
+  dt_dev_cleanup(dev);
+  g_free(dev);
+  dt_mipmap_cache_evict_at_size(id, DT_MIPMAP_FULL);
+}
+
+/* The photo's adjustments and areas as they are, stored in the way that they are now; called without
+ * the lock. If its file can't be read, the next start tries again. */
+static void _store_again(tt_engine *e, const dt_imgid_t id)
+{
+  if(e->dev && id == e->imgid)
+  {
+    e->unwritten = TRUE;
+    _write_history(e);
+    if(!e->unwritten) looks_stored_again(id);
+    return;
+  }
+  library_rest(e->library);
+  adjust_t *adjust;
+  dt_develop_t *dev = _borrow(e, id, &adjust);
+  if(!dev) return;
+  const tt_adjust values = *adjust_stored(adjust);
+  areas_list_t *areas = areas_copy(areas_stored(adjust_areas(adjust)));
+  gboolean edited = FALSE;
+  adjust_apply(adjust, &values, areas);
+  adjust_refine(adjust, TRUE);
+  const char *problem = adjust_store(adjust, &values, areas, &edited);
+  areas_free(areas);
+  _give_back(e, dev, adjust);
+  if(problem) return;
+  looks_stored_again(id);
+  dt_mipmap_cache_remove(id);
+  if(e->callbacks.adjusted) e->callbacks.adjusted(e->context, id, edited, NULL);
+}
+
 static const char *_paste_into(tt_engine *e, const _pasting_t *p, const dt_imgid_t id, gboolean *changed)
 {
   *changed = FALSE;
@@ -1732,11 +1781,11 @@ static const char *_paste_into(tt_engine *e, const _pasting_t *p, const dt_imgid
     return NULL;
   }
 
-  dt_develop_t *dev = _load_dev(e, id);
+  adjust_t *adjust;
+  dt_develop_t *dev = _borrow(e, id, &adjust);
   const char *problem = dev ? NULL : NOT_READ;
   if(dev)
   {
-    adjust_t *adjust = adjust_begin(dev);
     const tt_adjust now = *adjust_stored(adjust);
     tt_adjust to;
     // an area belongs to its photo: it stays
@@ -1760,13 +1809,10 @@ static const char *_paste_into(tt_engine *e, const _pasting_t *p, const dt_imgid
         if(e->callbacks.adjusted) e->callbacks.adjusted(e->context, id, edited, NULL);
       }
     }
-    darktable.develop = e->dev ? e->dev : e->own_dev;
     areas_free(areas);
-    adjust_end(adjust);
-    dt_dev_cleanup(dev);
-    g_free(dev);
+    _give_back(e, dev, adjust);
   }
-  dt_mipmap_cache_evict_at_size(id, DT_MIPMAP_FULL);
+  else dt_mipmap_cache_evict_at_size(id, DT_MIPMAP_FULL);
   return problem;
 }
 
@@ -1930,6 +1976,12 @@ static void *_run(void *data)
   pthread_setname_np("timor engine");
   pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
   const char *error = _start_darktable(e);
+  int count = 0;
+  dt_imgid_t *again = error ? NULL : looks_again(&count);
+  pthread_mutex_lock(&e->lock);
+  e->again = again;
+  e->again_count = count;
+  pthread_mutex_unlock(&e->lock);
   if(e->callbacks.started) e->callbacks.started(e->context, error);
 
   pthread_mutex_lock(&e->lock);
@@ -2021,6 +2073,13 @@ static void *_run(void *data)
     {
       pthread_mutex_unlock(&e->lock);
       _paste_next(e);
+      pthread_mutex_lock(&e->lock);
+    }
+    else if(e->again_count && !e->dragging)
+    {
+      const dt_imgid_t id = e->again[--e->again_count];
+      pthread_mutex_unlock(&e->lock);
+      _store_again(e, id);
       pthread_mutex_lock(&e->lock);
     }
     else if(!g_queue_is_empty(e->files))
@@ -2186,6 +2245,7 @@ void tt_stop(tt_engine *e)
   g_free(e->open_path);
   g_queue_free_full(e->files, g_free);
   g_queue_free_full(e->pastings, _pasting_free);
+  g_free(e->again);
   g_queue_free_full(e->works, g_free);
   g_free(e->clicks);
   g_array_free(e->changes, TRUE);
@@ -2712,7 +2772,7 @@ void tt_wait(tt_engine *e)
 {
   pthread_mutex_lock(&e->lock);
   while(!e->over && (e->busy || _leaving(e) || !g_queue_is_empty(e->files) || !g_queue_is_empty(e->works)
-                     || (!g_queue_is_empty(e->pastings) && !e->dragging)
+                     || ((!g_queue_is_empty(e->pastings) || e->again_count) && !e->dragging)
                      || (e->unstored && !e->dragging) || ((e->find_white || e->find_upright) && e->dev)
                      || (e->find_color && e->dev) || (e->clicks && e->dev) || _curve_waits(e) || _mask_waits(e, FALSE) || _small_mask_waits(e)
                      || (e->scopes_due && e->scopes_kinds && !e->dragging)

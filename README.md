@@ -329,6 +329,11 @@ same however much was painted, and is the same in the export. All places are kep
 recorded; areas stay on their things if the photo is cropped or straightened later. Areas and spots are lines of text in a table
 of the app's library (`timor_areas`), and in the export queue they are in a file next to the frozen edits.
 
+`timor_edits` has a row for each photo that has areas, spots or changes in Adjust. It says how many entries of the photo's
+history darktable made by itself; all others are made anew when the photo is opened. Until December 2026 a photo with nothing
+but areas had no row, so areas that were switched off or deleted came back. Such photos are repaired once, at the first start
+(`looks_correct_areas()`).
+
 Objects are found by "Segment Anything 2.1", a model that runs on this Mac and that darktable uses, too (`objects.c`). It looks at the
 photo once, when Object is chosen. That takes about a second and 2 GB of memory on the CPU of an M4, where Apple's CoreML
 took 5 to 15 seconds and 8 GB. What it finds is kept as a picture with the area, so neither opening the photo again nor an
@@ -585,7 +590,7 @@ objects. The program's own text lists its suites. `stored` makes up areas from a
 
 ```sh
 $BUILD_DIR/areas_test $ENGINE_PREFIX $BUILD_DIR/test-data work-folder \
-  masks ranges same photo.nef stored 1 photo.nef places photo.nef framed photo.nef retouch spots photo.nef \
+  masks ranges same photo.nef stored 1 photo.nef places photo.nef framed photo.nef alone photo.nef retouch spots photo.nef \
   paste photo.nef other.nef objects speed photo.nef
 ```
 

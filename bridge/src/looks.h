@@ -35,4 +35,12 @@ gboolean looks_edited(dt_imgid_t id);
  * never changed, get it as new ones do. Before any photo is loaded. */
 void looks_correct_unchanged(void);
 
+/* Once for each library: photos with areas or spots, but without anything changed in Adjust, had no
+ * note of where the user's part of their history begins. Before any photo is loaded. */
+void looks_correct_areas(void);
+/* Those photos: they have to be stored again, as their history may have areas that were switched off
+ * or taken away. g_free() them. */
+dt_imgid_t *looks_again(int *count);
+void looks_stored_again(dt_imgid_t id);
+
 #endif

@@ -62,6 +62,10 @@ gboolean areas_store(areas_t *s, const areas_list_t *list);
 char *areas_text(dt_imgid_t id);
 gboolean areas_set_text(dt_imgid_t id, const char *text);
 gboolean areas_use_forms(const areas_t *s);
+/* Without the masks of areas and spots in it: they are made anew. */
+void areas_drop_forms(GList **forms);
+/* The numbers of these masks in darktable's tables. */
+void areas_forms_range(int *first, int *last);
 /* What a module needs in the library, if that is something else than in the view, or NULL. */
 void *areas_stored_params(const areas_t *s, const areas_list_t *list, dt_iop_module_t *m);
 
