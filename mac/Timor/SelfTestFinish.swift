@@ -86,16 +86,19 @@ extension SelfTest {
     private func filming() async {
         editor.openPanels = [.light, .finish]
         editor.openDetails = [.film]
-        editor.change { $0[TT_CONTRAST] = 30 }
+        editor.change { $0[TT_CONTRAST] = 30; $0[TT_GRAIN] = 40 }
         await settle(); _ = await ready()
         let before = await brightnessOfColors()
-        check("Contrast can be moved", track("Contrast")?.isEnabled == true)
+        check("Contrast and Grain can be moved", track("Contrast")?.isEnabled == true && track("Grain: amount")?.isEnabled == true)
+        await showGrain("grain")
         guard let film = editor.films.first(where: { !$0.isSlide && !$0.isGray }), let slide = editor.films.first(where: \.isSlide) else { return check("films", false) }
         editor.useFilm(film); await settle(); _ = await ready(8)
         guard let paper = editor.papers.first(where: { $0.id != editor.usualPaper?.id }) else { return check("papers", false) }
         let printed = await brightnessOfColors()
         check("\(film.name) on \(editor.paper?.name ?? "nothing"): red \(text(printed.x / before.x, 2)), blue \(text(printed.z / before.z, 2)) times", printed != before)
         check("Contrast is off, with its value", track("Contrast")?.isEnabled == false && editor.adjust[TT_CONTRAST] == 30)
+        check("Grain is, too", track("Grain: amount")?.isEnabled == false && track("Grain: size")?.isEnabled == false && editor.adjust[TT_GRAIN] == 40)
+        await showGrain("grain-with-film")
         await pictureIfAsked("film")
         editor.usePaper(paper); await settle(); _ = await ready(8)
         check("another paper looks different", await brightnessOfColors() != printed)
@@ -114,7 +117,8 @@ extension SelfTest {
         editor.change { $0[TT_HDR] = 0 }
         editor.useFilm(nil); await settle(); _ = await ready(8)
         let after = await brightnessOfColors()
-        check("None: the photo is as it was before", after == before && track("Contrast")?.isEnabled == true && editor.adjust[TT_CONTRAST] == 30)
+        check("None: the photo is as it was before", after == before && track("Contrast")?.isEnabled == true && track("Grain: amount")?.isEnabled == true
+              && editor.adjust[TT_CONTRAST] == 30 && editor.adjust[TT_GRAIN] == 40)
         // what a drag feels like with one
         editor.useFilm(film); await settle(); _ = await ready(8)
         for (name, control) in [("Exposure", TT_EXPOSURE), ("Print brightness", TT_PRINT_BRIGHTNESS), ("Light on the film", TT_FILM_EXPOSURE)] {
@@ -126,6 +130,13 @@ extension SelfTest {
             say("  with a film, \(name): \(spread(times)); engine \(spread(rendering))" + (missing > 0 ? ", \(missing) not shown" : ""))
         }
         editor.openDetails = []
+    }
+
+    private func showGrain(_ name: String) async {
+        guard options["--pictures"] != nil, let grain = track("Vignette: softness"), let top = track("Exposure") else { return }
+        grain.scrollToVisible(grain.bounds); await pause(0.3)
+        await picture(name)
+        top.scrollToVisible(top.bounds); await pause(0.3)
     }
 
     /// Mouse to screen for the sliders of the two panels.
