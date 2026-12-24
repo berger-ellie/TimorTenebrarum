@@ -37,6 +37,7 @@ static char names[MAX][256];
 static int added_count, steps, finished, mark_first, stop_after, unsaved, pictures, full_pictures, full_width, warnings;
 static tt_import_step last;
 static char problems[4096];
+static tt_photo opened;
 static int may_have_marks;
 
 #define CHECK(what, ...)                                                \
@@ -65,6 +66,7 @@ static void on_started(void *c, const char *error)
 static void on_opened(void *c, const tt_photo *photo, const char *error)
 {
   if(error) snprintf(trouble, sizeof(trouble), "%s", error);
+  if(photo) opened = *photo; // without the strings and areas, which are gone after this
 }
 
 static void on_frame(void *c, tt_frame *frame)
@@ -322,7 +324,11 @@ static void edit(const char *folder, const char *output)
     tt_wait(engine);
     CHECK(tt_get(engine, "exposure", "exposure", &value) && value < 1.5,
           "%s opens with exposure %.2f, as in its sidecar", name_of(items[k].path), value);
-    CHECK(tt_set(engine, "exposure", "exposure", 1.25), "%s", name_of(items[k].path));
+    // the way the app changes a photo
+    CHECK(opened.id == items[k].marks.id, "%s", name_of(items[k].path));
+    tt_adjust adjust = opened.start;
+    adjust.values[TT_EXPOSURE] = 1.25f;
+    CHECK(tt_set_adjust(engine, items[k].marks.id, &adjust), "%s", name_of(items[k].path));
   }
   snprintf(path, sizeof(path), "%s/edited.jpg", output);
   tt_export(engine, path);
@@ -336,7 +342,6 @@ static void edit(const char *folder, const char *output)
 static void restarted(const char *folder)
 {
   int32_t n, changed;
-  double value = -1;
   check_marks("after a restart");
   tt_item *items = library(&n);
   CHECK(!tt_undo(engine, &changed));
@@ -347,7 +352,7 @@ static void restarted(const char *folder)
   }
   tt_open(engine, items[0].path);
   tt_wait(engine);
-  CHECK(tt_get(engine, "exposure", "exposure", &value) && value == 1.25, "exposure %.2f", value);
+  CHECK(opened.id == items[0].marks.id && opened.adjust.values[TT_EXPOSURE] == 1.25f, "Exposure %.2f", opened.adjust.values[TT_EXPOSURE]);
   // the first one was closed right after its change, before a picture was made
   tt_items_free(items, n);
 }
