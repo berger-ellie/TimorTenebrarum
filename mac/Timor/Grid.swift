@@ -19,6 +19,8 @@ final class GridView: NSView {
     private var spare: [Cell] = []
     private var columns = 1, cellSize = NSSize(width: 200, height: 180)
     private var lastTop = 0.0
+    /// What the window begins with: the first photo of that row, and how much of the row is scrolled away.
+    private var top = (place: 0, part: 0.0), keepsTop = false
 
     private static let smallest = 190.0, gap = 10.0, margin = 14.0
 
@@ -41,8 +43,11 @@ final class GridView: NSView {
         scroll.scrollerStyle = .overlay
         scroll.documentView = self
         scroll.contentView.postsBoundsChangedNotifications = true
+        scroll.contentView.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled),
                                                name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        NotificationCenter.default.addObserver(self, selector: #selector(resized),
+                                               name: NSView.frameDidChangeNotification, object: scroll.contentView)
         return scroll
     }
 
@@ -57,7 +62,16 @@ final class GridView: NSView {
     override func setFrameSize(_ size: NSSize) {
         let old = frame.width
         super.setFrameSize(size)
-        if size.width != old { measure(); arrange() }
+        guard size.width != old else { return }
+        // the photo at the top stays there, although it is in another row now
+        keepsTop = true
+        measure()
+        if top.place > 0 || top.part > 0 {
+            let y = Self.margin + (Double(top.place / columns) + top.part) * rowHeight
+            scroll(NSPoint(x: 0, y: max(0, min(y, frame.height - visible.height))))
+        }
+        keepsTop = false
+        arrange()
     }
 
     override func viewDidMoveToWindow() {
@@ -93,9 +107,18 @@ final class GridView: NSView {
         return min(first, library.shown.count)..<min(end, library.shown.count)
     }
 
-    @objc private func scrolled() { arrange() }
+    @objc private func scrolled() {
+        if !keepsTop {
+            let rows = max(0, (visible.minY - Self.margin) / rowHeight), row = rows.rounded(.down)
+            top = (Int(row) * columns, rows - row)
+        }
+        arrange()
+    }
 
-    /// Views for the photos on screen, and a list of the pictures to load.
+    /// The window can also become only taller.
+    @objc private func resized() { measure(); arrange() }
+
+    /// Views for the photos on screen, each in its place, and a list of the pictures to load.
     private func arrange() {
         guard window != nil else { return }
         let area = visible, onScreen = places(in: area)
@@ -106,10 +129,15 @@ final class GridView: NSView {
             cell.isHidden = true
             spare.append(cell)
         }
-        for place in onScreen where cells[place] == nil {
+        for place in onScreen {
+            let origin = box(place).origin
+            if let cell = cells[place] { // with more columns it is somewhere else
+                if cell.frame.origin != origin { cell.setFrameOrigin(origin) }
+                continue
+            }
             let cell = spare.popLast() ?? newCell()
             cells[place] = cell
-            cell.setFrameOrigin(box(place).origin)
+            cell.setFrameOrigin(origin)
             show(place, in: cell)
             cell.isHidden = false
         }
@@ -189,6 +217,11 @@ final class GridView: NSView {
         cells.values.filter { !$0.hasPicture }.count
     }
     var onScreen: Int { cells.count }
+    /// Where the photos on screen are, in their order, and which should be there.
+    var boxesOnScreen: [(photo: Int32, box: NSRect)] {
+        cells.sorted { $0.key < $1.key }.compactMap { cell in cell.value.photo.map { ($0.id, cell.value.frame) } }
+    }
+    var wantedOnScreen: [Int32] { places(in: visible).map { library.photo(at: $0).id } }
     var namesOnScreen: Set<String> { Set(cells.values.compactMap(\.nameOnScreen)) }
     var cellForTest: Cell? { library.current.flatMap { library.place(of: $0.id) }.flatMap { cells[$0] } }
 

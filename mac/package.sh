@@ -3,7 +3,8 @@
 # and the model for objects are inside, so the folders they were built in can change or go.
 # Build the bridge and the app first (bridge/build.sh, RELEASE=1 mac/build.sh).
 #   package.sh           makes BUILD_DIR/package/Timor.app
-#   package.sh install   and puts it into /Applications, in place of an older one
+#   package.sh install   and puts it into /Applications, in place of an older one; while that
+#                        is open, it waits
 #   ENGINE_PREFIX  where the patched darktable is installed
 #   DEPS_PREFIX    where its libraries are (the conda environment)
 #   BUILD_DIR      where Timor.app was built (default: build/ in this repository)
@@ -130,9 +131,13 @@ echo "built $app"
 
 [[ $1 == install ]] || exit 0
 to=/Applications/Timor.app
-if pgrep -f "^$to/Contents/MacOS/" > /dev/null; then echo "$to is open: quit it first"; exit 1; fi
 if [[ -e $to && $(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" $to/Contents/Info.plist 2>/dev/null) != $id ]]; then
   echo "$to is something else, so it stays"; exit 1
+fi
+is_open() { pgrep -f "^$to/Contents/MacOS/" > /dev/null }
+if is_open; then
+  echo "Timor is open: the new version takes its place as soon as you quit it"
+  while is_open; do sleep 1; done
 fi
 library="$HOME/Library/Application Support/Timor"
 if [[ -f $library/library.db ]]; then # as it was before the newer version has it

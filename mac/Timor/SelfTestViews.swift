@@ -75,6 +75,61 @@ extension SelfTest {
         await settle()
     }
 
+    // MARK: the window gets another size
+
+    /// Whether every photo that should be on screen is there, one after the other in full rows and none over another.
+    private var isInOrder: Bool {
+        let there = grid.boxesOnScreen
+        guard there.map(\.photo) == grid.wantedOnScreen, let right = there.map(\.box.maxX).max() else { return false }
+        return right <= grid.bounds.width && right > grid.bounds.width - 40 && zip(there, there.dropFirst()).allSatisfy { one, next in
+            next.box.minY == one.box.minY ? next.box.minX >= one.box.maxX : next.box.minY >= one.box.maxY && next.box.minX <= one.box.minX
+        }
+    }
+
+    private var firstRow: [Int32] {
+        let there = grid.boxesOnScreen
+        return there.filter { $0.box.minY == there[0].box.minY }.map(\.photo)
+    }
+
+    /// A window as people have it, before an import.
+    func makeSmall() async {
+        let least = window.contentMinSize
+        window.setContentSize(NSSize(width: least.width + 200, height: least.height + 100)); await pause(0.4)
+    }
+
+    /// As with a double click on the title.
+    func maximize(while what: String) async {
+        let before = firstRow.count
+        window.zoom(nil); await pause(0.8)
+        check("made larger \(what), \(before) and then \(firstRow.count) photos in a row: each is in its place", isInOrder && firstRow.count > before)
+    }
+
+    func resizing() async {
+        await prepare()
+        guard let screen = window.screen?.visibleFrame, library.shown.count >= 100 else { return check("100 photos and a screen for other sizes", false) }
+        let old = window.frame
+        await makeSmall()
+        let small = window.frame.size, narrow = window.frameRect(forContentRect: NSRect(origin: .zero, size: window.contentMinSize)).size
+        func size(_ new: NSSize) async {
+            window.setFrame(NSRect(x: screen.minX, y: screen.maxY - new.height, width: new.width, height: new.height), display: true)
+            await pause(0.5)
+        }
+        grid.scroll(NSPoint(x: 0, y: grid.frame.height / 3)); await pause(0.4)
+        check("a small window, \(firstRow.count) in a row", isInOrder)
+        let first = firstRow[0]
+        for (name, new) in [("only taller", NSSize(width: small.width, height: screen.height)), ("maximized", screen.size), ("as narrow as it can be", narrow),
+                            ("only wider", NSSize(width: screen.width, height: narrow.height)), ("small again", small)] {
+            await size(new)
+            check("\(name), \(firstRow.count) in a row: each photo is in its place, and the one at the top stays there", isInOrder && firstRow.contains(first))
+        }
+        library.select(library.photo(at: library.shown.count / 2).id); await go(.adjust)
+        await size(screen.size)
+        check("Adjust: the row of photos goes on to the edge of a larger window", library.strip.isFilled && library.strip.onScreen > 0)
+        await go(.culling)
+        check("and back in Culling each photo is in its place", isInOrder)
+        window.setFrame(old, display: true); await pause(0.4)
+    }
+
     // MARK: what the views do
 
     func views() async {
