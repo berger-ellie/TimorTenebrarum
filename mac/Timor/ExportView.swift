@@ -30,7 +30,7 @@ struct ExportView: View {
                 ExportPhotos(library: library, photos: photos, isSelection: usesSelection) { isSelection = $0 }
                     .frame(width: part)
                 Rectangle().fill(Color.border).frame(width: 1)
-                recipes.frame(width: part * 1.5)
+                recipes(area.size.height).frame(width: part * 1.5)
                 Rectangle().fill(Color.border).frame(width: 1)
                 ExportJobs(library: library, queue: queue).frame(maxWidth: .infinity)
             }
@@ -44,7 +44,7 @@ struct ExportView: View {
 
     // MARK: recipes
 
-    private var recipes: some View {
+    private func recipes(_ height: Double) -> some View {
         let photos = photos, chosen = queue.recipes.all.filter { $0.isOn && queue.types.contains($0.type) }, files = photos.count * chosen.count
         return VStack(spacing: 0) {
             ScrollView {
@@ -67,7 +67,7 @@ struct ExportView: View {
             if let id = queue.edited.recipe, let recipe = queue.recipes[id], recipe.border != .none || recipe.watermark != nil {
                 Rectangle().fill(Color.border).frame(height: 1)
                 PictureOf(library: library, photo: photos.first) {
-                    RecipePreview(recipe: recipe, picture: $0, side: 230, folder: queue.watermarkFolder)
+                    RecipePreview(recipe: recipe, picture: $0, side: min(230, max(120, height * 0.28)), folder: queue.watermarkFolder)
                 }
                 .padding(12).frame(maxWidth: .infinity).background(Color.window)
             }
