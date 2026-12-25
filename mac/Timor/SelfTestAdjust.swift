@@ -406,9 +406,10 @@ extension SelfTest {
         library.filter.edited = true; await settle()
         check("the filter Edited shows only edited photos: \(library.shown.count)", !library.shown.isEmpty && library.shown.allSatisfy { library.photos[$0].edited } && library.place(of: photo.id) != nil)
         library.show(.single)
-        // with everything in use the engine needs more than 15 seconds for all of its pixels
+        // with everything in use the engine needs several seconds for all of its pixels
+        let asked = CACurrentMediaTime()
         let large = await wait(30) { all(PictureView.self).first { $0.photo?.id == photo.id }?.isSharp ?? false }
-        check("Single shows the edited photo", large)
+        check("Single shows the edited photo, sharp after \(text((CACurrentMediaTime() - asked) * 1000)) ms", large)
         await pictureIfAsked("single-edited")
         library.show(.grid)
         library.filter.edited = false; await settle()
@@ -874,24 +875,45 @@ extension SelfTest {
         say("\(lines.count) edited photos written down")
     }
 
-    func line() -> String {
-        (library.current?.name ?? "") + " " + (0..<Int(TT_CONTROLS.rawValue)).map { "\(editor.adjust[tt_control(UInt32($0))])" }.joined(separator: " ")
-            + Curve.allCases.map { curve in " " + editor.adjust[curve.raw].map { "\($0.x),\($0.y)" }.joined(separator: ";") }.joined()
-            + (0..<Adjust.mostColors).map { k in
-                let p = editor.adjust[point: k]
-                return " \(p.state),\(p.hue),\(p.chroma),\(p.lightness),\(p.turn),\(p.saturation),\(p.light),\(p.range)"
-            }.joined()
-            + " lut:" + editor.adjust.lut.replacingOccurrences(of: " ", with: "_")
-            + " film:" + editor.adjust.film + "/" + editor.adjust.paper
+    /// All of a photo's adjustments, by the names that the library has for them.
+    private func numbers(_ adjust: Adjust) -> [String: String] {
+        var all = ["lut": adjust.lut, "film": adjust.film, "paper": adjust.paper, "lens": adjust.lens]
+        for k in 0..<TT_CONTROLS.rawValue {
+            if let name = tt_control_name(tt_control(k), nil, nil) { all[String(cString: name)] = "\(adjust[tt_control(k)])" }
+        }
+        for curve in Curve.allCases { all["\(curve.rawValue) curve"] = adjust[curve.raw].map { "\($0.x),\($0.y)" }.joined(separator: ";") }
+        for k in 0..<Adjust.mostColors {
+            let p = adjust[point: k]
+            all["Color \(k + 1)"] = "\(p.state),\(p.hue),\(p.chroma),\(p.lightness),\(p.turn),\(p.saturation),\(p.light),\(p.range)"
+        }
+        return all
     }
 
-    /// The parts of such a line. Earlier versions wrote less: fewer numbers, no LUT, no film, and the first one no curves.
-    private func parts(_ line: String) -> (numbers: [String], curves: [String], looks: [String]) {
-        var all = line.split(separator: " ", omittingEmptySubsequences: false).dropFirst().map(String.init)
-        let film = all.last?.hasPrefix("film:") ?? false ? all.removeLast() : "film:/"
-        let lut = all.last?.hasPrefix("lut:") ?? false ? all.removeLast() : "lut:"
-        let curves = all.last?.contains(",") ?? false ? Array(all.suffix(Curve.allCases.count + Adjust.mostColors)) : []
-        return (Array(all.dropLast(curves.count)), curves, [lut, film])
+    /// The current photo's id and name, and then its adjustments, with tabs between them.
+    private func line() -> String {
+        guard let photo = library.current else { return "" }
+        return (["\(photo.id)", photo.name] + numbers(editor.adjust).sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }).joined(separator: "\t")
+    }
+
+    /// The same from such a line. Up to version 229 it had only the photo's name, and the numbers without theirs. These
+    /// can be told only if there are as many as today, as new ones came in between.
+    private func numbers(in line: String) -> [String: String]? {
+        if line.contains("\t") {
+            let pairs = line.split(separator: "\t").dropFirst(2).map { $0.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init) }
+            return Dictionary(pairs.map { ($0[0], $0.last ?? "") }) { $1 }
+        }
+        var rest = line.split(separator: " ", omittingEmptySubsequences: false).dropFirst().map(String.init), all: [String: String] = [:]
+        let film = rest.popLast()?.dropFirst("film:".count).split(separator: "/", omittingEmptySubsequences: false).map(String.init) ?? []
+        (all["film"], all["paper"]) = (film.first, film.last)
+        let lut = rest.popLast().map { String($0.dropFirst("lut:".count)) }, now = editor.adjust.lut
+        all["lut"] = now.replacingOccurrences(of: " ", with: "_") == lut ? now : lut
+        for k in (0..<Adjust.mostColors).reversed() { all["Color \(k + 1)"] = rest.popLast() }
+        for curve in Curve.allCases.reversed() { all["\(curve.rawValue) curve"] = rest.popLast() }
+        guard rest.count == Int(TT_CONTROLS.rawValue) else { return nil }
+        for (k, value) in rest.enumerated() {
+            if let name = tt_control_name(tt_control(UInt32(k)), nil, nil) { all[String(cString: name)] = value }
+        }
+        return all
     }
 
     func afterRestart(_ file: String) async {
@@ -899,22 +921,22 @@ extension SelfTest {
         await go(.adjust)
         var good = 0
         let lines = text.split(separator: "\n").map(String.init)
-        for wanted in lines {
-            guard let name = wanted.split(separator: " ").first, let photo = library.photos.first(where: { $0.name == name }) else { continue }
-            library.select(photo.id); await settle()
-            _ = await ready()
-            // an earlier version knew fewer settings: they come first, and the others are as in a new photo
-            let old = parts(wanted)
-            var new = parts(line())
-            // the first version with curves had only one way to preserve color. A photo with no
-            // RGB curve, for which it means nothing, gets today's; all others must still have theirs
-            let preserve = Int(TT_PRESERVE_COLOR.rawValue)
-            if old.numbers.count > preserve, old.numbers[preserve] == "1.0", new.numbers[preserve] == "2.0", editor.adjust[TT_CURVE_RGB].isEmpty { new.numbers[preserve] = "1.0" }
-            let start = editor.opened?.start ?? Adjust()
-            let same = new.numbers.starts(with: old.numbers) && new.looks == old.looks
-                && (old.numbers.count..<Int(TT_CONTROLS.rawValue)).allSatisfy { editor.adjust[tt_control(UInt32($0))] == start[tt_control(UInt32($0))] }
-                && (old.curves.isEmpty ? Curve.allCases.allSatisfy { editor.adjust[$0.raw].isEmpty } && editor.colors.isEmpty : new.curves == old.curves)
-            if photo.edited, same { good += 1 } else { say("  other than before: \(line()) instead of \(wanted)") }
+        for line in lines {
+            let id = line.contains("\t") ? line.split(separator: "\t").first.flatMap { Int32($0) } : nil
+            // versions of a photo have one name, so an old line can stand for any of them
+            let photos = library.photos.filter { photo in id.map { $0 == photo.id } ?? line.hasPrefix(photo.name + " ") }
+            var other = "it is not there"
+            for photo in photos where !other.isEmpty {
+                library.select(photo.id); await settle()
+                _ = await ready()
+                // what an earlier version did not know is as in a new photo
+                guard let old = numbers(in: line) else { return check("the numbers from before are from a version that wrote no names", false) }
+                let new = numbers(editor.adjust), start = numbers(editor.opened?.start ?? Adjust())
+                other = Set(old.keys).union(new.keys).sorted().filter { new[$0] != old[$0] ?? start[$0] }
+                    .map { "\($0) \(new[$0] ?? "unknown") instead of \(old[$0] ?? start[$0] ?? "")" }.joined(separator: ", ")
+                if other.isEmpty, !photo.edited { other = "it is not Edited" }
+            }
+            if other.isEmpty { good += 1 } else { say("  other than before, \(id.map { "photo \($0)" } ?? "a photo"): \(other)") }
         }
         check("all \(lines.count) edited photos have their numbers from before", good == lines.count && good > 0 && library.photos.filter(\.edited).count == good)
         await go(.culling)
@@ -939,6 +961,11 @@ extension SelfTest {
                 check("a LUT", await wait(5) { !editor.adjust.lut.isEmpty })
             }
         }
+        // and a version, which has the same name but numbers of its own
+        let version = await made { press("d", .command) }.first
+        check("a version of the last one", version != nil)
+        _ = await wait(20) { editor.opened?.id == version?.id }; _ = await ready()
+        if let track = track("Exposure") { await drag(track, to: -0.7) }
         await writeEdits()
         library.select(library.photo(at: 5).id); _ = await ready()
         if let track = track("Saturation") { await drag(track, to: 77) }
@@ -946,7 +973,7 @@ extension SelfTest {
         await pause(0.25)
         // the last one is written down now, and stored by itself
         if let old = try? String(contentsOfFile: out + "/edits.txt", encoding: .utf8) {
-            let name = library.current?.name ?? "", new = old.split(separator: "\n").map { $0.hasPrefix(name + " ") ? line() : String($0) }
+            let id = "\(library.current?.id ?? 0)\t", new = old.split(separator: "\n").map { $0.hasPrefix(id) ? line() : String($0) }
             try? new.joined(separator: "\n").write(toFile: out + "/edits.txt", atomically: true, encoding: .utf8)
         }
     }
