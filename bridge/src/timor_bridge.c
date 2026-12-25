@@ -1015,8 +1015,10 @@ static picture_t _picture_with(tt_engine *e, const int order, const gboolean lig
       for(int k = 0; k < 4; k++) place[k] /= MAX(pipe.iwidth, pipe.iheight);
     }
     const int width = scale * pipe.processed_width, height = scale * pipe.processed_height;
+    if(!rough) bridge_large_picture(1); // it begins with all of the raw picture
     const gboolean done = width > 0 && height > 0
       && !dt_dev_pixelpipe_process(&pipe, e->dev, 0, 0, width, height, scale, DT_DEVICE_NONE) && pipe.backbuf;
+    if(!rough) bridge_large_picture(-1);
     if(done && mask) picture = _mask_in(&pipe, only);
     else if(done && !only)
     {
