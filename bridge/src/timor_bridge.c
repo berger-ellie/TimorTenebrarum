@@ -395,6 +395,7 @@ struct tt_engine
   dt_colorspaces_color_profile_type_t output_type; // the photo's own
   int full_width, full_height;
   int full_of[2];       // for a finished photo of this size
+  gboolean whole_photo; // Single's picture is being made, see bridge_whole_photo()
 };
 
 static double _now_ms(void)
@@ -2070,6 +2071,23 @@ void bridge_large_picture(const int more)
   pthread_mutex_unlock(&lock);
 }
 
+/* Around Single's picture of all the photo's pixels. Of two pictures that need the GPU at the same
+ * time darktable makes the later one on the CPU, all of it, which took 16 seconds instead of 4. So
+ * this one waits until the GPU is free, and the search for the haze stops meanwhile: nobody sees it. */
+void bridge_whole_photo(const gboolean begins)
+{
+  dt_opencl_t *cl = darktable.opencl;
+  tt_engine *e = the_engine;
+  pthread_mutex_lock(&e->lock);
+  e->whole_photo = begins;
+  pthread_cond_signal(&e->wake);
+  pthread_mutex_unlock(&e->lock);
+  if(!cl || !cl->inited) return;
+  dt_pthread_mutex_lock(&cl->lock);
+  cl->mandatory[3] = begins; // for thumbnails, which this is one of
+  dt_pthread_mutex_unlock(&cl->lock);
+}
+
 static const char *_start_darktable(tt_engine *e)
 {
   if(dt_init(e->arguments->len - 1, (char **)e->arguments->pdata, FALSE, TRUE, NULL))
@@ -2258,7 +2276,10 @@ static void *_run(void *data)
     else if(reason != _NOTHING)
       _render_next(e, reason, part);
     else if(e->dev && _haze_waits(e, &(gboolean){ FALSE }) >= 0)
-      _search_haze(e);
+    {
+      if(e->whole_photo) pthread_cond_wait(&e->wake, &e->lock);
+      else _search_haze(e);
+    }
     else if(_scopes_wait(e) && !_scopes_are_fast(e))
     {
       const double left = REST_MS - (_now_ms() - e->busy_until);

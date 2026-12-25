@@ -46,6 +46,9 @@ void library_unlock_database(void);
  * steps at once would not fit: 1 before it, -1 after it. */
 void bridge_large_picture(int more);
 
+/* Around Single's picture of all the photo's pixels, which then gets the graphics processor first. */
+void bridge_whole_photo(gboolean begins);
+
 /* The photo's id. If it is not in the library yet it is added, without marks.
  * Photos with the same time belong to one import; 0 stands for now. */
 dt_imgid_t library_add(library_t *library, const char *path, GTimeSpan time, gboolean *added,

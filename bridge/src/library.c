@@ -987,11 +987,13 @@ static void _render(library_t *l, const _wish_t *wish)
   // them: whoever stores a change then throws the photo's old pictures away, and darktable cannot do that with
   // one that is being made, so an outdated picture would stay. A shorter lock does not make storing faster
   // either, as a change has to wait for the graphics chip and not for this
+  if(full) bridge_whole_photo(TRUE);
   library_lock_database();
   bridge_large_picture(1);
   dt_mipmap_cache_get(&buffer, wish->id, size, DT_MIPMAP_BLOCKING, 'r');
   bridge_large_picture(-1);
   library_unlock_database();
+  if(full) bridge_whole_photo(FALSE);
   tt_thumbnail thumbnail = { .id = wish->id, .full = full };
   if(buffer.buf && buffer.width > 8 && buffer.height > 8) // smaller ones stand for an error
   {
