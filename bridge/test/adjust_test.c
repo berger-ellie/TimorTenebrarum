@@ -486,8 +486,11 @@ static void a_photo(const char *path)
     tt_wait(e);
     open_photo(path);
     CHECK(equal(&photo.adjust, &a) && equal(&photo.start, &start), "all values are stored");
-    // haze is looked for in pieces that depend on how fast they go, which can move a pixel by one step of its 16 bits
-    CHECK(difference(mine, last, NULL) <= (a.values[TT_DEHAZE] != 0 ? 1.0 / 1024 : 0), "opened again it looks the same: %g", difference(mine, last, NULL));
+    // haze is looked for in pieces that depend on how fast they go: single pixels can move a little, up to 1.6 of 256 steps
+    double mean = 0;
+    const double most = difference(mine, last, &mean);
+    const bool hazy = a.values[TT_DEHAZE] != 0;
+    CHECK(most <= (hazy ? 2.0 / 256 : 0) && mean <= (hazy ? 1.0 / 20000 : 0), "opened again it looks the same: %g, %g on average", most, mean);
     tt_frame_release(mine);
   }
   // a place that was picked becomes neutral

@@ -23,7 +23,8 @@ import QuartzCore
 ///                             [--saved-looks] [--versions]
 ///                             [--stacks] [--stacked FILE] [--similar] [--import-rename FOLDER]
 ///                             [--import-card FOLDER | --leave-copying FOLDER | --go-on-copying FOLDER] [--copy-to FOLDER]
-///                             [--camera-speed] [--shoot] [--edit] [--panels]
+///                             [--camera-speed] [--mask-speed] [--light-speed] [--more-speed [--photos NAME,NAME]]
+///                             [--shoot] [--edit] [--panels]
 ///                             [--export] [--export-leave N] [--exported N]
 ///
 /// Keys are events that only this app gets, so it needs no permission from
@@ -287,6 +288,7 @@ final class SelfTest: NSObject {
         if options["--camera-speed"] != nil { await cameraSpeed() }
         if options["--mask-speed"] != nil { await maskSpeed() }
         if options["--light-speed"] != nil { await lightSpeed() }
+        if options["--more-speed"] != nil { await moreSpeed() }
         if options["--shoot"] != nil { await wholeShoot() }
         if options["--adjust-speed"] != nil { await adjustSpeed() }
         if options["--export"] != nil { await exporting() }

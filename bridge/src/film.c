@@ -14,6 +14,7 @@
 #include "common/spektra_fetch.h"
 #include "common/spektra_sim.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -153,4 +154,25 @@ void film_data(uint32_t *pack, uint32_t *table)
 float film_minutes(const tt_stock *stock)
 {
   return ((const entry_t *)stock)->minutes;
+}
+
+/* Every blur of the module is so many micrometers wide on the film. darktable goes by the widest
+ * one and takes four times that: 2.2 mm on each side, and 6.6 with the mist filter. A view at 100 %
+ * then needs up to all of the photo, and so do the steps before this one. But the widest blurs are
+ * very faint. Beyond these distances there is less than a thousandth of the light, even of the
+ * strongest mist. The limit is there for films below 8 mm, where the whole photo is not much larger
+ * than that. */
+#define FILM_AROUND 700.0f // the glow, and what the dyes do to their neighbors
+#define MIST_AROUND 1250.0f
+#define MOST_AROUND 0.16f
+#define LEAST_AROUND 16 // grain and sharpness go by pixels
+
+int film_around(const float film, const gboolean mist, const float side)
+{
+  const float needed = fminf((mist ? MIST_AROUND : FILM_AROUND) / (film * 1000.0f), MOST_AROUND) * side;
+  // in large steps: another size of the film mostly gets the same part of the photo, so that
+  // the steps before this one don't have to work again
+  float around = LEAST_AROUND;
+  while(around < needed) around *= 1.25f;
+  return ceilf(around);
 }
