@@ -763,7 +763,7 @@ Adjust, in the app: `--adjust` moves every slider and wheel with the mouse, `--a
 measures the time from the mouse to the screen, `--adjust-many 50` edits
 50 photos in a row, `--adjust-looks NAMES` writes pictures of every slider, and
 `--adjusted edits.txt` checks after a restart, or after `--kill`, that every number is
-still there. `--curves` tries every curve, the picker, and Point color, and `--curves-speed`
+still there. It finds a photo by its id and a number by its control's name; files that version 229 wrote have neither, and are still read. `--curves` tries every curve, the picker, and Point color, and `--curves-speed`
 measures them, alone and with everything in use; `--only "one,RGB,Chroma"` or
 `--only "all,RGB"` measures some of them. `--more-speed` measures where the most is going on: the third of four areas,
 Highs with numbers in all tabs of Presence, a drag with the scopes in their window, and the mist filter. `--only areas,presence,scopes,mist`
@@ -895,6 +895,9 @@ events that only the app gets, writes a report, and closes.
   memory for all modules can then be in use at once, which would be more than 11 GB for a photo of 46 megapixels. So
   exports wait, and so does every picture that begins with all of the photo's pixels (`bridge_large_picture()`):
   thumbnails, Single at full size, masks, and the sharp picture at 100 %.
+- Single's full picture gets the graphics card first, and the search for the haze stops meanwhile (`bridge_whole_photo()`). Of two
+  pictures that need the card at once, darktable makes the later one on the processor. With everything in use that took 16
+  seconds and not 4.
 - After a drag the sharp picture comes first, and then the exact scopes.
 - The size that a drag needs is prepared first when the pointer rests on a control, before
   the sharp picture and the histogram. The bridge remembers what a step of each control took.
@@ -937,7 +940,8 @@ events that only the app gets, writes a report, and closes.
   as much for some cameras as for others.
 - Noise reduction at 100 makes very fine foliage a little patchy. About 50 is better for it.
 - Editing takes 1 to 2 GB of memory, opening a 46 megapixel photo up to 3 GB
-  for a moment. An export needs, for the half second to six seconds it takes:
+  for a moment. With everything in use such a photo takes up to 4.3 GB at 100 %, and up to 6.6 GB
+  while Single's full picture is made. An export needs, for the half second to six seconds it takes:
 
   | Highest memory of an export | 20 megapixels | 46 megapixels |
   | --- | --- | --- |
@@ -959,10 +963,16 @@ events that only the app gets, writes a report, and closes.
   Hue vs Lum and Point color can darken it.
 - With one slider or curve in use, 99 % of the steps of a drag take less than 100 ms from the mouse to
   the screen, also at 100 % (Apple M4). With every curve, three point colors and every
-  slider in use it is 95 %, and 82 % if the point colors overlap. Slowest are Noise reduction with everything else
-  in use and the print settings of a film at 100 %: about 95 ms on average. The drag then shows a third of the size.
+  slider in use it is 95 %, and 82 % if the point colors overlap. Slowest is Noise reduction with everything else
+  in use, about 100 ms on average. The drag then shows a third of the size.
+- With a film, Exposure takes 60 ms, and only its first step 120. The film's own settings, such as Print brightness and Light on the film,
+  take 80 to 90 ms, and one step in ten more than 100. At 100 % it is one in five. The drag already shows a third of the size, but darktable
+  makes all of the film's tables again for each step, which takes as long at any size.
+- At 100 % with the mist filter, a step takes about 100 ms with 46 megapixels.
 - In an area, Highlights, Shadows, Whites and Blacks take 40 to 60 ms from the mouse to the screen, and 95 % of the steps less than 80 ms,
-  with 30 and 46 megapixels, also at 100 %. More areas with more sliders in use take longer.
+  with 30 and 46 megapixels, also at 100 %. With four areas that all have several
+  sliders in use, a step in the third takes 85 to 105 ms, and 150 to 200 at 100 %. With numbers in all four tabs of Presence, Texture and
+  Clarity take 70 to 95 ms, and 130 to 190 at 100 %.
 - At 100 % the scopes wait until the mouse rests, if a picture for them takes too long.
 - If a crop begins at an odd column of the sensor, the finest detail in the export is not quite the same as in the
   whole photo: half of one of 256 steps on average, and more at single edges. darktable reads the sensor's color pattern from the

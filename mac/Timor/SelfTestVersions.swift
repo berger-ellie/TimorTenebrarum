@@ -13,7 +13,7 @@ import TimorBridge
 
 /// Several versions of one photo.
 extension SelfTest {
-    private func made(_ act: () -> Void) async -> [Photo] {
+    func made(_ act: () -> Void) async -> [Photo] {
         var result: [Photo]?
         library.onMade = { result = $0 }
         act()
