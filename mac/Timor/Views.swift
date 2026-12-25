@@ -208,8 +208,8 @@ struct MenuLabel: View {
     let title: String
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text(title)
+        // the arrows on top, so that they don't move the line that other texts next to it stand on
+        Text(title).padding(.trailing, 15).overlay(alignment: .trailing) {
             Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Color.secondaryText)
         }
     }

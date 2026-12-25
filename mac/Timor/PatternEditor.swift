@@ -112,12 +112,15 @@ struct PatternEditor: View {
     private var unused: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("Add a block").foregroundStyle(Color.secondaryText).frame(width: 84, alignment: .leading)
-            Flow {
-                ForEach(kinds.filter { !pattern.has($0) }, id: \.self) { kind in
-                    Button(kind.title) { pattern.add(kind); if kind == .job { isTypingJob = true } }.buttonStyle(SmallButton())
+            if kinds.allSatisfy(pattern.has) {
+                Text("All blocks are in the name.").foregroundStyle(Color.secondaryText)
+            } else {
+                Flow {
+                    ForEach(kinds.filter { !pattern.has($0) }, id: \.self) { kind in
+                        Button(kind.title) { pattern.add(kind); if kind == .job { isTypingJob = true } }.buttonStyle(SmallButton())
+                    }
                 }
             }
-            if kinds.allSatisfy(pattern.has) { Text("All blocks are in the name.").foregroundStyle(Color.secondaryText) }
         }
     }
 
