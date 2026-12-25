@@ -91,12 +91,15 @@ extension SelfTest {
         library.select(all[9]); await settle()
         library.takeOut(); await settle(); steps += 1
         check("one is taken out", words(some[1]) == "Top of 6" && library.stackPlaces[all[9]] == nil && library.current?.id == all[9])
+        // the import may have given stars to some of them, and the one with the most is next
+        let others = (some + [all[10]]).filter { $0 != some[1] }, most = others.map { library.photo(with: $0)!.marks.stars }.max()
+        let next = others.first { library.photo(with: $0)!.marks.stars == most }!
         library.select(some[1]); await settle(); library.takeOut(); await settle(); steps += 1
-        check("the top one leaves, and another one is on top", stack(some[1]) == 0 && stack(some[3]) == some[3] && stack(some[0]) == some[3])
+        check("the top one leaves, and the one with the most stars is on top", stack(some[1]) == 0 && others.allSatisfy { stack($0) == next })
         press("s"); await settle()
-        library.select(some[3]); await settle()
+        library.select(next); await settle()
         library.removeSelected(); await settle(); steps += 1
-        check("removed from the library: the others keep their stack", library.current.map { some.contains($0.id) } ?? false && library.stackPlaces[library.current!.id]?.count == 4)
+        check("removed from the library: the others keep their stack", library.current.map { others.contains($0.id) } ?? false && library.stackPlaces[library.current!.id]?.count == 4)
         press("G", [.command, .shift]); await settle(); steps += 1
         check("Shift+Cmd+G: no stack any more, and nothing is lost", library.stackPlaces.isEmpty && library.shown.count == all.count - 1)
         let count = steps

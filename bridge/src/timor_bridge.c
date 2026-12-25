@@ -40,6 +40,7 @@
 #include "develop/imageop.h"
 #include "develop/pixelpipe_cache.h"
 #include "develop/pixelpipe_hb.h"
+#include "develop/tiling.h"
 #include "imageio/imageio_common.h"
 #include "imageio/imageio_module.h"
 
@@ -647,6 +648,39 @@ static void _steady_roi_in(dt_iop_module_t *self, dt_dev_pixelpipe_iop_t *piece,
   roi_in->height = (int)floor(fmin(height, h->bottom) * h->scale) - roi_in->y;
 }
 
+/* The film's view of what is around the part that is shown, see film_around(). Exports have the whole photo. */
+static int _film_around(dt_iop_module_t *self, const dt_dev_pixelpipe_iop_t *piece, const float scale)
+{
+  dt_introspection_type_t type;
+  const float *film = bridge_parameter(self, NULL, "film_format_mm", &type);
+  const gboolean *mist = bridge_parameter(self, NULL, "diffusion_on", &type);
+  if(!film || !mist || !the_engine || !the_engine->dev || piece->pipe != the_engine->dev->full.pipe) return -1;
+  return film_around(*film, *mist, scale * MAX(piece->buf_in.width, piece->buf_in.height));
+}
+
+static void _film_roi_in(dt_iop_module_t *self, dt_dev_pixelpipe_iop_t *piece, const dt_iop_roi_t *const roi_out,
+                         dt_iop_roi_t *roi_in)
+{
+  self->so->modify_roi_in(self, piece, roi_out, roi_in);
+  const int around = _film_around(self, piece, roi_out->scale);
+  if(around < 0) return;
+  const int left = MAX(roi_in->x, roi_out->x - around), top = MAX(roi_in->y, roi_out->y - around);
+  const int right = MIN(roi_in->x + roi_in->width, roi_out->x + roi_out->width + around);
+  const int bottom = MIN(roi_in->y + roi_in->height, roi_out->y + roi_out->height + around);
+  roi_in->x = left;
+  roi_in->y = top;
+  roi_in->width = right - left;
+  roi_in->height = bottom - top;
+}
+
+static void _film_tiles(dt_iop_module_t *self, dt_dev_pixelpipe_iop_t *piece, const dt_iop_roi_t *roi_in,
+                        const dt_iop_roi_t *roi_out, dt_develop_tiling_t *tiling)
+{
+  self->so->tiling_callback(self, piece, roi_in, roi_out, tiling);
+  const int around = _film_around(self, piece, roi_in->scale);
+  if(around >= 0) tiling->overlap = MIN(tiling->overlap, (unsigned)around);
+}
+
 #define NOT_READ "the picture data could not be read"
 static const char *_load_photo(tt_engine *e, const char *path, dt_imgid_t imgid)
 {
@@ -673,6 +707,12 @@ static const char *_load_photo(tt_engine *e, const char *path, dt_imgid_t imgid)
   dev->full.pipe->cache.mem_fraction = CACHE_SHARE;
   dt_iop_module_t *perspective = bridge_module(dev, "ashift");
   if(perspective) perspective->modify_roi_in = _steady_roi_in;
+  dt_iop_module_t *film = bridge_module(dev, "spektrafilm");
+  if(film)
+  {
+    film->modify_roi_in = _film_roi_in;
+    film->tiling_callback = _film_tiles;
+  }
   e->steady = e->was_steady = FALSE;
   memset(e->held, 0, sizeof(e->held));
   for(int k = 0; k <= TT_AREAS; k++) e->haze[k] = (haze_t){ .whole = { 0.0f, 0.0f, 0.0f, NAN } };
@@ -975,8 +1015,10 @@ static picture_t _picture_with(tt_engine *e, const int order, const gboolean lig
       for(int k = 0; k < 4; k++) place[k] /= MAX(pipe.iwidth, pipe.iheight);
     }
     const int width = scale * pipe.processed_width, height = scale * pipe.processed_height;
+    if(!rough) bridge_large_picture(1); // it begins with all of the raw picture
     const gboolean done = width > 0 && height > 0
       && !dt_dev_pixelpipe_process(&pipe, e->dev, 0, 0, width, height, scale, DT_DEVICE_NONE) && pipe.backbuf;
+    if(!rough) bridge_large_picture(-1);
     if(done && mask) picture = _mask_in(&pipe, only);
     else if(done && !only)
     {
@@ -1656,7 +1698,10 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
 
   const double start = _now_ms(), began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
   _prepare_haze(e, &view, dragged || prepare);
+  const gboolean large = view.zoom > 0.0f && part == 1; // with what is needed around it
+  if(large) bridge_large_picture(1);
   tt_frame *frame = _render(e, &view, whole, focus, part);
+  if(large) bridge_large_picture(-1);
   const double end = _now_ms(), ms = end - start;
   if(start - e->busy_until > WAKE_MS) e->busy_since = start;
   e->busy_until = end;
@@ -1683,10 +1728,12 @@ static void _render_next(tt_engine *e, const _reason_t reason, int part)
     }
     if(adjust_uses_masks(e->adjust)) memset(e->ready, 0, sizeof(e->ready)); // the other sizes are gone
     if(is_step) e->ready[part] = TRUE;
-    if(dragged) e->usual_part = part;
     // a photo with a lot of work on it: the first drag of it should not have to find
     // out. If that was too careful, trying the size tells
-    else if(is_step && changed && part == 1 && ms > SLOW_PHOTO * e->budget_ms) e->usual_part = SMALLEST;
+    if(is_step && changed && part == 1 && ms > SLOW_PHOTO * e->budget_ms) e->usual_part = SMALLEST;
+    else if(dragged) e->usual_part = part;
+    // half the size has a fourth of the pixels: nor does it help if the full size takes that long
+    if(e->step_ms[1] > SLOW_PHOTO * e->budget_ms && e->step_ms[1] < TOO_SLOW && e->step_ms[2] == 0.0) e->step_ms[2] = TOO_SLOW;
     _allow_larger(e);
     g_strlcpy(e->kept, focus, sizeof(e->kept));
     if(part > 1)
@@ -2008,14 +2055,26 @@ static void _paste_next(tt_engine *e)
   _pasting_free(p);
 }
 
+/* darktable's own option not to wait for the GPU after every module: with many modules
+ * most of a small picture's time is waiting. But then the buffers of all modules can be
+ * there at once, and for a large picture that is more memory than there is. Exports
+ * always wait, and what else is large says so here: 1 before it, -1 after it. */
+void bridge_large_picture(const int more)
+{
+  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  static int count = 0;
+  dt_opencl_t *cl = darktable.opencl;
+  pthread_mutex_lock(&lock);
+  count += more;
+  for(int i = 0; cl && cl->inited && i < cl->num_devs; i++) cl->dev[i].asyncmode = count == 0;
+  pthread_mutex_unlock(&lock);
+}
+
 static const char *_start_darktable(tt_engine *e)
 {
   if(dt_init(e->arguments->len - 1, (char **)e->arguments->pdata, FALSE, TRUE, NULL))
     return "The part that develops photos could not start.";
-  // darktable's own option not to wait for the GPU after every module: with many
-  // modules most of a small picture's time is waiting. Exports always wait.
-  dt_opencl_t *cl = darktable.opencl;
-  for(int i = 0; cl && cl->inited && i < cl->num_devs; i++) cl->dev[i].asyncmode = TRUE;
+  bridge_large_picture(0);
   e->own_dev = darktable.develop;
   the_engine = e;
   _set_display(e, 1.0f);
@@ -2121,7 +2180,8 @@ static void *_run(void *data)
       _write_history(e);
       pthread_mutex_lock(&e->lock);
     }
-    else if(e->scopes_due && e->scopes_kinds && !e->dragging && e->dev)
+    // after a drag the sharp photo comes before the exact scopes
+    else if(e->scopes_due && e->scopes_kinds && !e->dragging && e->dev && reason != _SETTLE)
       _render_scopes(e);
     else if(e->find_color && e->dev)
     {

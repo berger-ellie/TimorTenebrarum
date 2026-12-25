@@ -720,7 +720,9 @@ measures the time from the mouse to the screen, `--adjust-many 50` edits
 `--adjusted edits.txt` checks after a restart, or after `--kill`, that every number is
 still there. `--curves` tries every curve, the picker, and Point color, and `--curves-speed`
 measures them, alone and with everything in use; `--only "one,RGB,Chroma"` or
-`--only "all,RGB"` measures some of them.
+`--only "all,RGB"` measures some of them. `--more-speed` measures where the most is going on: the third of four areas,
+Highs with numbers in all tabs of Presence, a drag with the scopes in their window, and the mist filter. `--only areas,presence,scopes,mist`
+picks some of these, and `--photos NAME,NAME` the photos.
 
 Curves and Point color, without a window, on made-up gray scales and color fields. `speed`
 and `clicks` need a photo:
@@ -842,8 +844,11 @@ events that only the app gets, writes a report, and closes.
 - If a step at full size takes more than 32 ms, a drag is shown at half or a
   third of the size. The full size follows when the drag stops. The engine tries the sizes
   while the pointer rests on a control, and remembers what the photo needed.
-- The engine doesn't wait for the GPU after every module, except in exports. The third
-  patch removes the waits that were left.
+- The engine doesn't wait for the GPU after every module. The third patch removes the waits that were left. But the
+  memory for all modules can then be in use at once, which would be more than 11 GB for a photo of 46 megapixels. So
+  exports wait, and so does every picture that begins with all of the photo's pixels (`bridge_large_picture()`):
+  thumbnails, Single at full size, masks, and the sharp picture at 100 %.
+- After a drag the sharp picture comes first, and then the exact scopes.
 - The size that a drag needs is prepared first when the pointer rests on a control, before
   the sharp picture and the histogram. The bridge remembers what a step of each control took.
 - Thumbnails in the background wait until nothing was changed for a while.
@@ -853,6 +858,9 @@ events that only the app gets, writes a report, and closes.
   the picture has to be the one that the photo has when it is opened again.
 - Masks are not blurred in a drag's picture if it is so small that this can't be seen. What is saved
   and exported always has it.
+- At 100 %, a film or the mist filter looks at less around the view than in darktable (`film_around()`), which leaves out
+  only light too faint to be seen. With the mist filter on 36 mm film this is a quarter of the pixels, for every step before the
+  film too, and saves as much memory.
 - During a drag, a picture goes to the screen without waiting for its next refresh.
 - Steps that are out of date leave darktable's cache at once. Otherwise they
   fill it and push out the picture that every step starts from.
@@ -872,6 +880,8 @@ events that only the app gets, writes a report, and closes.
 - Survey shows at most 24 photos.
 - Next to the edge of the view at 100 %, Texture and Clarity can be up to one of 256 steps different from
   the export, because the photo beyond the edge is only looked at as far as needed.
+- With the strongest mist filter on 8 mm film or smaller, the view at 100 % can be up to five of 256 steps brighter or darker than the
+  export if there are very bright lights outside it. On 16 mm film it was up to 1.8, and on 36 mm less than one.
 - With Noise reduction, the view at 100 % is not exactly the export: 999 of 1000 pixels are less than 1.6 of 256
   steps away, or 2.4 together with the other steps, and half of them less than 0.2. Nobody can see that. At 100 in a photo
   with a lot of noise (ISO 12800) it was up to 3.7 steps. darktable
