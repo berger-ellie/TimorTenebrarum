@@ -140,8 +140,8 @@ struct CopyView: View {
     @FocusState private var isTypingJob: Bool
 
     private func photos(_ n: Int) -> String { n == 1 ? "1 photo" : "\(n.formatted()) photos" }
-    /// Something new is on the card.
-    private var hasNew: Bool { model.source == nil || !model.plan.isEmpty }
+    /// All photos on the card are on this Mac already, or there are none.
+    private var hasNothing: Bool { model.source != nil && model.isCurrent && model.plan.isEmpty && model.plan.problem == nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -188,13 +188,17 @@ struct CopyView: View {
                     ProgressView(value: Double(model.progress.done), total: Double(max(model.progress.total, 1))).progressViewStyle(.linear).tint(.accent).frame(width: 160)
                 }
                 Spacer()
-                Button("Add them where they are") { library.addInPlace(model) }.buttonStyle(SmallButton())
-                    .help("Nothing is copied. Timor can only show and export these photos while this disk is connected.")
-                Button("Cancel") { library.closeCopying() }.buttonStyle(SmallButton()).keyboardShortcut(.cancelAction)
-                Button(model.plan.photos == 0 && !model.plan.there.isEmpty ? "Add \(photos(model.plan.there.count))" : "Copy \(photos(model.plan.photos))") { library.copy(model) }
-                    .disabled(!model.canCopy || library.isCopying)
-                    .buttonStyle(MainButton())
-                    .keyboardShortcut(.return, modifiers: .command) // not only Return, which ends typing
+                if hasNothing {
+                    Button("Close") { library.closeCopying() }.buttonStyle(MainButton()).keyboardShortcut(.cancelAction)
+                } else {
+                    Button("Add them where they are") { library.addInPlace(model) }.buttonStyle(SmallButton())
+                        .help("Nothing is copied. Timor can only show and export these photos while this disk is connected.")
+                    Button("Cancel") { library.closeCopying() }.buttonStyle(SmallButton()).keyboardShortcut(.cancelAction)
+                    Button(action) { library.copy(model) }
+                        .disabled(!model.canCopy || library.isCopying)
+                        .buttonStyle(MainButton())
+                        .keyboardShortcut(.return, modifiers: .command) // not only Return, which ends typing
+                }
             }
         }
         .padding(20)
@@ -206,11 +210,17 @@ struct CopyView: View {
     }
 
     private func line(_ name: String, @ViewBuilder _ content: () -> some View) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) { // as in the PatternEditor
             Text(name).foregroundStyle(Color.secondaryText).frame(width: 84, alignment: .leading)
             content()
         }
         .frame(height: 26)
+    }
+
+    private var action: String {
+        let plan = model.plan
+        if plan.photos == 0 { return plan.there.isEmpty ? "Copy" : "Add \(photos(plan.there.count))" }
+        return "Copy \(photos(plan.photos))"
     }
 
     private var room: String {
@@ -261,7 +271,7 @@ struct CopyView: View {
     }
 
     private func choice(_ title: String, isEditing: Bool, @ViewBuilder _ items: () -> some View) -> some View {
-        Menu(title, content: items).menuStyle(.button).buttonStyle(SmallButton()).fixedSize()
+        Menu(content: items) { MenuLabel(title: title) }.menuStyle(.button).buttonStyle(SmallButton()).menuIndicator(.hidden).fixedSize()
     }
 
     private func item(_ title: String, _ isOn: Bool, _ act: @escaping () -> Void) -> some View {

@@ -57,7 +57,7 @@ enum Card {
         let isOnCard = sources.contains { folder == $0 || folder.hasPrefix($0 + "/") }
             || volume.isRemovable && sources.contains { self.volume($0)?.path == volume.path } || hasDCIM(folder)
         if isOnCard { return "“\(name)” is on the card. Choose a folder somewhere else." }
-        if access(folder, W_OK | X_OK) != 0 { return "The folder “\(name)” can’t be changed. Choose another one." }
+        if access(folder, W_OK | X_OK) != 0 { return "Timor can’t save anything in “\(name)”. Choose another folder." }
         if bytes + spare > volume.free {
             return "There is not enough room on “\(volume.name)”: the photos need \(size(bytes)), and \(size(volume.free)) are free. "
                 + "\(size(spare)) should stay free. Make room, or choose a folder on another disk."

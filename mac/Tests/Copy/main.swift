@@ -125,7 +125,7 @@ func plans(_ work: String) {
     for name in ["Harbor_007.RAF", "harbor_012.jpg", "Harbor_99.txt", "Harbor_013-2.RAF", "Other_044.RAF"] { put("\(to)/\(name)", size: 10) }
     let more = plan(NamePattern([], []), numbered)
     same("after the last one", more.rows.first?.new, "Harbor_013.RAF")
-    check("and it says so", more.notes.contains { $0.contains("go on after 12") })
+    check("and it says so", more.notes.contains { $0.contains("go on from 13") })
     var late = numbered
     late[.sequence]?.start = 500
     same("unless they start later", plan(NamePattern([], []), late).rows.first?.new, "Harbor_500.RAF")

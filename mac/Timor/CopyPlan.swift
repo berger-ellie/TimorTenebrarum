@@ -145,7 +145,7 @@ struct CopyPlan {
             notes.append(several(sameNames, "photo gets a number after its name, because another one has the name already.",
                                  "photos get a number after their names, because others have the names already."))
         }
-        if let last = goesOn.first { notes.append(goesOn.count == 1 ? "The numbers go on after \(last), the last one in the folder." : "The numbers go on after the last ones in the folders.") }
+        if let last = goesOn.first { notes.append(goesOn.count == 1 ? "The numbers go on from \(last + 1), because the folder has photos up to \(last)." : "The numbers go on after the ones that are in the folders already.") }
         let more = groups.joined().count - photos
         if more > 0 { notes.append(several(more, "more file belongs to a photo and goes along.", "more files belong to photos and go along.")) }
         notes += (names ?? subfolder).notes(missing: missing.mapValues(\.count), replaced: replaced, count: counts.values.map(\.all).max() ?? 0)

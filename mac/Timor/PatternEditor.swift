@@ -41,7 +41,7 @@ struct PatternEditor: View {
                 row
             }
             unused
-            settings
+            if !pattern.blocks.isEmpty { settings }
         }
         .onAppear { start = "\(first)"; if beginsWithJob, pattern.has(.job) { isTypingJob = true } }
         .onChange(of: first) { if Int(start) ?? 1 != first { start = "\(first)" } } // another pattern
@@ -123,25 +123,26 @@ struct PatternEditor: View {
 
     private var settings: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if !pattern.blocks.isEmpty {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("Formats").foregroundStyle(Color.secondaryText).frame(width: 84, alignment: .leading)
-                    Flow { ForEach(pattern.blocks, id: \.kind) { block in formats(block) } }
-                }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Formats").foregroundStyle(Color.secondaryText).frame(width: 84, alignment: .leading)
+                Flow { ForEach(pattern.blocks, id: \.kind) { block in formats(block) } }
             }
-            HStack(spacing: 8) {
-                if pattern.has(.job), asksJob {
-                    Text("Job name").foregroundStyle(Color.secondaryText).frame(width: 84, alignment: .leading)
-                    Entry(words: "Such as Harbor", text: $job, width: 260, commit: { isTypingJob = false }, cancel: close).focused($isTypingJob)
-                }
-                if pattern.has(.sequence) {
-                    Text("Numbers start at").foregroundStyle(Color.secondaryText).padding(.leading, pattern.has(.job) && asksJob ? 14 : 0)
-                    Entry(words: "1", text: $start, width: 70, commit: { isTypingJob = false }, cancel: close)
-                        .onChange(of: start) {
-                            let digits = String(start.filter { $0.isASCII && $0.isNumber }.prefix(6))
-                            if digits != start { start = digits }
-                            pattern[.sequence]?.start = Int(digits) ?? 1
-                        }
+            let hasJob = pattern.has(.job) && asksJob
+            if hasJob || pattern.has(.sequence) {
+                HStack(spacing: 8) {
+                    if hasJob {
+                        Text("Job name").foregroundStyle(Color.secondaryText).frame(width: 84, alignment: .leading)
+                        Entry(words: "Such as Harbor", text: $job, width: 260, commit: { isTypingJob = false }, cancel: close).focused($isTypingJob)
+                    }
+                    if pattern.has(.sequence) {
+                        Text("First number").foregroundStyle(Color.secondaryText).frame(width: 84, alignment: .leading).padding(.leading, hasJob ? 14 : 0)
+                        Entry(words: "1", text: $start, width: 70, commit: { isTypingJob = false }, cancel: close)
+                            .onChange(of: start) {
+                                let digits = String(start.filter { $0.isASCII && $0.isNumber }.prefix(6))
+                                if digits != start { start = digits }
+                                pattern[.sequence]?.start = Int(digits) ?? 1
+                            }
+                    }
                 }
             }
         }
@@ -153,7 +154,7 @@ struct PatternEditor: View {
             kind == .sequence ? NamePattern.number(block.start, digits: format.digits)
                 : kind.value(self.example, job: job.isEmpty ? "Old Harbor" : job, format) ?? kind.substitute
         }
-        return Menu("\(kind.title): \(kind.words(block.format))") {
+        return Menu {
             ForEach(kind.formats, id: \.self) { format in
                 Button { pattern[kind]?.format = format } label: {
                     let words = "\(kind.words(format)): \(NamePattern.allowed(example(format)).0)"
@@ -163,7 +164,9 @@ struct PatternEditor: View {
             Divider()
             Button("Move to the left") { pattern.move(kind, to: place - 1) }.disabled(place == 0)
             Button("Move to the right") { pattern.move(kind, to: place + 1) }.disabled(place == pattern.blocks.count - 1)
+        } label: {
+            MenuLabel(title: "\(kind.title): \(kind.words(block.format))")
         }
-        .menuStyle(.button).buttonStyle(SmallButton()).fixedSize()
+        .menuStyle(.button).buttonStyle(SmallButton()).menuIndicator(.hidden).fixedSize()
     }
 }

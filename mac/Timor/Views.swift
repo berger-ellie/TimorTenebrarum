@@ -181,10 +181,11 @@ struct MainButton: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.fontWeight(.semibold).foregroundStyle(Color.window)
+        configuration.label.fontWeight(.semibold).foregroundStyle(isEnabled ? Color.window : .secondaryText)
             .padding(.horizontal, 14).frame(height: 30)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.accent))
-            .opacity(!isEnabled ? 0.45 : configuration.isPressed ? 0.8 : 1)
+            .background(RoundedRectangle(cornerRadius: 6).fill(isEnabled ? Color.accent : .raised))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(isEnabled ? Color.clear : .border))
+            .opacity(isEnabled && configuration.isPressed ? 0.8 : 1)
     }
 }
 
@@ -199,6 +200,18 @@ struct SmallButton: ButtonStyle {
             .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color(nsColor: Look.color(0x4c4c4c))))
             .contentShape(Rectangle())
             .opacity(!isEnabled ? 0.45 : configuration.isPressed ? 0.7 : 1)
+    }
+}
+
+/// For a menu that looks like a SmallButton: the arrows say that there is more to choose from.
+struct MenuLabel: View {
+    let title: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title)
+            Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Color.secondaryText)
+        }
     }
 }
 

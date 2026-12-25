@@ -182,7 +182,7 @@ struct RenameView: View {
 
     private var patterns: some View {
         let known = library.patterns.names, current = library.patterns.name(of: model.pattern)
-        return Menu(current.map { "Name pattern: \($0)" } ?? "Name patterns") {
+        return Menu {
             ForEach(known, id: \.self) { name in
                 Button { library.patterns[name].map { model.pattern = $0 } } label: {
                     if current == name { Label(name, systemImage: "checkmark") } else { Text(name) }
@@ -194,8 +194,10 @@ struct RenameView: View {
             if !known.isEmpty {
                 Menu("Delete a name pattern") { ForEach(known, id: \.self) { name in Button(name) { library.setPattern(name, nil) } } }
             }
+        } label: {
+            MenuLabel(title: current.map { "Name pattern: \($0)" } ?? "Name patterns")
         }
-        .menuStyle(.button).buttonStyle(SmallButton()).fixedSize()
+        .menuStyle(.button).buttonStyle(SmallButton()).menuIndicator(.hidden).fixedSize()
     }
 
     private var naming: some View {
