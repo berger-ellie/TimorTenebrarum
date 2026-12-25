@@ -1,5 +1,5 @@
 /*
-    Timor: a photo editor for the Mac, on darktable's engine.
+    Metus Obscura: a photo editor for the Mac, on darktable's engine.
     Copyright (C) 2026 the Timor Tenebrarum contributors.
 
     This program is free software: you can redistribute it and/or modify

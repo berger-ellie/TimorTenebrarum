@@ -1,5 +1,5 @@
 /*
-    Timor: a photo editor for the Mac, on darktable's engine.
+    Metus Obscura: a photo editor for the Mac, on darktable's engine.
     Copyright (C) 2026 the Timor Tenebrarum contributors.
 
     This program is free software: you can redistribute it and/or modify
@@ -333,13 +333,13 @@ extension Renamer.Outcome {
     /// What happened, for the person at the screen.
     var words: String {
         if let waitsFor {
-            return "Timor was closed in the middle of a rename, and the folder “\((waitsFor as NSString).lastPathComponent)” can’t be found now. Connect its disk and start Timor again. The rename is finished then."
+            return "Metus Obscura was closed in the middle of a rename, and the folder “\((waitsFor as NSString).lastPathComponent)” can’t be found now. Connect its disk and start Metus Obscura again. The rename is finished then."
         }
         var parts: [String] = []
-        if wasInterrupted { parts.append("Timor was closed in the middle of a rename.") }
+        if wasInterrupted { parts.append("Metus Obscura was closed in the middle of a rename.") }
         if let failure {
             parts.append(failure)
-            if isStuck { parts.append("Some files are between their names. Timor tries again when it starts the next time.") }
+            if isStuck { parts.append("Some files are between their names. Metus Obscura tries again when it starts the next time.") }
             else if !failure.hasPrefix("Nothing") { parts.append("Nothing was renamed.") }
             return parts.joined(separator: " ")
         }

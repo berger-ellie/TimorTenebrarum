@@ -1,5 +1,5 @@
 /*
-    Timor: a photo editor for the Mac, on darktable's engine.
+    Metus Obscura: a photo editor for the Mac, on darktable's engine.
     Copyright (C) 2026 the Timor Tenebrarum contributors.
 
     This program is free software: you can redistribute it and/or modify
@@ -192,7 +192,7 @@ struct CopyView: View {
                     Button("Close") { library.closeCopying() }.buttonStyle(MainButton()).keyboardShortcut(.cancelAction)
                 } else {
                     Button("Add them where they are") { library.addInPlace(model) }.buttonStyle(SmallButton())
-                        .help("Nothing is copied. Timor can only show and export these photos while this disk is connected.")
+                        .help("Nothing is copied. Metus Obscura can only show and export these photos while this disk is connected.")
                     Button("Cancel") { library.closeCopying() }.buttonStyle(SmallButton()).keyboardShortcut(.cancelAction)
                     Button(action) { library.copy(model) }
                         .disabled(!model.canCopy || library.isCopying)

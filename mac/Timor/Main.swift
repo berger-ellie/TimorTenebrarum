@@ -1,5 +1,5 @@
 /*
-    Timor: a photo editor for the Mac, on darktable's engine.
+    Metus Obscura: a photo editor for the Mac, on darktable's engine.
     Copyright (C) 2026 the Timor Tenebrarum contributors.
 
     This program is free software: you can redistribute it and/or modify
@@ -11,9 +11,9 @@
 import AppKit
 import SwiftUI
 
-/// Timor                        opens the window
-/// Timor --self-test OUT_DIR …  see SelfTest.swift
-/// Timor --export-helper …      exports for the app, see ExportHelper.swift
+/// No arguments:              opens the window
+/// --self-test OUT_DIR …      see SelfTest.swift
+/// --export-helper …          exports for the app, see ExportHelper.swift
 @main
 enum Main {
     static func main() {
@@ -65,7 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         let window = Window(contentRect: NSRect(x: 0, y: 0, width: 1320, height: 860),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
-        window.title = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Timor"
+        window.title = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Metus Obscura"
         window.grid = grid
         window.isReleasedWhenClosed = false
         window.isRestorable = false // leaves nothing behind outside the data folder
@@ -116,7 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             question.addButton(withTitle: "Keep copying")
         } else {
             question.messageText = left == 1 ? "1 photo is not exported yet" : "\(left.formatted()) photos are not exported yet"
-            question.informativeText = "If you quit now, the export goes on when you open Timor again."
+            question.informativeText = "If you quit now, the export goes on when you open Metus Obscura again."
             question.addButton(withTitle: "Keep exporting")
         }
         question.addButton(withTitle: "Quit")
@@ -150,9 +150,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             if mine { item.target = self }
             return item
         }
-        menu("Timor", [item("About Timor", #selector(showAbout)), .separator(),
-                       item("Hide Timor", #selector(NSApplication.hide(_:)), "h", mine: false), .separator(),
-                       item("Quit Timor", #selector(NSApplication.terminate(_:)), "q", mine: false)])
+        menu("Metus Obscura", [item("About Metus Obscura", #selector(showAbout)), .separator(),
+                               item("Hide Metus Obscura", #selector(NSApplication.hide(_:)), "h", mine: false), .separator(),
+                               item("Quit Metus Obscura", #selector(NSApplication.terminate(_:)), "q", mine: false)])
         menu("File", [item("Import folder or card…", #selector(importFolder), "i"), .separator(),
                       item("Rename…", #selector(renamePhotos), "r"), item("Undo the last rename", #selector(undoRename)), .separator(),
                       item("Close window", #selector(NSWindow.performClose(_:)), "w", mine: false)])

@@ -1,5 +1,5 @@
 /*
-    Timor test app: one photo, one slider.
+    Metus Obscura test app: one photo, one slider.
     Copyright (C) 2026 the Timor Tenebrarum contributors.
 
     This program is free software: you can redistribute it and/or modify

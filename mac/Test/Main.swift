@@ -1,5 +1,5 @@
 /*
-    Timor test app: one photo, one slider.
+    Metus Obscura test app: one photo, one slider.
     Copyright (C) 2026 the Timor Tenebrarum contributors.
 
     This program is free software: you can redistribute it and/or modify
@@ -12,8 +12,8 @@ import AppKit
 import Metal
 import SwiftUI
 
-/// TimorTest [photo]            opens the window, with a photo if given
-/// TimorTest --self-test …      see SelfTest.swift
+/// [photo]            opens the window, with a photo if given
+/// --self-test …      see SelfTest.swift
 @main
 enum Main {
     static func main() {
@@ -38,7 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 860),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
-        window.title = "Timor test"
+        window.title = "Metus Obscura test"
         window.isReleasedWhenClosed = false
         window.isRestorable = false // leaves nothing behind outside the data folder
         let content = NSHostingView(rootView: ContentView(model: model, photo: photo))
@@ -73,7 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func makeMenu() {
         let bar = NSMenu(), item = NSMenuItem(), menu = NSMenu()
-        menu.addItem(withTitle: "Quit Timor test", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(withTitle: "Quit Metus Obscura test", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         item.submenu = menu
         bar.addItem(item)
         NSApp.mainMenu = bar

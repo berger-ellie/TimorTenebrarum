@@ -1,5 +1,5 @@
 /*
-    Timor test app: one photo, one slider.
+    Metus Obscura test app: one photo, one slider.
     Copyright (C) 2026 the Timor Tenebrarum contributors.
 
     This program is free software: you can redistribute it and/or modify
@@ -15,7 +15,7 @@ import TimorBridge
 
 /// Measures the app in its own window and quits.
 ///
-///   TimorTest --self-test PHOTO OUT_DIR [--edit FILE] [--drags N] [--seconds S]
+///   --self-test PHOTO OUT_DIR [--edit FILE] [--drags N] [--seconds S]
 ///             [--export FILE] [--small]
 ///
 /// It moves the real slider with mouse events that only this app gets, so it

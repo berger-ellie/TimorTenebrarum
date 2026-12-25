@@ -1,5 +1,5 @@
 /*
-    Timor: the engine for the Mac apps.
+    Metus Obscura: the engine for the Mac apps.
     Copyright (C) 2026 the Timor Tenebrarum contributors.
 
     This program is free software: you can redistribute it and/or modify

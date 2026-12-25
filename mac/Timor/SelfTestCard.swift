@@ -1,5 +1,5 @@
 /*
-    Timor: a photo editor for the Mac, on darktable's engine.
+    Metus Obscura: a photo editor for the Mac, on darktable's engine.
     Copyright (C) 2026 the Timor Tenebrarum contributors.
 
     This program is free software: you can redistribute it and/or modify
@@ -130,7 +130,7 @@ extension SelfTest {
 
     func goOnCopying(_ card: String) async {
         let before = contents(card), there = library.photos.count
-        check("it says what happened: \(library.copying?.result ?? "nothing")", library.copying?.result?.contains("Timor was closed") ?? false)
+        check("it says what happened: \(library.copying?.result ?? "nothing")", library.copying?.result?.contains("Metus Obscura was closed") ?? false)
         check("\(there) photos are there, all with their files, and nothing else", there >= 5 && contents(target).count >= there
               && contents(target).keys.allSatisfy { !$0.contains(".timor-") } && library.photos.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
         await pictureIfAsked("card-after-quit")
