@@ -1,5 +1,5 @@
 /*
-    Timor: a photo editor for the Mac, on darktable's engine.
+    Metus Obscura: a photo editor for the Mac, on darktable's engine.
     Copyright (C) 2026 the Timor Tenebrarum contributors.
 
     This program is free software: you can redistribute it and/or modify
@@ -139,7 +139,7 @@ struct CopyPlan {
         if tooLong > 0 { problem = several(tooLong, "name is too long. Use fewer blocks or less text.", "names are too long. Use fewer blocks or less text.") }
         if before > 0 { notes.append(several(before, "photo was copied before and is left out.", "photos were copied before and are left out.")) }
         if !there.isEmpty { notes.append(several(there.count, "photo is on this Mac already. It is only added to the library.", "photos are on this Mac already. They are only added to the library.")) }
-        if source.movies > 0 { notes.append(several(source.movies, "movie is not copied, because Timor is for photos. It stays on the card.", "movies are not copied, because Timor is for photos. They stay on the card.")) }
+        if source.movies > 0 { notes.append(several(source.movies, "movie is not copied, because Metus Obscura is for photos. It stays on the card.", "movies are not copied, because Metus Obscura is for photos. They stay on the card.")) }
         if source.closed > 0 { notes.append(several(source.closed, "folder on the card can’t be opened.", "folders on the card can’t be opened.")) }
         if sameNames > 0 {
             notes.append(several(sameNames, "photo gets a number after its name, because another one has the name already.",

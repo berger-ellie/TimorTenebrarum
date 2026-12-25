@@ -1,5 +1,5 @@
 /*
-    Timor: a photo editor for the Mac, on darktable's engine.
+    Metus Obscura: a photo editor for the Mac, on darktable's engine.
     Copyright (C) 2026 the Timor Tenebrarum contributors.
 
     This program is free software: you can redistribute it and/or modify
@@ -330,12 +330,12 @@ extension Copier.Outcome {
         func count(_ n: Int) -> String { n == 1 ? "1 photo" : "\(n.formatted()) photos" }
         func files(_ n: Int) -> String { n == 1 ? "1 file" : "\(n.formatted()) files" }
         if let waitsFor {
-            return "Timor was closed while it copied photos from “\(card)”, and the folder “\((waitsFor as NSString).lastPathComponent)” can’t be found now. Connect its disk and start Timor again."
+            return "Metus Obscura was closed while it copied photos from “\(card)”, and the folder “\((waitsFor as NSString).lastPathComponent)” can’t be found now. Connect its disk and start Metus Obscura again."
         }
         var parts: [String] = []
         switch end {
         case .done: if photos > 0 || total > 0 { parts.append("Copied \(count(photos)) from “\(card)” to “\(folder)”.") }
-        case .stopped where wasInterrupted: parts.append("Timor was closed while it copied photos from “\(card)”.")
+        case .stopped where wasInterrupted: parts.append("Metus Obscura was closed while it copied photos from “\(card)”.")
         case .stopped: parts.append("Stopped.")
         case .cardGone: parts.append("The card “\(card)” was taken out.")
         case .full: parts.append("The disk is full.")

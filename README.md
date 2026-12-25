@@ -1,6 +1,7 @@
-# Timor Tenebrarum
+# Metus Obscura
 
-A photo editor for the Mac with darktable's engine and an interface of its own.
+A photo editor for the Mac with darktable's engine and an interface of its own. Timor Tenebrarum was the name it began with:
+this repository, names in the code and the app's data folder still have it.
 
 So far it can do Culling: import a folder, or copy the photos from a memory card; look at the photos in a grid, one by
 one, two side by side, or several at once; put similar shots into stacks; mark them with stars, color labels,
@@ -23,6 +24,7 @@ written.
 | `mac/Timor/` | the app |
 | `mac/Test/` | the test app: one slider |
 | `mac/Shared/` | used by both: the engine for Swift, and the photo view, drawn with Metal |
+| `mac/MetusObscura.icon` | the app's icon, from Icon Composer, which is a part of Xcode |
 | `film-data.sh` | fetches the data for the film looks, once, before the app is built |
 | `object-data.sh` | fetches the model that finds objects, in the same way |
 | `place-data.sh` | fetches the names of towns for the filter Place, in the same way |
@@ -135,7 +137,7 @@ What one can rely on:
 - Photos that are in the library already are left out, also when they have been renamed or moved to another folder since. The window says
   how many. They are recognized by the name they had on the card, their size, and both ends of the file.
 - There has to be room for all photos, and 1 GB must stay free.
-- Movies that don't belong to a photo stay on the card, because Timor is for photos. The window says how many.
+- Movies that don't belong to a photo stay on the card, because the app is for photos. The window says how many.
 
 `Card.swift` looks at the card, `CopyPlan.swift` decides on folders and names, and `Copier.swift` copies. A list of what goes where is in
 `copies/` in the data folder until the copy is done. The choices of the window are in `app.json`.
@@ -652,7 +654,7 @@ checksum that is in the script, and makes a list of 228,000 towns from it (8 MB)
 ```sh
 bridge/build.sh
 mac/build.sh        # or: mac/build.sh Test
-open "$BUILD_DIR/Timor dev.app"
+open "$BUILD_DIR/Metus Obscura dev.app"
 ```
 
 This app finds the engine and the libraries where they were built, so it needs
@@ -662,13 +664,13 @@ not touch an installed darktable.
 **8. An app that runs on its own** (optional)
 
 ```sh
-RELEASE=1 mac/build.sh   # "Timor.app" and not "Timor dev.app", see there
+RELEASE=1 mac/build.sh   # "Metus Obscura.app" and not "Metus Obscura dev.app", see there
 mac/package.sh install
 ```
 
 It puts the engine, the libraries and all data into a copy of the app, about half a gigabyte, and the
-copy into `/Applications`. If Timor is open there, it waits until you quit it. Without `install` it stays in
-`$BUILD_DIR/package`. This one keeps its settings, cache and library in
+copy into `/Applications`, in place of an earlier one, also of one that was called Timor. If that is open, it waits
+until you quit it. Without `install` the copy stays in `$BUILD_DIR/package`. This one keeps its settings, cache and library in
 `~/Library/Application Support/Timor`, so tests of other builds can't reach them, and a newer version
 finds them again. It is not signed by a known developer, so another Mac won't open it without asking.
 
@@ -745,7 +747,7 @@ because the last rename stays until a start with `--undo-rename`. With `--compar
 there, also after a run that ended with `--kill`.
 
 ```sh
-TIMOR_DATA_DIR=$WORK/test-data "$BUILD_DIR/Timor dev.app/Contents/MacOS/Timor" \
+TIMOR_DATA_DIR=$WORK/test-data "$BUILD_DIR/Metus Obscura dev.app/Contents/MacOS/Metus Obscura" \
   --self-test report-folder --import photo-folder --scroll --keys 48 --check
 ```
 
@@ -857,7 +859,7 @@ Editing, in the test app: it opens for about a minute, moves the slider by itsel
 events that only the app gets, writes a report, and closes.
 
 ```sh
-"$BUILD_DIR/Timor test.app/Contents/MacOS/TimorTest" --self-test photo.nef report-folder \
+"$BUILD_DIR/Metus Obscura test.app/Contents/MacOS/Metus Obscura test" --self-test photo.nef report-folder \
   --edit bridge/test/heavy.edit --drags 6 --seconds 4
 ```
 

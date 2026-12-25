@@ -1,5 +1,5 @@
 /*
-    Timor: a photo editor for the Mac, on darktable's engine.
+    Metus Obscura: a photo editor for the Mac, on darktable's engine.
     Copyright (C) 2026 the Timor Tenebrarum contributors.
 
     This program is free software: you can redistribute it and/or modify
@@ -121,7 +121,7 @@ struct Recipe: Codable, Equatable, Identifiable {
 
     // MARK: names
 
-    static var usualFolder: String { NSHomeDirectory() + "/Pictures/Timor Exports" }
+    static var usualFolder: String { NSHomeDirectory() + "/Pictures/Metus Obscura Exports" }
 
     /// Where a photo from this folder goes.
     func place(for photoFolder: String) -> String {
