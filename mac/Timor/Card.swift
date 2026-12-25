@@ -186,7 +186,8 @@ struct CardSource {
 
 /// Whether two files are the same photo: they have the same size, and both ends are the
 /// same. That is where a camera writes what it knows, and where every picture differs.
-final class Twins {
+/// It remembers its answers: use it on one queue.
+final class Twins: @unchecked Sendable {
     private var known: [String: Bool] = [:]
     private static let length = 65536
 

@@ -20,7 +20,9 @@ import Foundation
 /// A list of all files is on the disk before the first one is written. If the app or the Mac
 /// stops halfway, recover() gives the complete ones their names and takes the others away.
 /// The rest is still on the card, and the next copy goes on there.
-final class Copier {
+///
+/// One thing after the other, on any thread: recover(), copy(), forget(). Only isStopped can change meanwhile.
+final class Copier: @unchecked Sendable {
     typealias File = CopyPlan.File
 
     struct Record: Codable {

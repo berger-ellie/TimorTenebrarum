@@ -356,7 +356,8 @@ struct Pasting {
 }
 
 /// The bridge for Swift. Call it from the main thread; answers arrive there too.
-final class Engine {
+/// between() can be called from any thread.
+final class Engine: @unchecked Sendable {
     struct Folders {
         var engine: String
         var data: String
