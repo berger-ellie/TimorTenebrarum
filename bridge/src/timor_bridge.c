@@ -682,6 +682,28 @@ static void _film_tiles(dt_iop_module_t *self, dt_dev_pixelpipe_iop_t *piece, co
   if(around >= 0) tiling->overlap = MIN(tiling->overlap, (unsigned)around);
 }
 
+/* A photo that is turned is mirrored about whole pixels of the size it is shown in, so where its places are
+ * depends on that size. darktable goes by the size of the last time it turned the pixels, which is another
+ * one if the turned picture was still in memory: areas and spots were up to 3 pixels beside their place then. */
+static void _turn_as_shown(const dt_iop_module_t *self, dt_dev_pixelpipe_iop_t *piece)
+{
+  dt_dev_viewport_t *port = &self->dev->full;
+  if(piece->pipe == port->pipe && port->pipe->processed_width > 0)
+    piece->processed_roi_out.scale = dt_dev_get_zoom_scale(port, port->zoom, 1, FALSE);
+}
+
+static gboolean _turned(dt_iop_module_t *self, dt_dev_pixelpipe_iop_t *piece, float *const restrict points, const size_t count)
+{
+  _turn_as_shown(self, piece);
+  return self->so->distort_transform(self, piece, points, count);
+}
+
+static gboolean _turned_back(dt_iop_module_t *self, dt_dev_pixelpipe_iop_t *piece, float *const restrict points, const size_t count)
+{
+  _turn_as_shown(self, piece);
+  return self->so->distort_backtransform(self, piece, points, count);
+}
+
 #define NOT_READ "the picture data could not be read"
 static const char *_load_photo(tt_engine *e, const char *path, dt_imgid_t imgid)
 {
@@ -708,6 +730,12 @@ static const char *_load_photo(tt_engine *e, const char *path, dt_imgid_t imgid)
   dev->full.pipe->cache.mem_fraction = CACHE_SHARE;
   dt_iop_module_t *perspective = bridge_module(dev, "ashift");
   if(perspective) perspective->modify_roi_in = _steady_roi_in;
+  dt_iop_module_t *turn = bridge_module(dev, "flip");
+  if(turn)
+  {
+    turn->distort_transform = _turned;
+    turn->distort_backtransform = _turned_back;
+  }
   dt_iop_module_t *film = bridge_module(dev, "spektrafilm");
   if(film)
   {

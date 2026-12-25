@@ -1203,6 +1203,60 @@ static void small_areas(const int tries)
   tt_frame_release(none);
 }
 
+/* A turned photo at 100 %, after it was shown at other sizes: areas and spots are where they are in the
+ * photo that was opened just now */
+static void zoomed(const char *path)
+{
+  static const float turns[] = { 6, 5, 3 };
+  static const tt_view whole = { 1600, 1000, 0, 0.5, 0.5 }, close = { 1600, 1000, 1, 0.45, 0.55 }, half = { 1600, 1000, 0.5, 0.5, 0.5 };
+  const float at[2] = { 0.45, 0.35 };
+  const tt_spot s = spot(TT_CLONE, at, 1, 0.02, 0.05, 0.04);
+  for(size_t k = 0; k < sizeof(turns) / sizeof(turns[0]); k++)
+  {
+    tt_adjust a = photo.start;
+    a.values[TT_FRAME] = 1;
+    a.values[TT_TURN] = turns[k];
+    set(&a);
+    tt_area one = area(1);
+    one.adjust.values[TT_EXPOSURE] = 2;
+    tt_frame *first = NULL, *second = NULL;
+    tt_places before = { 0 };
+    float furthest = 0;
+    for(int again = 0; again < 2; again++)
+    {
+      tt_close(e);
+      open_photo(path);
+      set(&a);
+      if(again)
+      {
+        // the edits come while the turned picture is still in memory from another size
+        tt_set_view(e, &whole); tt_wait(e);
+        tt_set_view(e, &close); tt_wait(e);
+        tt_set_view(e, &half); tt_wait(e);
+        tt_set_view(e, &whole); tt_wait(e);
+      }
+      tt_set_view(e, &close);
+      tt_wait(e);
+      set_areas(&one, 1);
+      set_retouch(&s, 1, true);
+      tt_wait(e);
+      if(!again) { first = shot(); before = places; }
+      else second = shot();
+      set_retouch(NULL, 0, true);
+      set_areas(NULL, 0);
+    }
+    for(int p = 0; p < TT_PLACES * TT_PLACES; p++)
+      for(int c = 0; c < 2; c++) furthest = fmaxf(furthest, fabsf(places.at[p][c] - before.at[p][c]));
+    double mean;
+    const double most = part_differs(first, second, 0, 1, &mean);
+    CHECK(furthest == 0 && most < 0.002, "turned (%g) and zoomed before: places %.6f and the picture %.4f away", turns[k], furthest, most);
+    tt_frame_release(first);
+    tt_frame_release(second);
+    tt_set_view(e, &whole);
+    set(&photo.start);
+  }
+}
+
 static void where(const char *path)
 {
   if(!open_photo(path)) { failures++; return; }
@@ -1212,6 +1266,7 @@ static void where(const char *path)
   set_areas(NULL, 0);
   CHECK(places.photo == photo.id, "the window knows where the photo's places are");
   small_areas(6);
+  zoomed(path);
 }
 
 /* ------------------------------------------------ a photo that is cropped */
@@ -1422,11 +1477,9 @@ static void follow(const char *path)
       tt_wait(e);
       size_t now;
       uint8_t *last_one = shown_mask(&now);
-      // a drawn one goes by the places, and those of a lens correction are rounded another way at another zoom
-      const double off = expected == 2 ? 0.5 : 0;
       double mean = 0;
       for(size_t i = 0; now == size[expected] && i < now; i++) mean += abs(last_one[i] - exact[expected][i]) / (double)now;
-      CHECK(mask_now.area == areas[expected].id && now == size[expected] && mean <= off, "exact at the end: %s, %.4f of 255 away", cases[k], mean);
+      CHECK(mask_now.area == areas[expected].id && now == size[expected] && mean == 0, "exact at the end: %s, %.4f of 255 away", cases[k], mean);
       free(last_one);
       tt_focus_area(e, 0, -1);
       tt_set_view(e, &whole);
