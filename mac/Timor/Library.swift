@@ -94,6 +94,13 @@ final class Library: ObservableObject {
     @Published private(set) var importing: ImportNews?
     @Published private(set) var troubles: [(path: String, reason: String, isAdded: Bool)] = []
 
+    /// The window for photos on a memory card, while it is open.
+    @Published var choosing: CopyModel?
+    /// The copy that runs or has just ended.
+    @Published private(set) var copying: CopyNews?
+    var isCopying: Bool { copying.map { $0.result == nil } ?? false }
+    private var copier: Copier?
+
     /// The grid. It is told about every change, so it does not have to compare.
     weak var grid: GridView?
     var onMarked: () -> Void = {} // for the measurements
@@ -145,6 +152,9 @@ final class Library: ObservableObject {
             recentTags = settings.recentTags
             labelNames = settings.labelNames ?? [:]
             renamesImports = settings.renamesImports ?? false
+            copiesTo = settings.copiesTo
+            subfolder = settings.subfolder ?? .usualFolder
+            renamesCopies = settings.renamesCopies ?? false
             filter = settings.filter
             if let panels = settings.panels {
                 editor.openPanels = Set(panels.compactMap(Editor.Panel.init) + (settings.knowsFrame == nil ? [.frame] : []))
@@ -212,11 +222,17 @@ final class Library: ObservableObject {
         let renamer = Renamer(data.appendingPathComponent("renames"))
         renamer.store = { [engine] in engine.setNames($0) }
         renamer.known = Dictionary(uniqueKeysWithValues: engine.library().map { ($0.id, $0.path) })
-        engine.between { [weak self] in
-            let outcomes = renamer.recover()
+        let copier = Copier(data.appendingPathComponent("copies"))
+        engine.between { [weak self, engine] in
+            let outcomes = renamer.recover(), copies = copier.recover()
+            for copy in copies where copy.outcome.waitsFor == nil {
+                for file in copy.photos { _ = engine.add(file.to, original: file.original, imported: copy.record.imported) }
+                copier.forget(copy.record.id)
+            }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.renamer = renamer
+                self.copier = copier
                 self.findLastRename()
                 self.isReady = true
                 self.add(self.engine.library())
@@ -224,6 +240,11 @@ final class Library: ObservableObject {
                 if let first = self.shown.first { self.select(self.photos[first].id) }
                 if let last = outcomes.last {
                     self.renamed = (outcomes.map(\.words).joined(separator: " "), last.failure == nil && last.waitsFor == nil && last.goal == .new)
+                }
+                // one that only had to be put in order needs no words
+                if let last = copies.last(where: { $0.outcome.end != .done }) {
+                    self.copying = CopyNews(card: last.record.card, place: Self.place(of: last.record), total: 0, all: 0, before: 0,
+                                            result: last.outcome.words(Self.place(of: last.record)))
                 }
             }
         }
@@ -238,6 +259,7 @@ final class Library: ObservableObject {
         /// The scopes are in a window of their own, and where it was.
         var scopesApart: Bool?, scopesFrame: NSRect?
         var labelNames: [Int: String]?, renamesImports: Bool?
+        var copiesTo: String?, subfolder: NamePattern?, renamesCopies: Bool?
     }
 
     private func save() {
@@ -246,7 +268,8 @@ final class Library: ObservableObject {
                                            panels: Editor.Panel.allCases.filter(editor.openPanels.contains).map(\.rawValue),
                                            scopes: editor.scopes.shown.map(\.rawValue), showsStrip: editor.showsStrip, knowsFrame: true,
                                            scopesApart: editor.scopes.isApart, scopesFrame: editor.scopes.frame,
-                                           labelNames: labelNames, renamesImports: renamesImports))
+                                           labelNames: labelNames, renamesImports: renamesImports,
+                                           copiesTo: copiesTo, subfolder: subfolder, renamesCopies: renamesCopies))
             .write(to: data.appendingPathComponent("app.json"), options: .atomic)
     }
 
@@ -1186,8 +1209,8 @@ final class Library: ObservableObject {
 
     /// An import still has the old names on its list.
     private func isFree(for step: Step?) -> Bool {
-        guard case .rename = step, importing?.finished == false else { return true }
-        renamed = ("Names can be changed back when the import is finished.", false)
+        guard case .rename = step, importing?.finished == false || isCopying else { return true }
+        renamed = ("Names can be changed back when the \(isCopying ? "copy" : "import") is finished.", false)
         return false
     }
 
@@ -1209,7 +1232,7 @@ final class Library: ObservableObject {
         let asked = selection.count > 1 ? selected.filter { !$0.marks.removed } : lane.map(photo)
         return stackPlaces.isEmpty ? asked : whole(asked.map(\.id)).sorted { places[$0]! < places[$1]! }.map(photo)
     }
-    var canRename: Bool { isReady && !isRenaming && !isMaking && renaming == nil && counts.shown > 0 && importing?.finished ?? true }
+    var canRename: Bool { isReady && !isRenaming && !isMaking && renaming == nil && counts.shown > 0 && importing?.finished ?? true && !isCopying }
     /// The last rename that is still in effect, also from before a restart.
     @Published private(set) var lastRename: (id: Int, date: Date, photos: Int)?
     private func findLastRename() {
@@ -1554,15 +1577,15 @@ final class Library: ObservableObject {
     // MARK: import
 
     func chooseFolder() {
-        guard isReady, !isRenaming, renaming == nil else { return }
+        guard isReady, !isRenaming, renaming == nil, choosing == nil else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = true
         panel.prompt = "Import"
-        panel.message = "Choose a folder. Its photos are added where they are, and nothing is copied."
+        panel.message = "Choose a folder, and its photos are added where they are. Choose a memory card, and they are copied to your Mac."
         let box = NSButton(checkboxWithTitle: "Give the new photos other names", target: nil, action: nil)
-        box.toolTip = "You choose the names while the photos are imported. Without this nothing in the folder changes."
+        box.toolTip = "You choose the names while the photos are imported. Without this nothing in the folder changes. A card never changes."
         box.state = renamesImports ? .on : .off
         box.sizeToFit()
         let area = NSView(frame: NSRect(x: 0, y: 0, width: box.frame.width + 40, height: 44))
@@ -1572,7 +1595,12 @@ final class Library: ObservableObject {
         panel.isAccessoryViewDisclosed = true
         guard panel.runModal() == .OK else { return }
         if renamesImports != (box.state == .on) { renamesImports = box.state == .on; save() }
-        panel.urls.forEach { importFolder($0.path) }
+        let folders = panel.urls.map(\.path)
+        if folders.contains(where: Card.isCard) { offerCopy(folders) } else { importFolders(folders) }
+    }
+
+    private func importFolders(_ paths: [String]) {
+        paths.forEach(importFolder)
         if renamesImports { renameImport() }
     }
 
@@ -1601,6 +1629,128 @@ final class Library: ObservableObject {
         var news = news
         news.photos = []
         importing = news
+    }
+
+    // MARK: copying from a memory card
+
+    /// Where the last card went, and how.
+    private var copiesTo: String?, subfolder = NamePattern.usualFolder, renamesCopies = false
+    private let copies = DispatchQueue(label: "copies", qos: .userInitiated)
+    /// The Mac does not go to sleep while it copies.
+    private var activity: NSObjectProtocol?
+
+    /// For photos that should not stay where they are.
+    func offerCopy(_ folders: [String]) {
+        guard isReady, !isRenaming, renaming == nil, choosing == nil else { return }
+        closeNotice()
+        let pictures = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first?.path ?? NSHomeDirectory()
+        choosing = CopyModel(folders.map(Card.real), photos: photos, base: copiesTo ?? pictures, subfolder: subfolder,
+                             names: renamesCopies || renamesImports ? patterns.last : nil, job: patterns.job)
+    }
+
+    func closeCopying() {
+        choosing?.close()
+        choosing = nil
+        takeKeys()
+    }
+
+    /// Only into the library, as from any other folder.
+    func addInPlace(_ model: CopyModel) {
+        closeCopying()
+        importFolders(model.folders)
+    }
+
+    /// Does what the window shows. If a folder has changed meanwhile, the window shows the new state instead.
+    func copy(_ model: CopyModel) {
+        guard !isCopying, model.canCopy else { return }
+        model.check { [weak self] isSame in
+            guard let self, isSame, !isCopying, choosing === model else { return }
+            (copiesTo, subfolder, renamesCopies) = (model.base, model.subfolder, model.names != nil)
+            patterns.use(model.names ?? patterns.last, job: model.job)
+            save()
+            closeCopying()
+            begin(model.plan, from: model.card, to: Card.real(model.base))
+        }
+    }
+
+    private func begin(_ plan: CopyPlan, from card: String, to base: String) {
+        guard let copier else { return }
+        closeNotice()
+        if importing?.finished == true, troubles.isEmpty { closeImport() } // one notice is enough
+        let place = ((plan.folders.count == 1 ? plan.folders[0] : base) as NSString).lastPathComponent
+        copying = CopyNews(card: card, place: place, total: plan.photos, all: plan.bytes, before: plan.before)
+        activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "Copying photos from a card")
+        let imported = Date()
+        copier.isStopped = false
+        copier.placed = { [weak self, engine] files in Self.take(files, imported, engine, for: self) }
+        var last = DispatchTime.now()
+        copier.goesOn = { [weak self] done, bytes in
+            guard DispatchTime.now() > last + 0.1 else { return }
+            last = .now()
+            DispatchQueue.main.async {
+                self?.copying?.done = done
+                self?.copying?.bytes = bytes
+            }
+        }
+        copies.async { [weak self, engine] in
+            if !plan.there.isEmpty { Self.take(plan.there, imported, engine, for: self) }
+            let outcome = plan.groups.isEmpty ? Copier.Outcome() : copier.copy(plan.groups, card: card, to: base, imported: imported)
+            engine.between { // the library has all of them now
+                copier.forget(outcome.record)
+                DispatchQueue.main.async { self?.ended(outcome, plan) }
+            }
+        }
+    }
+
+    /// Puts photos into the library that have come into their folder. Comes back at once.
+    private nonisolated static func take(_ files: [CopyPlan.File], _ imported: Date, _ engine: Engine, for library: Library?) {
+        engine.between { [weak library] in
+            var photos: [Photo] = [], problems: [(path: String, reason: String)] = []
+            for file in files where file.isPhoto {
+                let (new, problem) = engine.add(file.to, original: file.original, imported: imported)
+                photos += new
+                if let problem { problems.append((file.to, problem)) }
+                else if new.first?.isRaw ?? false, Engine.isCutOff(file.to) { problems.append((file.to, "the end of the file is missing, so a part of the photo may be too")) }
+            }
+            DispatchQueue.main.async { [photos, problems] in
+                library?.add(photos)
+                library?.copying?.problems += problems
+            }
+        }
+    }
+
+    private func ended(_ outcome: Copier.Outcome, _ plan: CopyPlan) {
+        guard var news = copying else { return }
+        activity.map(ProcessInfo.processInfo.endActivity)
+        activity = nil
+        var words = outcome.words(news.place, before: plan.before, damaged: news.problems.count)
+        if !plan.there.isEmpty { words = "Added \(plan.there.count == 1 ? "1 photo that was" : "\(plan.there.count.formatted()) photos that were") on this Mac already. " + words }
+        news.problems = outcome.problems + news.problems
+        news.result = words
+        copying = news
+        choosing?.compare(with: photos)
+        onCopied(outcome)
+    }
+    var onCopied: (Copier.Outcome) -> Void = { _ in } // for the measurements
+
+    /// After the file that is being copied. What is there stays.
+    func stopCopying() {
+        copying?.isStopping = true
+        copier?.isStopped = true
+    }
+
+    /// Before the app ends. The library still takes what is complete.
+    func endCopying() {
+        copier?.isStopped = true
+        copies.sync {}
+    }
+
+    func closeCopies() { if !isCopying { copying = nil } }
+
+    /// Where the photos went, in one word.
+    private static func place(of record: Copier.Record) -> String {
+        let folders = Set(record.groups.joined().map { ($0.to as NSString).deletingLastPathComponent })
+        return ((folders.count == 1 ? folders.first! : record.base) as NSString).lastPathComponent
     }
 
     // MARK: the larger picture in the sidebar

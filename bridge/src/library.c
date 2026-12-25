@@ -19,6 +19,7 @@
  */
 
 #include "library.h"
+#include "facts.h"
 #include "looks.h"
 #include "places.h"
 #include "versions.h"
@@ -176,11 +177,12 @@ static gboolean _same(const tt_marks *a, const tt_marks *b)
     && a->stack == b->stack;
 }
 
-// darktable counts microseconds since the year 1
+#define UNIX_EPOCH 62135596800 // darktable counts microseconds since the year 1
+
 static int64_t _seconds(sqlite3_stmt *stmt, const int column)
 {
   const int64_t time = sqlite3_column_int64(stmt, column);
-  return time > 0 ? time / G_TIME_SPAN_SECOND - 62135596800 : 0;
+  return time > 0 ? time / G_TIME_SPAN_SECOND - UNIX_EPOCH : 0;
 }
 
 static tt_item _item(sqlite3_stmt *stmt)
@@ -575,6 +577,25 @@ void tt_items_free(tt_item *items, const int32_t count)
   g_free(items);
 }
 
+tt_item *tt_look(const char *path)
+{
+  camera_facts_t facts;
+  if(!camera_facts(path, &facts)) return NULL;
+  const char *ending = strrchr(path, '.');
+  const int kind = ending ? dt_imageio_get_type_from_extension(ending) : 0;
+  char maker[64] = "", model[64] = "", alias[64] = "";
+  if(facts.model[0])
+    dt_imageio_lookup_makermodel(facts.maker, facts.model, maker, sizeof(maker), model, sizeof(model), alias, sizeof(alias));
+  char *camera = g_strconcat(maker, " ", model, NULL);
+  tt_item *item = g_malloc0(sizeof(tt_item));
+  *item = (tt_item){ .marks = { .tags = "", .version = "" }, .path = g_strdup(path),
+                     .raw = !(kind & (DT_IMAGE_LDR | DT_IMAGE_HDR)), .orientation = 1, .taken = facts.taken,
+                     .camera = g_strstrip(camera), .lens = g_strdup(facts.lens), .maker = g_strdup(maker),
+                     .original = g_strdup(""), .title = g_strdup(""), .description = g_strdup(""),
+                     .place = "", .region = "", .country = "" };
+  return item;
+}
+
 /* ---------------------------------------------------------------- import */
 
 static gboolean _supported(const char *name)
@@ -744,9 +765,7 @@ typedef struct _import_t
   tt_import_step step;
 } _import_t;
 
-/* A folder that a program shows as one document, such as a Photos library.
- * What is in there belongs to that program. */
-static gboolean _is_document(const char *name)
+bool tt_is_document(const char *name)
 {
   static const char *endings[] = { ".photoslibrary", ".migratedphotolibrary", ".aplibrary",
                                    ".photolibrary", ".lrlibrary", ".lrdata", ".lrcat-data",
@@ -795,7 +814,7 @@ static void _find_files(library_t *l, _import_t *import, const char *folder)
     struct stat info;
     const gboolean known = !lstat(entry.path, &info);
     const gboolean is_folder = known && S_ISDIR(info.st_mode); // links could go in circles
-    if(is_folder ? !_is_document(name) : known && _supported(name))
+    if(is_folder ? !tt_is_document(name) : known && _supported(name))
     {
       entry.key = g_utf8_collate_key_for_filename(name, -1);
       g_array_append_val(is_folder ? folders : files, entry);
@@ -855,30 +874,38 @@ static _import_t *_import_begin(library_t *l, char *folder, const GTimeSpan time
   return import;
 }
 
-/* one more photo is there, unless it is a version that was removed; one that was brought back has marks */
-static void _tell_photo(library_t *l, _import_t *import, const dt_imgid_t id, const char *path)
+/* what the library has for a photo; false if there is none, or if this version was removed */
+static gboolean _entry(library_t *l, const dt_imgid_t id, tt_item *item)
 {
   sqlite3_stmt *stmt = _query(ITEM_COLUMNS " WHERE i.id = ?1", id);
-  if(stmt && sqlite3_step(stmt) == SQLITE_ROW)
+  gboolean there = stmt && sqlite3_step(stmt) == SQLITE_ROW;
+  if(there)
   {
-    tt_item item = _item(stmt);
+    *item = _item(stmt);
     pthread_mutex_lock(&l->lock);
     const tt_marks *marks = _marks(l, id);
-    if(marks) item.marks = *marks;
+    if(marks) item->marks = *marks; // one that was brought back has some
     pthread_mutex_unlock(&l->lock);
-    if(!item.marks.removed)
-    {
-      import->step.item = &item;
-      if(item.raw && tt_is_cut_off(path))
-      {
-        import->step.problem = "the end of the file is missing, so a part of the photo may be too";
-        import->step.problem_path = path;
-      }
-      _tell(l, import);
-    }
-    _clear_item(&item);
+    there = !item->marks.removed;
+    if(!there) _clear_item(item);
   }
   sqlite3_finalize(stmt);
+  return there;
+}
+
+/* one more photo is there */
+static void _tell_photo(library_t *l, _import_t *import, const dt_imgid_t id, const char *path)
+{
+  tt_item item;
+  if(!_entry(l, id, &item)) return;
+  import->step.item = &item;
+  if(item.raw && tt_is_cut_off(path))
+  {
+    import->step.problem = "the end of the file is missing, so a part of the photo may be too";
+    import->step.problem_path = path;
+  }
+  _tell(l, import);
+  _clear_item(&item);
 }
 
 /* the next photo, or the end; returns the import if there is more to do */
@@ -1049,6 +1076,29 @@ static void _keep_first_name(const dt_imgid_t id, const char *name)
   _do_with("INSERT INTO main.meta_data (id, key, value) SELECT ?1, key, ?2 FROM data.meta_data"
            " WHERE tagname = '" FIRST_NAME "' AND NOT EXISTS"
            " (SELECT * FROM main.meta_data AS m WHERE m.id = ?1 AND m.key = data.meta_data.key)", id, name);
+}
+
+tt_item *tt_add(tt_engine *e, const char *path, const char *original, const int64_t imported, int32_t *count,
+                const char **problem)
+{
+  library_t *l = library_of(e);
+  gboolean added;
+  *problem = NULL;
+  const dt_imgid_t id = library_add(l, path, (imported + UNIX_EPOCH) * G_TIME_SPAN_SECOND, &added, problem);
+  GArray *items = g_array_new(FALSE, FALSE, sizeof(tt_item));
+  GArray *versions = dt_is_valid_imgid(id) ? versions_of(id) : g_array_new(FALSE, FALSE, sizeof(dt_imgid_t));
+  gchar *name = g_path_get_basename(path);
+  for(guint k = 0; k < versions->len; k++)
+  {
+    const dt_imgid_t version = g_array_index(versions, dt_imgid_t, k);
+    tt_item item;
+    if(strcmp(name, original)) _keep_first_name(version, original);
+    if(added && _entry(l, version, &item)) g_array_append_val(items, item);
+  }
+  g_free(name);
+  g_array_free(versions, TRUE);
+  *count = items->len;
+  return (tt_item *)g_array_free(items, !items->len);
 }
 
 typedef struct _naming_t

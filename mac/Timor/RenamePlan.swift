@@ -123,9 +123,9 @@ struct RenameSource {
     static func isPhoto(_ name: String) -> Bool { photoEndings.contains(ending(name).lowercased()) }
     private static let photoEndings = Set(["mov", "mp4", "wav", "thm", "lrv", "aae"] + Engine.photoEndings)
 
-    private struct Folder {
+    struct Folder {
         let isThere: Bool, isWritable: Bool
-        private let names: [String]
+        let names: [String]
         /// Files that belong together, by their name without an ending.
         private(set) var photos: [String: [String]] = [:], sidecars: [String: [String]] = [:]
 
@@ -266,22 +266,7 @@ struct RenamePlan {
         }
 
         func several(_ n: Int, _ one: String, _ more: String) -> String { n == 1 ? "1 \(one)" : "\(n.formatted()) \(more)" }
-        for kind in NamePattern.Kind.allCases {
-            guard let n = missing[kind] else { continue }
-            let who = several(n, "photo doesn’t", "photos don’t")
-            switch kind {
-            case .job: notes.append("There is no job name yet, so it is left out.")
-            case .date, .time: notes.append("\(who) say when \(n == 1 ? "it was" : "they were") taken. “\(kind.substitute)” is used instead.")
-            default: notes.append("\(who) name the \(kind == .lens ? "lens" : "camera"). “\(kind.substitute)” is used instead.")
-            }
-        }
-        if !replaced.isEmpty {
-            let list = replaced.sorted().map { $0.unicodeScalars.allSatisfy { $0.value < 32 } ? "line breaks" : "“\($0)”" }
-            notes.append("File names can’t have \(list.formatted(.list(type: .or).locale(Locale(identifier: "en_US")))). There is a dash instead.")
-        }
-        if let block = pattern[.sequence], pattern.digits(count) > block.format.digits {
-            notes.append("The numbers have \(pattern.digits(count)) digits, so that all names sort in order.")
-        }
+        notes = pattern.notes(missing: missing, replaced: replaced, count: count)
         if edits > 0 { notes.append(several(edits, "file with edits, such as .xmp, gets the new name of its photo.", "files with edits, such as .xmp, get the new names of their photos.")) }
         if goingAlong > 0 { notes.append(several(goingAlong, "more file has the same name as a photo and goes along.", "more files have the same names as photos and go along.")) }
         // more photos than were asked for: the other half of a raw file and a JPEG

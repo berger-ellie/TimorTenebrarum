@@ -2,7 +2,7 @@
 
 A photo editor for the Mac with darktable's engine and an interface of its own.
 
-So far it can do Culling: import a folder; look at the photos in a grid, one by
+So far it can do Culling: import a folder, or copy the photos from a memory card; look at the photos in a grid, one by
 one, two side by side, or several at once; put similar shots into stacks; mark them with stars, color labels,
 tags and Reject; filter them, also by where they were taken; and rename them, already during the import if you like. And it can do Adjust: crop, straighten, perspective and lens
 correction, white balance, light, presence, curves, color, black and white, noise, sharpness, film looks, LUTs, grain,
@@ -11,8 +11,8 @@ should not be there. One photo can have several versions, and a look can be save
 separate test app shows one photo with one Exposure slider.
 
 Photos stay where they are. Nothing in their folders is changed, with one
-exception: Rename changes the names of files, and only when it is asked to. (Export can be told to put
-its files there, but it never replaces a photo.) Marks
+exception: Rename changes the names of files, and only when it is asked to. (Export and the import from a card can be told to put
+files there, but they never replace one.) Nothing on a memory card is ever changed. Marks
 and adjustments are kept in the app's own library. Sidecar files (`.xmp`) are neither read nor
 written.
 
@@ -108,6 +108,38 @@ and tags. There is still only one file, and nothing is written next to it.
 In darktable's terms a version is a duplicate. `bridge/src/versions.c` copies what the library has about the photo, in one
 transaction, and not darktable's own function: that one looks for `.xmp` files in the folder.
 
+## Import
+
+Import… (Cmd+I) takes one or more folders. Photos that are on the Mac or on another disk stay where they are, and the library
+only remembers where that is.
+
+If the folder is on a memory card, the photos are copied first. A card is a disk that can be taken out, or a folder as cameras make it: one
+that is called `DCIM`, or has one in it. The window asks for a few things, and has them as they were the last time:
+
+- **Copy to**: a folder. **Subfolder**: made for you, from the same blocks as new names, and usually from the date and the job name, such as
+  `2026-12-24_Harbor`. Photos of two days go to two folders.
+- **Names**: as on the card, or new ones with a pattern (see Renaming). Every folder has its own numbers, and they go on after the last one
+  that is there. If a name is in use already, the photo gets a number after it.
+- A list shows every photo with its new place before anything is copied, and the button says how many there are and how large.
+
+"Add them where they are" is there too, for a folder that only looks like a card.
+
+What one can rely on:
+
+- The card is only read. Files that belong together, such as a raw file with its JPEG and its sound, go to the same folder with names that match.
+- Each file is first written with a hidden name, read again from the disk, and compared with what the card gave (SHA-256). Only then it
+  gets its name. No file is ever replaced: macOS itself refuses a name that is taken.
+- The photos show in the grid while the others are still being copied. One can mark them at once. Rename waits until the copy is done.
+- If the card is pulled out, the disk is full, or the app or the Mac stops halfway, all photos that have a name are whole, and the rest
+  is still on the card. Importing the card again goes on there.
+- Photos that are in the library already are left out, also when they have been renamed or moved to another folder since. The window says
+  how many. They are recognized by the name they had on the card, their size, and both ends of the file.
+- There has to be room for all photos, and 1 GB must stay free.
+- Movies that don't belong to a photo stay on the card, because Timor is for photos. The window says how many.
+
+`Card.swift` looks at the card, `CopyPlan.swift` decides on folders and names, and `Copier.swift` copies. A list of what goes where is in
+`copies/` in the data folder until the copy is done. The choices of the window are in `app.json`.
+
 ## Renaming
 
 Rename… (Cmd+R) is about the selected photos, or about all that are shown if only
@@ -135,10 +167,10 @@ Patterns can be saved; they are in `name-patterns.json` in the data folder.
 
 Import has a checkbox for it: "Give the new photos other names". The same window then opens while the import runs. The names can be
 chosen meanwhile, and the files change after the last photo is there. Photos that were in the library before keep their names. Without
-the checkbox an import changes no file.
+the checkbox an import changes no file. Photos from a card get their new names while they are copied, and the card keeps the old ones.
 
 `NamePattern.swift` makes names, `RenamePlan.swift` finds what stands in their way,
-and `Renamer.swift` is the only code that changes anything in a photo folder.
+and `Renamer.swift` changes the names. Only this and `Copier.swift`, which adds files, change anything in a photo folder.
 
 ## Adjust
 
@@ -688,6 +720,19 @@ WORK_DIR=$WORK/rename-test mac/Tests/rename-test.sh
 WORK_DIR=$WORK/shoot-test mac/Tests/shoot-test.sh raw-files
 ```
 
+Copying from a memory card, on made-up files: folders and names, photos that were copied before, cards and disks that fail, and
+forced quits at every step. Plain folders stand in for the card, so macOS asks for nothing:
+
+```sh
+WORK_DIR=$WORK/copy-test mac/Tests/copy-test.sh
+```
+
+What the library does with copied photos, with a few raw files, which are only read, and a new folder:
+
+```sh
+$BUILD_DIR/card_test $ENGINE_PREFIX $WORK/card-test raw-files
+```
+
 The app, in its window: it imports a folder, scrolls, presses keys that only the
 app gets, checks the marks, writes a report, and closes. Use a new `TIMOR_DATA_DIR`,
 and more than 200 photos for `--keys`, `--check` and `--speed`. `--resize` makes the window
@@ -781,7 +826,9 @@ In the app, `--frame` crops, turns and straightens with the mouse, `--frame-spee
 with a name, `--stacks` makes, opens, changes and undoes stacks, names the color labels, and tries Show original if a photo is edited
 (such as after `--adjust-many 3`), `--stacked stack.txt` checks after a
 restart what that one left, `--similar` looks for similar shots and lists how different the pictures are, and `--import-rename FOLDER` imports
-a folder with new names, which changes its files: only for copies. `--versions` makes, names, shows and removes versions, in Culling and Adjust. It leaves one, so that a
+a folder with new names, which changes its files: only for copies. `--import-card FOLDER --copy-to FOLDER` takes a folder with `DCIM` in it
+for a card and copies its photos to the other one, which should be empty: it stops halfway, goes on, and tries it once more when all are there.
+`--leave-copying` is ended the hard way in the middle, and a start with `--go-on-copying` finishes what that one left. `--versions` makes, names, shows and removes versions, in Culling and Adjust. It leaves one, so that a
 second start with `--compare` can see if it is still there.
 
 Export, without a window: sizes, colors, borders, watermarks, HDR and metadata of all kinds of files, that the pixels are those of the
@@ -868,7 +915,7 @@ events that only the app gets, writes a report, and closes.
 ## Known limits
 
 - A raw file and a JPEG of the same photo appear as two photos. "Stack similar shots…" can put them into one stack.
-- An import leaves the photos where they are. It doesn't copy them from a memory card.
+- Movies are not copied from a memory card, except short ones that belong to a photo.
 - An import includes subfolders. If the end of a raw file is missing, the import
   says so. This can't be told for Panasonic's `.rw2` files.
 - Photos can't be searched for after a move yet, or after another program renamed

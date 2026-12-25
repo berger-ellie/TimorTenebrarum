@@ -10,8 +10,8 @@
 
 import Foundation
 
-/// Gives files other names in their folders, and takes it back. This is the only
-/// code in the app that changes anything in a photo folder.
+/// Gives files other names in their folders, and takes it back. Only this and the Copier
+/// change anything in a photo folder, and the Copier only adds files.
 ///
 /// A list of all files with their old and new names is on the disk before the
 /// first file changes, and says at any time what is going on. If the app or the
@@ -286,19 +286,22 @@ final class Renamer {
 
     private func move(_ folder: String, _ from: String, _ to: String) -> Int32 {
         let refused = canMove(from)
-        if refused != 0 { return refused }
-        let old = folder + "/" + from, new = folder + "/" + to
+        return refused != 0 ? refused : Self.move(folder + "/" + from, folder + "/" + to, isSimpleDisk: isSimpleDisk)
+    }
+
+    /// Never replaces a file. Returns 0 or what went wrong.
+    static func move(_ old: String, _ new: String, isSimpleDisk: Bool = false) -> Int32 {
         if !isSimpleDisk {
             if renamex_np(old, new, UInt32(RENAME_EXCL)) == 0 { return 0 }
             guard errno == ENOTSUP || errno == EINVAL else { return errno }
         }
         // some network disks cannot check it themselves, so look first
-        if let there = Self.info(new), there.number != Self.info(old)?.number { return EEXIST }
+        if let there = info(new), there.number != info(old)?.number { return EEXIST }
         return Darwin.rename(old, new) == 0 ? 0 : errno
     }
 
     /// Onto the disk, in case the power goes.
-    private static func flush(_ path: String) {
+    static func flush(_ path: String) {
         let file = open(path, O_RDONLY)
         guard file >= 0 else { return }
         if fcntl(file, F_FULLFSYNC) != 0 { fsync(file) }

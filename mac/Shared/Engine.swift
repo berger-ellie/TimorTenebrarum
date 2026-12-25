@@ -356,7 +356,8 @@ struct Pasting {
 }
 
 /// The bridge for Swift. Call it from the main thread; answers arrive there too.
-final class Engine {
+/// between() can be called from any thread.
+final class Engine: @unchecked Sendable {
     struct Folders {
         var engine: String
         var data: String
@@ -725,6 +726,26 @@ final class Engine {
         while let ending = next?.pointee { all.append(String(cString: ending).lowercased()); next = next?.advanced(by: 1) }
         return all
     }()
+
+    static func isDocument(_ folder: String) -> Bool { tt_is_document(folder) }
+
+    /// When and with what the photo in a file was taken that is not in the library. The
+    /// rest is empty. On any thread.
+    static func look(_ path: String) -> Photo? {
+        guard let item = tt_look(path) else { return nil }
+        defer { tt_items_free(item, 1) }
+        return Photo(item.pointee)
+    }
+
+    /// Add one photo that got here a moment ago, with the name it had before. Comes back with
+    /// it, unless it is there already or can't be read. Only inside between().
+    func add(_ path: String, original: String, imported: Date) -> (photos: [Photo], problem: String?) {
+        guard let handle else { return ([], nil) }
+        var count: Int32 = 0, problem: UnsafePointer<CChar>?
+        let items = tt_add(handle, path, original, Int64(imported.timeIntervalSince1970), &count, &problem)
+        defer { if let items { tt_items_free(items, count) } }
+        return (items.map { items in (0..<Int(count)).map { Photo(items[$0]) } } ?? [], problem.map { String(cString: $0) })
+    }
 
     /// Do this while the engine reads no photo, on a thread of the library's own.
     /// Comes back at once.
