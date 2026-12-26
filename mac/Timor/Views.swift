@@ -281,7 +281,7 @@ struct RemovedStrip: View {
         if photos == 0 { return versions == 1 ? "Removed 1 version. The photo is still in the library." : "Removed \(version). The photos are still in the library." }
         let photo = photos == 1 ? "1 photo" : "\(photos.formatted()) photos"
         return "Removed \(photo)\(versions > 0 ? " and \(version) of others" : "") from the library. "
-            + (photos == 1 ? "The file is still in its folder." : "The files are still in their folders.")
+            + (photos == 1 ? "It is still in its folder." : "The files are still in their folders.")
     }
 
     var body: some View {

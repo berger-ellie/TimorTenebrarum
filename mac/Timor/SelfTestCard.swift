@@ -15,6 +15,8 @@ import CryptoKit
 /// nothing to ask for.
 extension SelfTest {
     private var target: String { Card.real(options["--copy-to"] ?? "") }
+    /// Photos in the library. A HEIF counts with its raw file.
+    private var copied: Int { library.photos.filter { !$0.isPaired }.count }
 
     /// Contents and dates of all files in a folder, by their paths in it.
     private func contents(_ folder: String) -> [String: String] {
@@ -38,7 +40,7 @@ extension SelfTest {
 
     /// The whole way: the window, a copy that is stopped, one that goes on, and once more when everything is there.
     func importingCard(_ card: String) async {
-        let before = contents(card), old = library.photos.count
+        let before = contents(card), old = copied
         check("the folder is a card: \(Card.name(card))", Card.isCard(card) && !Card.isCard(target))
         let begin = CACurrentMediaTime()
         guard let model = await opened(card) else { return check("the window opens", false) }
@@ -64,19 +66,19 @@ extension SelfTest {
         model.editing = .subfolder; await pause(0.4)
         await pictureIfAsked("card-subfolder")
         model.editing = nil
-        check("no photo is copied before one says so", library.photos.count == old && contents(target).isEmpty)
+        check("no photo is copied before one says so", copied == old && contents(target).isEmpty)
 
         press("\r", .command)
         _ = await wait(10) { library.isCopying }
         check("Cmd+Return begins, and the window closes", library.isCopying && library.choosing == nil)
-        _ = await wait(60) { library.photos.count - old >= 3 }
-        check("photos show while others are still being copied: \(library.photos.count - old)", library.isCopying && library.photos.count - old < photos)
+        _ = await wait(60) { copied - old >= 3 }
+        check("photos show while others are still being copied: \(copied - old)", library.isCopying && copied - old < photos)
         check("no renaming meanwhile", !library.canRename)
         await pictureIfAsked("card-copying")
         library.stopCopying()
         _ = await wait(30) { !library.isCopying }
         await settle()
-        let half = library.photos.count - old
+        let half = copied - old
         check("stopped: \(library.copying?.result ?? "")", half > 0 && half < photos && library.copying?.result?.contains("Import the card again") ?? false)
         check("\(half) photos are there, and nothing else", contents(target).keys.allSatisfy { !$0.contains(".timor-") } && library.photos.filter { $0.path.hasPrefix(target) }.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
         await pictureIfAsked("card-stopped")
@@ -91,7 +93,7 @@ extension SelfTest {
         let seconds = CACurrentMediaTime() - start
         say("copied \(Card.size(bytes)) in \(String(format: "%.1f", seconds)) s, \(Card.size(Int64(Double(bytes) / seconds))) a second")
         await settle(); await pause(0.6)
-        check("all are there: \(library.copying?.result ?? "")", library.photos.count - old == photos && library.copying?.problems.isEmpty ?? false)
+        check("all are there: \(library.copying?.result ?? "")", copied - old == photos && library.copying?.problems.isEmpty ?? false)
         await pictureIfAsked("card-copied")
         await checkCard(card, before)
         let times = Set(library.photos.map(\.imported))
@@ -122,14 +124,14 @@ extension SelfTest {
         model.names = .usual
         model.job = "Harbor"; _ = await wait(5) { model.isCurrent }
         library.copy(model)
-        _ = await wait(60) { library.isCopying && library.photos.count >= 5 }
-        say("\(library.photos.count) of \(model.plan.photos) photos are copied")
+        _ = await wait(60) { library.isCopying && copied >= 5 }
+        say("\(copied) of \(model.plan.photos) photos are copied")
         try? log.write(toFile: out + "/report.txt", atomically: true, encoding: .utf8)
         kill(getpid(), SIGKILL)
     }
 
     func goOnCopying(_ card: String) async {
-        let before = contents(card), there = library.photos.count
+        let before = contents(card), there = copied
         check("it says what happened: \(library.copying?.result ?? "nothing")", library.copying?.result?.contains("Metus Obscura was closed") ?? false)
         check("\(there) photos are there, all with their files, and nothing else", there >= 5 && contents(target).count >= there
               && contents(target).keys.allSatisfy { !$0.contains(".timor-") } && library.photos.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
@@ -140,7 +142,7 @@ extension SelfTest {
         _ = await wait(10) { library.isCopying }
         _ = await wait(600) { !library.isCopying }
         await settle()
-        check("the rest is copied: \(library.copying?.result ?? "")", library.photos.count == there + model.plan.photos)
+        check("the rest is copied: \(library.copying?.result ?? "")", copied == there + model.plan.photos)
         await checkCard(card, before)
     }
 }
