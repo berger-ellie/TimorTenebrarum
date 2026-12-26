@@ -56,22 +56,22 @@ data folder.
 "Name the colors…" gives the five color labels names, such as "To the client" for Red. The name is then used wherever the
 label is: "To the client (red)". The names go for the whole library and are in `app.json` in the data folder.
 
-### Raw files with a HEIF
+### Raw files with a JPEG or HEIF
 
-Many cameras can write a HEIF next to each raw file. The two are one photo here: they take one place in the grid, count as one, and have
-one set of stars, labels and tags. What is shown, edited and exported is the raw file. The sidebar says so: `DSCF0042.RAF + HIF`.
+Many cameras can write a JPEG or a HEIF next to each raw file. The two are one photo here: they take one place in the grid, count as one, and have
+one set of stars, labels and tags. What is shown, edited and exported is the raw file. The sidebar says so: `DSCF0042.RAF + HIF`. The same goes for
+a raw file with both.
 
-- They belong together if they are in the same folder, have the same name (ending `.hif`, `.heic` or `.heif`), and were taken at the same
-  moment. A HEIF without its raw file is an ordinary photo.
-- Rename, the import from a card and "Remove from library" always take both.
-- In a library from before this was so, the raw file gets the stars, label, tags and stack of the HEIF if it has none itself. The photo
+- They belong together if they are in the same folder, have the same name (ending `.jpg`, `.jpeg`, `.hif`, `.heic` or `.heif`), and were taken at the same
+  moment. A JPEG or HEIF without its raw file is an ordinary photo, and a TIFF or PNG always is.
+- Rename, the import from a card and "Remove from library" always take all of them.
+- In a library from before this was so, the raw file gets the stars, label, tags and stack of the other file if it has none itself. The photo
   only stays rejected if both files were.
-- A HEIF that was edited before stays a photo of its own, so that no edits disappear. After "Reset all" and a restart it is one with the raw file.
-- A HEIF that another program, or this one, has made from the raw file into the same folder under the same name looks the same from outside, and is hidden too
-  when that folder is imported.
-- JPEGs are not a part of this: a raw file and its JPEG are two photos, which a stack can hold together.
+- A JPEG or HEIF that was edited before stays a photo of its own, so that no edits disappear. After "Reset all" and a restart it is one with the raw file.
+- A JPEG or HEIF that another program, or this one, has made from the raw file into the same folder under the same name looks the same from outside, and is hidden too
+  when that folder is imported. It is a photo of its own if it has another name or another folder.
 
-The library knows the HEIFs too, in darktable's list of photos, and the table `main.timor_pairs` says which of them are not shown
+The library knows these files too, in darktable's list of photos, and the table `main.timor_pairs` says which of them are not shown
 (`bridge/src/pairs.c`, and `_pair` in `library.c`).
 
 ### Stacks
@@ -724,7 +724,7 @@ $BUILD_DIR/stacks_test $ENGINE_PREFIX $WORK/stacks-test again
 $BUILD_DIR/stacks_test $ENGINE_PREFIX $WORK/places-test places
 ```
 
-Raw files with a HEIF, without a window: import, marks, removal, and a library from before they were one photo. It makes its own files:
+Raw files with a JPEG or HEIF, without a window: import, marks, removal, and a library from before they were one photo. It makes its own files:
 
 ```sh
 WORK_DIR=$WORK/pairs-test bridge/test/pairs-test.sh
@@ -852,7 +852,7 @@ In the app, `--frame` crops, turns and straightens with the mouse, `--frame-spee
 with a name, `--stacks` makes, opens, changes and undoes stacks, names the color labels, and tries Show original if a photo is edited
 (such as after `--adjust-many 3`), `--stacked stack.txt` checks after a
 restart what that one left, `--similar` looks for similar shots and lists how different the pictures are, `--pairs` tries a folder of raw files with their
-HEIFs, which it also renames and names back: only for copies, and `--import-rename FOLDER` imports
+JPEGs or HEIFs, which it also renames and names back: only for copies, and `--import-rename FOLDER` imports
 a folder with new names, which changes its files: only for copies. `--import-card FOLDER --copy-to FOLDER` takes a folder with `DCIM` in it
 for a card and copies its photos to the other one, which should be empty: it stops halfway, goes on, and tries it once more when all are there.
 `--leave-copying` is ended the hard way in the middle, and a start with `--go-on-copying` finishes what that one left. `--versions` makes, names, shows and removes versions, in Culling and Adjust. It leaves one, so that a
@@ -944,7 +944,6 @@ events that only the app gets, writes a report, and closes.
 
 ## Known limits
 
-- A raw file and a JPEG of the same photo appear as two photos. "Stack similar shots…" can put them into one stack.
 - Movies are not copied from a memory card, except short ones that belong to a photo.
 - An import includes subfolders. If the end of a raw file is missing, the import
   says so. This can't be told for Panasonic's `.rw2` files.

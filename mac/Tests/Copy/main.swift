@@ -64,7 +64,8 @@ func makeCard(_ card: String) {
     put("\(card)/DCIM/101_FUJI/IMG_0001.RAF", "other")
     put("\(card)/MISC/INDEX.DAT", size: 10)
 }
-let onCard = 6, groupsOnCard = 5
+/// The first one is a raw file with a JPEG, which are one photo.
+let onCard = 5
 
 func source(_ card: String, known: [Photo] = []) -> (CardSource, Twins) {
     var source = CardSource([card])
@@ -97,18 +98,18 @@ func plans(_ work: String) {
 
     print("- what is on it")
     let all = source(card).0
-    same("photos with what belongs to them", all.groups.count, groupsOnCard)
+    same("photos with what belongs to them", all.groups.count, onCard)
     same("one of them", all.groups[0].files.map(\.name), ["IMG_0001.RAF", "IMG_0001.JPG"])
     same("with a spoken note", all.groups[1].files.map(\.name), ["IMG_0002.RAF", "IMG_0002.WAV"])
     same("movies", all.movies, 1)
-    same("the same folder twice", CardSource([card, card + "/DCIM/100_FUJI"]).groups.count, groupsOnCard)
+    same("the same folder twice", CardSource([card, card + "/DCIM/100_FUJI"]).groups.count, onCard)
 
     print("- names")
     let kept = plan()
     same("the camera's names", names(kept), "IMG_0001.RAF=IMG_0001.RAF IMG_0001.JPG=IMG_0001.JPG IMG_0002.RAF=IMG_0002.RAF IMG_0002.WAV=IMG_0002.WAV "
          + "IMG_0003.JPG=IMG_0003.JPG IMG_0009.RAF=IMG_0009.RAF IMG_0009.xmp=IMG_0009.xmp IMG_0001.RAF=IMG_0001-2.RAF")
     same("photos and bytes", [kept.photos, Int(kept.bytes)], [onCard, 8 * 200_000])
-    check("it says why: \(kept.notes)", kept.notes.contains { $0.contains("because another one has the name") } && kept.notes.contains { $0.contains("1 movie") } && kept.notes.contains { $0.hasPrefix("2 more files") })
+    check("it says why: \(kept.notes)", kept.notes.contains { $0.contains("because another one has the name") } && kept.notes.contains { $0.contains("1 movie") } && kept.notes.contains { $0.hasPrefix("3 more files") })
     let sorted = plan(NamePattern([Block(.date), Block(.job)], ["", "_", ""]), numbered)
     same("new names in folders by date", names(sorted), "IMG_0001.RAF=2026-12-23_Harbor/Harbor_001.RAF IMG_0001.JPG=2026-12-23_Harbor/Harbor_001.JPG "
          + "IMG_0002.RAF=2026-12-23_Harbor/Harbor_002.RAF IMG_0002.WAV=2026-12-23_Harbor/Harbor_002.WAV IMG_0003.JPG=2026-12-23_Harbor/Harbor_003.JPG "
@@ -153,7 +154,7 @@ func plans(_ work: String) {
     for ending in [".RAF", ".JPG"] { try? files.copyItem(atPath: "\(card)/DCIM/100_FUJI/IMG_0001\(ending)", toPath: harbor + ending) }
     let both = [photo(1, harbor + ".RAF", original: "IMG_0001.RAF"), photo(2, harbor + ".JPG", original: "IMG_0001.JPG")]
     let later = plan(known: both)
-    check("are left out", later.before == 2 && later.photos == onCard - 2 && later.notes.contains { $0.contains("2 photos were copied before") })
+    check("are left out", later.before == 1 && later.photos == onCard - 1 && later.notes.contains { $0.contains("1 photo was copied before") })
     same("the other photo with that name is not", later.rows.last?.new, "IMG_0001.RAF")
     try? files.removeItem(atPath: harbor + ".JPG")
     same("one that is gone since comes back to the other", plan(known: both).rows.first?.new.hasSuffix("before/Harbor_001.JPG"), true)
@@ -193,7 +194,7 @@ func copies(_ work: String) {
         let outcome = copier.copy(plan.groups, card: "card", to: to, imported: Date())
         // or somebody has moved the card or the folder
         let isWhole = placed.joined().allSatisfy { file in contents(file.from).map { $0 == contents(file.to) } ?? (contents(file.to) != nil) || !files.fileExists(atPath: to) }
-        check("\(what): \(outcome.words("to"))", isWhole && placed.joined().filter(\.isPhoto).count == outcome.photos)
+        check("\(what): \(outcome.words("to"))", isWhole && CopyPlan.count(placed.joined()) == outcome.photos)
         check("  no hidden files are left", !list(to).contains { $0.contains(".timor-") })
         if files.fileExists(atPath: card) { check("  the card is as it was", state(card) == before) }
         return (outcome, place, placed)
@@ -202,7 +203,7 @@ func copies(_ work: String) {
     print("- a copy")
     var steps = 0
     let good = attempt("all of it") { copier, _, _ in copier.goesOn = { _, _ in steps += 1 } }
-    check("  every photo is told as soon as it is there", good.placed.count == groupsOnCard && good.outcome.photos == onCard && good.outcome.end == .done && steps > onCard)
+    check("  every photo is told as soon as it is there", good.placed.count == onCard && good.outcome.photos == onCard && good.outcome.end == .done && steps > onCard)
     same("  names", list(good.place + "/to"), ["2026-12-23", "2026-12-23/Harbor_001.JPG", "2026-12-23/Harbor_001.RAF", "2026-12-23/Harbor_002.RAF", "2026-12-23/Harbor_002.WAV",
                                                "2026-12-23/Harbor_003.JPG", "2026-12-23/Harbor_004.RAF", "2026-12-24", "2026-12-24/Harbor_001.RAF", "2026-12-24/Harbor_001.xmp"])
     let old = (try? files.attributesOfItem(atPath: good.place + "/card/DCIM/100_FUJI/IMG_0001.RAF"))?[.modificationDate] as? Date
@@ -221,7 +222,7 @@ func copies(_ work: String) {
             return EIO
         }
     }
-    check("  what was copied stays", gone.outcome.end == .cardGone && gone.outcome.photos == 3 && gone.outcome.problems.isEmpty && list(gone.place + "/to").count == 5)
+    check("  what was copied stays", gone.outcome.end == .cardGone && gone.outcome.photos == 2 && gone.outcome.problems.isEmpty && list(gone.place + "/to").count == 5)
     let device = attempt("the card says that it is gone") { copier, _, _ in copier.cannotRead = { path, _ in path.hasSuffix("0001.JPG") ? ENXIO : 0 } }
     check("  before the first photo was complete", device.outcome.end == .cardGone && device.outcome.photos == 0 && list(device.place + "/to").isEmpty)
     let damaged = attempt("a damaged file") { copier, _, _ in copier.cannotRead = { path, _ in path.hasSuffix("0002.RAF") ? EIO : 0 } }
@@ -234,7 +235,7 @@ func copies(_ work: String) {
 
     print("- a disk that fails")
     let full = attempt("it is full") { copier, _, _ in copier.cannotWrite = { path, _ in path.hasSuffix("003.JPG") ? ENOSPC : 0 } }
-    check("  stops", full.outcome.end == .full && full.outcome.photos == 3)
+    check("  stops", full.outcome.end == .full && full.outcome.photos == 2)
     let away = attempt("the folder is gone") { copier, place, _ in
         copier.cannotWrite = { path, _ in
             guard path.hasSuffix("003.JPG") else { return 0 }
@@ -242,7 +243,7 @@ func copies(_ work: String) {
             return EIO
         }
     }
-    check("  stops", away.outcome.end == .folderGone && away.outcome.photos == 3)
+    check("  stops", away.outcome.end == .folderGone && away.outcome.photos == 2)
     let bad = attempt("a copy that is not the same") { copier, place, _ in
         copier.reached = { point in
             let part = place + "/to/2026-12-23/.Harbor_003.JPG.timor-part"
@@ -254,7 +255,7 @@ func copies(_ work: String) {
         copier.reached = { if $0 == "complete" { _ = files.createFile(atPath: place + "/to/2026-12-23/Harbor_001.RAF", contents: Data("mine".utf8)) } }
     }
     check("  that file stays, and the photo with its JPEG is left out", contents(taken.place + "/to/2026-12-23/Harbor_001.RAF") == Data("mine".utf8)
-          && !files.fileExists(atPath: taken.place + "/to/2026-12-23/Harbor_001.JPG") && taken.outcome.problems.count == 1 && taken.outcome.photos == onCard - 2)
+          && !files.fileExists(atPath: taken.place + "/to/2026-12-23/Harbor_001.JPG") && taken.outcome.problems.count == 1 && taken.outcome.photos == onCard - 1)
 
     print("- stopping")
     let stopped = attempt("after the first photo") { copier, _, _ in copier.placed = { [copier] _ in copier.isStopped = true } }

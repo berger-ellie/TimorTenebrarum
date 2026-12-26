@@ -29,7 +29,7 @@ struct Sidebar: View {
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         Text(photo.pairedWith.isEmpty ? photo.name : "\(photo.name) + \(photo.pairedWith)").font(.system(size: 14, weight: .semibold))
-                            .help(photo.pairedWith.isEmpty ? "" : "The camera has written two files of this photo. Metus Obscura shows and edits the \(RenameSource.ending(photo.name)), and the \(photo.pairedWith) goes along when you rename or remove it.")
+                            .help(photo.pairedWith.isEmpty ? "" : "The camera has written more than one file of this photo. Metus Obscura shows and edits the \(RenameSource.ending(photo.name)), and \(photo.pairedWith) goes along when you rename or remove it.")
                         VersionPick(library: library, photo: photo, isActive: library.tab == .culling).frame(width: photo.versionWords == nil ? 100 : 200).padding(.vertical, 4)
                         if library.counts.selected > 1 {
                             Text("Marks and tags go to all \(library.counts.selected.formatted()) selected photos.")

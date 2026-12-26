@@ -129,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         window?.orderOut(nil)
         library.queue.stop()
         library.endCopying()
+        Engine.endReading()
         library.engine.stop() // stores the last marks first
     }
 

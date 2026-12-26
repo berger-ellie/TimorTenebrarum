@@ -10,10 +10,10 @@
 
 import AppKit
 
-/// Raw files and their HEIFs. The library has nothing but a folder with a few of these pairs, and
+/// Raw files and their JPEGs or HEIFs. The library has nothing but a folder with a few of these pairs, and
 /// maybe photos that are alone.
 extension SelfTest {
-    private var heifs: [Photo] { library.photos.filter { $0.isPaired && !$0.marks.removed } }
+    private var partners: [Photo] { library.photos.filter { $0.isPaired && !$0.marks.removed } }
     private func stem(_ photo: Photo) -> String { RenameSource.stem(photo.path) }
 
     func pairing() async {
@@ -21,29 +21,30 @@ extension SelfTest {
         library.movesOn = false
         library.show(.grid)
         await go(.culling)
-        let all = library.counts.all, pairs = heifs.count, raws = Set(library.allShown.filter(\.isRaw).map(stem))
+        let all = library.counts.all, pairs = partners.count, raws = Set(library.allShown.filter(\.isRaw).map(stem))
         guard pairs > 1, all > 2 else { return check("two pairs and one more photo at least", false) }
         if let news = library.importing { check("the import counts photos: \(news.added) from \(news.total) files", news.added == all && news.total == all + pairs) }
-        check("\(all) photos are shown, and none of \(pairs) HEIFs that have a raw file", library.shown.count == all && library.allShown.allSatisfy { !$0.isPaired } && heifs.allSatisfy { raws.contains(stem($0)) })
+        check("\(all) photos are shown, and none of \(pairs) JPEGs and HEIFs that have a raw file", library.shown.count == all && library.allShown.allSatisfy { !$0.isPaired } && partners.allSatisfy { raws.contains(stem($0)) })
         let cameras = library.choices(.camera).reduce(0) { $0 + $1.count }
         check("the filters count photos: \(cameras)", cameras == all)
         let photo = library.allShown.first { !$0.pairedWith.isEmpty }!
+        let its = partners.filter { stem($0) == stem(photo) }.count
         library.select(photo.id); await settle()
-        check("the photo tells of its HEIF: \(library.current?.name ?? "") + \(library.current?.pairedWith ?? "")", library.current?.pairedWith.isEmpty == false)
+        check("the photo tells of its other file: \(library.current?.name ?? "") + \(library.current?.pairedWith ?? "")", library.current?.pairedWith.isEmpty == false)
         await pictureIfAsked("pairs-grid")
 
         press("\u{7f}"); await settle()
-        check("Delete takes both out, and calls it one photo: \(library.removed)", library.removed == (1, 0) && library.counts.all == all - 1 && heifs.count == pairs - 1)
+        check("Delete takes all out, and calls it one photo: \(library.removed)", library.removed == (1, 0) && library.counts.all == all - 1 && partners.count == pairs - its)
         await pictureIfAsked("pairs-removed")
         press("z", .command); await settle()
-        check("one step brings both back", library.counts.all == all && heifs.count == pairs && library.current?.id == photo.id)
+        check("one step brings them back", library.counts.all == all && partners.count == pairs && library.current?.id == photo.id)
 
         let made = await made { press("d", .command) }
         check("a version belongs to the same pair", made.first?.path == photo.path && library.counts.all == all + 1 && library.current?.pairedWith.isEmpty == false)
         press("\u{7f}"); await settle()
-        check("without it the HEIF stays", library.removed == (0, 1) && heifs.count == pairs)
+        check("without it the other file stays", library.removed == (0, 1) && partners.count == pairs)
         press("z", .command); press("z", .command); await settle()
-        check("back to the beginning", library.counts.all == all && heifs.count == pairs)
+        check("back to the beginning", library.counts.all == all && partners.count == pairs)
 
         library.selectAll(); await settle()
         library.startRenaming()
@@ -59,11 +60,11 @@ extension SelfTest {
         await settle()
         check("\(library.renamed?.words ?? "nothing")", library.renamed?.words == "Renamed \(all) photos.")
         let now = Set(library.allShown.map(stem))
-        check("the files have the same names again, and the library knows them", heifs.count == pairs && heifs.allSatisfy { now.contains(stem($0)) && FileManager.default.fileExists(atPath: $0.path) }
-              && library.allShown.filter { !$0.pairedWith.isEmpty }.count == pairs)
+        check("the files have the same names again, and the library knows them", partners.count == pairs && partners.allSatisfy { now.contains(stem($0)) && FileManager.default.fileExists(atPath: $0.path) }
+              && Set(library.allShown.filter { !$0.pairedWith.isEmpty }.map(stem)) == Set(partners.map(stem)))
         library.undoRename()
         _ = await wait(20) { library.renamed?.words.contains("old name") ?? false }
         await settle()
-        check("and the old ones: \(library.renamed?.words ?? "nothing")", library.photo(with: photo.id)?.path == photo.path && heifs.count == pairs && heifs.allSatisfy { raws.contains(stem($0)) })
+        check("and the old ones: \(library.renamed?.words ?? "nothing")", library.photo(with: photo.id)?.path == photo.path && partners.count == pairs && partners.allSatisfy { raws.contains(stem($0)) })
     }
 }

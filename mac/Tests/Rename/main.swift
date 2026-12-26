@@ -147,8 +147,12 @@ struct Place {
             (try? String(contentsOfFile: path + "/" + name, encoding: .utf8)).map { (String($0.dropFirst(9)), name) } })
     }
     func photos(_ names: [String]) -> [Photo] { names.map { photo(ids[$0]!, path + "/" + $0) } }
-    func source(_ names: [String]) -> RenameSource {
-        RenameSource(photos(names), known: Dictionary(uniqueKeysWithValues: ids.filter { ["cr3", "jpg", "hif"].contains(RenameSource.ending($0.key).lowercased()) }.map { (path + "/" + $0.key, Int32($0.value)) }))
+    /// The library knows all photos in the folder. JPEGs are photos of their own, unless `isPaired`.
+    func source(_ names: [String], isPaired: Bool = false) -> RenameSource {
+        RenameSource(photos(names), known: Dictionary(uniqueKeysWithValues: ids.compactMap { name, id in
+            let ending = RenameSource.ending(name).lowercased()
+            return ["cr3", "jpg", "hif"].contains(ending) ? (path + "/" + name, .init(id: Int32(id), isPaired: ending == "hif" || ending == "jpg" && isPaired)) : nil
+        }))
     }
 }
 
@@ -230,6 +234,11 @@ func files(_ work: String) {
     same("  all have their names", p.list, ["x_001.CR3", "x_001.HIF", "x_002.CR3", "x_002.HIF", "x_003.HIF"])
     same("  the library knows those of the HEIFs too", withHEIFs.all.count, 5)
     same("  and back", r.turn(outcome.record, to: .old).words, "3 photos have their old names again.")
+    p = place(["IMG_1.CR3", "IMG_1.HIF", "IMG_1.JPG", "IMG_2.CR3", "IMG_2.JPG"])
+    made = RenamePlan(p.source(["IMG_1.CR3", "IMG_2.CR3"], isPaired: true), numbered, job: "")
+    check("so are one with its JPEG, and one with both: \(made.notes)", made.photos == 2 && made.rows.count == 5 && made.notes == ["3 more files have the same names as photos and go along."])
+    made = RenamePlan(p.source(["IMG_1.CR3", "IMG_2.CR3"]), numbered, job: "")
+    check("a JPEG that is shown is a photo: \(made.notes)", made.photos == 4 && made.notes.contains { $0.hasPrefix("2 photos that aren’t selected go along") })
 
     print("- a second version or another photo")
     p = place(["IMG_1.CR3", "IMG_1_01.CR3", "IMG_1_01.CR3.xmp", "IMG_1.CR3.xmp"])
@@ -462,7 +471,7 @@ func shoot(_ engineFolder: String, _ data: String, _ folder: String, _ what: [St
     let text = between { renamer.recover().map(\.words).joined(separator: " ") }
     if !text.isEmpty { print("        at the start: \(text)") }
     var photos = engine.library()
-    func known() -> [String: Int32] { Dictionary(uniqueKeysWithValues: photos.map { ($0.path, $0.id) }) }
+    func known() -> [String: RenameSource.Known] { Dictionary(uniqueKeysWithValues: photos.map { ($0.path, .init(id: $0.id, isPaired: $0.isPaired)) }) }
 
     for step in what {
         let parts = step.split(separator: ":").map(String.init)

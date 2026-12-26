@@ -691,12 +691,12 @@ static dt_imgid_t _there(library_t *l, const GArray *versions)
   return id;
 }
 
-/* A HEIF that was marked before it was one photo with its raw file: the raw file gets what it doesn't
+/* A JPEG or HEIF that was marked before it was one photo with its raw file: the raw file gets what it doesn't
  * have itself. It only stays rejected if both are, because somebody wanted the other one. */
-static void _take_marks(library_t *l, const dt_imgid_t heif, const dt_imgid_t raw)
+static void _take_marks(library_t *l, const dt_imgid_t picture, const dt_imgid_t raw)
 {
   pthread_mutex_lock(&l->lock);
-  const tt_marks *from = _marks(l, heif);
+  const tt_marks *from = _marks(l, picture);
   tt_marks *to = _marks(l, raw), new;
   const gboolean differs = from && to;
   if(differs)
@@ -718,52 +718,52 @@ static void _take_marks(library_t *l, const dt_imgid_t heif, const dt_imgid_t ra
   if(store && !_store(&new, NULL)) library_store_again(l, raw);
 }
 
-/* Find out whether this HEIF is one photo with a raw file that is there. One that has been edited stays
+/* Find out whether this JPEG or HEIF is one photo with a raw file that is there. One that has been edited stays
  * a photo of its own, because nobody would see the edits any more. */
-static void _pair(library_t *l, const dt_imgid_t heif, const gboolean at_start, const gboolean is_new)
+static void _pair(library_t *l, const dt_imgid_t picture, const gboolean at_start, const gboolean is_new)
 {
-  GArray *raws = pairs_others(heif, !at_start); // at the start the database knows what was removed
+  GArray *raws = pairs_others(picture, !at_start); // at the start the database knows what was removed
   const dt_imgid_t raw = !at_start ? _there(l, raws) : raws->len ? g_array_index(raws, dt_imgid_t, 0) : NO_IMGID;
   g_array_free(raws, TRUE);
-  const gboolean known = pairs_has(heif);
+  const gboolean known = pairs_has(picture);
   if(!dt_is_valid_imgid(raw))
   {
-    if(known) pairs_set(heif, FALSE);
+    if(known) pairs_set(picture, FALSE);
   }
-  else if(!known && !pairs_is_edited(heif))
+  else if(!known && !pairs_is_edited(picture))
   {
-    if(!is_new) _take_marks(l, heif, raw);
-    pairs_set(heif, TRUE);
+    if(!is_new) _take_marks(l, picture, raw);
+    pairs_set(picture, TRUE);
   }
 }
 
 /* the same for a photo that was just added */
 static void _pair_added(library_t *l, const dt_imgid_t id, const char *path)
 {
-  if(pairs_is_heif(path)) return _pair(l, id, FALSE, TRUE);
-  GArray *heifs = pairs_others(id, TRUE);
-  for(guint k = 0; k < heifs->len; k++) _pair(l, g_array_index(heifs, dt_imgid_t, k), FALSE, FALSE);
-  g_array_free(heifs, TRUE);
+  if(pairs_is_picture(path)) return _pair(l, id, FALSE, TRUE);
+  GArray *pictures = pairs_others(id, TRUE);
+  for(guint k = 0; k < pictures->len; k++) _pair(l, g_array_index(pictures, dt_imgid_t, k), FALSE, FALSE);
+  g_array_free(pictures, TRUE);
 }
 
 static void _pair_all(library_t *l)
 {
-  GArray *heifs = pairs_heifs();
+  GArray *pictures = pairs_pictures();
   library_lock_database();
   dt_database_start_transaction(darktable.db); // quicker than one for each
-  for(guint k = 0; k < heifs->len; k++) _pair(l, g_array_index(heifs, dt_imgid_t, k), TRUE, FALSE);
+  for(guint k = 0; k < pictures->len; k++) _pair(l, g_array_index(pictures, dt_imgid_t, k), TRUE, FALSE);
   dt_database_release_transaction(darktable.db);
   library_unlock_database();
-  g_array_free(heifs, TRUE);
+  g_array_free(pictures, TRUE);
 }
 
-/* the versions of a photo that was added, and its HEIFs, which may have been photos of their own until now */
+/* the versions of a photo that was added, and its JPEG or HEIF, which may have been photos of their own until now */
 static GArray *_added(const dt_imgid_t id)
 {
-  GArray *all = versions_of(id), *heifs = pairs_others(id, TRUE);
-  for(guint k = 0; k < heifs->len; k++)
-    if(pairs_has(g_array_index(heifs, dt_imgid_t, k))) g_array_append_val(all, g_array_index(heifs, dt_imgid_t, k));
-  g_array_free(heifs, TRUE);
+  GArray *all = versions_of(id), *pictures = pairs_others(id, TRUE);
+  for(guint k = 0; k < pictures->len; k++)
+    if(pairs_has(g_array_index(pictures, dt_imgid_t, k))) g_array_append_val(all, g_array_index(pictures, dt_imgid_t, k));
+  g_array_free(pictures, TRUE);
   return all;
 }
 
@@ -864,17 +864,17 @@ static int _by_name(const void *a, const void *b)
   return strcmp(((const _entry_t *)a)->key, ((const _entry_t *)b)->key);
 }
 
-/* A raw file before its HEIF, which then is a part of it from the beginning. */
+/* A raw file before its JPEG or HEIF, which then is a part of it from the beginning. */
 static void _raws_first(GArray *files)
 {
   _entry_t *all = (_entry_t *)files->data;
   for(guint k = 1; k < files->len; k++)
-    for(guint at = k; at > 0 && pairs_is_raw(all[at].path) && pairs_is_heif(all[at - 1].path)
+    for(guint at = k; at > 0 && pairs_is_raw(all[at].path) && pairs_is_picture(all[at - 1].path)
                       && pairs_same_name(all[at].path, all[at - 1].path); at--)
     {
-      const _entry_t heif = all[at - 1];
+      const _entry_t picture = all[at - 1];
       all[at - 1] = all[at];
-      all[at] = heif;
+      all[at] = picture;
     }
 }
 

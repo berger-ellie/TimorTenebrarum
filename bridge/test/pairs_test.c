@@ -1,5 +1,5 @@
 /*
-    Tests of raw files with a HEIF through the Timor bridge.
+    Tests of raw files with a JPEG or HEIF through the Timor bridge.
     Copyright (C) 2026 the Timor Tenebrarum contributors.
 
     This program is free software: you can redistribute it and/or modify
@@ -126,20 +126,26 @@ static void first(void)
   write_file("d.hif", 4), write_file("d.raf", 9); // the same name by chance
   write_file("e.jpg", 5), write_file("e.raf", 5);
   write_file("f.1.heic", 6), write_file("f.1.dng", 6), write_file("f.raf", 6);
+  write_file("g.JPG", 7), write_file("g.hif", 7), write_file("g.raf", 7);
+  write_file("h.jpg", 8), write_file("h.hif", 8);
+  write_file("i.jpeg", 8), write_file("i.tif", 8), write_file("i.nef", 8);
 
   printf("import\n");
   import();
-  CHECK(last_step.total == 12 && last_step.done == 12 && !last_step.failed, "%d of %d files", last_step.done, last_step.total);
-  CHECK(last_step.added == 9 && !last_step.skipped, "are %d photos", last_step.added);
-  CHECK(shown_paired == 2, "no HEIF shows up before its raw file: %d", shown_paired); // c and d
+  CHECK(last_step.total == 20 && last_step.done == 20 && !last_step.failed, "%d of %d files", last_step.done, last_step.total);
+  CHECK(last_step.added == 13 && !last_step.skipped, "are %d photos", last_step.added);
+  CHECK(shown_paired == 3, "no HEIF shows up before its raw file: %d", shown_paired); // c, d and h
   CHECK(paired("a.hif") == 1 && paired("b.HIF") == 1, "a HEIF belongs to its raw file");
   CHECK(paired("a.raf") == 0 && paired("b.RAF") == 0, "which is the photo");
   CHECK(paired("f.1.heic") == 1 && !paired("f.raf"), "a dot in the name");
   CHECK(!paired("c.hif"), "without a raw file it is a photo");
   CHECK(!paired("d.hif"), "and if it was taken at another time");
-  CHECK(!paired("e.jpg"), "a JPEG is a photo");
+  CHECK(paired("e.jpg") == 1 && !paired("e.raf"), "a JPEG belongs to its raw file too");
+  CHECK(paired("g.JPG") == 1 && paired("g.hif") == 1 && !paired("g.raf"), "and both, if there are both");
+  CHECK(!paired("h.jpg") && !paired("h.hif"), "without a raw file they are two photos");
+  CHECK(paired("i.jpeg") == 1 && !paired("i.tif") && !paired("i.nef"), "a TIFF is always a photo");
   import();
-  CHECK(!last_step.added && last_step.skipped == 9, "once more: %d are there already", last_step.skipped);
+  CHECK(!last_step.added && last_step.skipped == 13, "once more: %d are there already", last_step.skipped);
 
   printf("a HEIF whose raw file comes later\n");
   int32_t id = id_of("c.hif");
@@ -176,20 +182,24 @@ static void first(void)
   // for the next part: d and f have marks as they were made before there were pairs
   id = id_of("f.1.heic");
   free(tt_mark(e, &id, 1, TT_STARS, 1, &changed));
+  id = id_of("e.jpg");
+  free(tt_mark(e, &id, 1, TT_STARS, 4, &changed));
   id = id_of("b.RAF");
   free(tt_mark(e, &id, 1, TT_STARS, 5, &changed));
   id = id_of("b.HIF");
   free(tt_mark(e, &id, 1, TT_STARS, 2, &changed));
 }
 
-/* the script has taken the table away, as in a library from before, and has edited c.hif */
+/* the script has taken the table away, as in a library from before, and has edited c.hif and g.JPG */
 static void old(void)
 {
   int32_t changed;
   printf("a library from before\n");
   CHECK(paired("f.1.heic") == 1 && entry("f.1.dng")->marks.stars == 1, "the star goes to the raw file");
+  CHECK(paired("e.jpg") == 1 && entry("e.raf")->marks.stars == 4, "also from a JPEG");
   CHECK(paired("b.HIF") == 1 && entry("b.RAF")->marks.stars == 5, "unless that has its own");
   CHECK(!paired("c.hif"), "a HEIF with edits stays a photo");
+  CHECK(!paired("g.JPG") && paired("g.hif") == 1, "and a JPEG too");
   CHECK(!paired("d.hif") && !paired("a.hif"), "and those that are alone");
   int32_t id = id_of("f.1.dng");
   free(tt_mark(e, &id, 1, TT_STARS, 0, &changed));
