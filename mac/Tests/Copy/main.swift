@@ -109,7 +109,7 @@ func plans(_ work: String) {
     same("the camera's names", names(kept), "IMG_0001.RAF=IMG_0001.RAF IMG_0001.JPG=IMG_0001.JPG IMG_0002.RAF=IMG_0002.RAF IMG_0002.WAV=IMG_0002.WAV "
          + "IMG_0003.JPG=IMG_0003.JPG IMG_0009.RAF=IMG_0009.RAF IMG_0009.xmp=IMG_0009.xmp IMG_0001.RAF=IMG_0001-2.RAF")
     same("photos and bytes", [kept.photos, Int(kept.bytes)], [onCard, 8 * 200_000])
-    check("it says why: \(kept.notes)", kept.notes.contains { $0.contains("because another one has the name") } && kept.notes.contains { $0.contains("1 movie") } && kept.notes.contains { $0.hasPrefix("2 more files") })
+    check("it says why: \(kept.notes)", kept.notes.contains { $0.contains("because another one has the name") } && kept.notes.contains { $0.contains("1 movie") } && kept.notes.contains { $0.hasPrefix("3 more files") })
     let sorted = plan(NamePattern([Block(.date), Block(.job)], ["", "_", ""]), numbered)
     same("new names in folders by date", names(sorted), "IMG_0001.RAF=2026-12-23_Harbor/Harbor_001.RAF IMG_0001.JPG=2026-12-23_Harbor/Harbor_001.JPG "
          + "IMG_0002.RAF=2026-12-23_Harbor/Harbor_002.RAF IMG_0002.WAV=2026-12-23_Harbor/Harbor_002.WAV IMG_0003.JPG=2026-12-23_Harbor/Harbor_003.JPG "

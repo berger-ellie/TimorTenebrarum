@@ -712,10 +712,34 @@ final class Engine: @unchecked Sendable {
     }
     func nameVersion(_ name: String, of photo: Int32) -> Changes { changes { tt_name_version($0, photo, name, $1) } }
 
+    /// Threads that are reading a file. The program must not end under them: that takes away what they use.
+    private static let readers = DispatchGroup(), readersLock = NSLock()
+    nonisolated(unsafe) private static var isEnding = false
+
+    private static func reading<Result>(_ read: () -> Result?) -> Result? {
+        readersLock.lock()
+        let goesOn = !isEnding
+        if goesOn { readers.enter() }
+        readersLock.unlock()
+        guard goesOn else { return nil }
+        defer { readers.leave() }
+        return read()
+    }
+
+    /// Before the program ends: preview() and look() find nothing from now on, and those that are at it finish.
+    /// A disk that doesn't answer is not waited for much longer than this. False if one is still reading.
+    @discardableResult
+    static func endReading(within seconds: Double = 5) -> Bool {
+        readersLock.lock()
+        isEnding = true
+        readersLock.unlock()
+        return readers.wait(timeout: .now() + seconds) == .success
+    }
+
     /// The camera's own picture in a raw file, on any thread.
     static func preview(_ path: String, atLeast pixels: Int) -> Data? {
         var bytes: UnsafeMutableRawPointer?, length = 0, width: Int32 = 0, height: Int32 = 0
-        guard tt_preview(path, Int32(pixels), &bytes, &length, &width, &height), let bytes else { return nil }
+        guard reading({ tt_preview(path, Int32(pixels), &bytes, &length, &width, &height) }) == true, let bytes else { return nil }
         return Data(bytesNoCopy: bytes, count: length, deallocator: .free)
     }
 
@@ -742,7 +766,7 @@ final class Engine: @unchecked Sendable {
     /// When and with what the photo in a file was taken that is not in the library. The
     /// rest is empty. On any thread.
     static func look(_ path: String) -> Photo? {
-        guard let item = tt_look(path) else { return nil }
+        guard let item = reading({ tt_look(path) }) else { return nil }
         defer { tt_items_free(item, 1) }
         return Photo(item.pointee)
     }
