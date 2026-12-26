@@ -864,18 +864,24 @@ static int _by_name(const void *a, const void *b)
   return strcmp(((const _entry_t *)a)->key, ((const _entry_t *)b)->key);
 }
 
-/* A raw file before its JPEG or HEIF, which then is a part of it from the beginning. */
+/* A raw file before its JPEG or HEIF, which then is a part of it from the beginning. Others, such as
+ * a PNG, can be between them. */
 static void _raws_first(GArray *files)
 {
   _entry_t *all = (_entry_t *)files->data;
   for(guint k = 1; k < files->len; k++)
-    for(guint at = k; at > 0 && pairs_is_raw(all[at].path) && pairs_is_picture(all[at - 1].path)
-                      && pairs_same_name(all[at].path, all[at - 1].path); at--)
-    {
-      const _entry_t picture = all[at - 1];
-      all[at - 1] = all[at];
-      all[at] = picture;
-    }
+  {
+    const _entry_t raw = all[k];
+    const char *name = strrchr(raw.path, '/'), *dot = strrchr(raw.path, '.');
+    if(!name || !dot || dot < name || !pairs_is_raw(raw.path)) continue;
+    // in a sorted list all that begin with the name and a dot are next to each other
+    const size_t length = dot + 1 - raw.path;
+    guint first = k;
+    for(guint at = k; at > 0 && !g_ascii_strncasecmp(all[at - 1].path, raw.path, length); at--)
+      if(pairs_is_picture(all[at - 1].path) && pairs_same_name(all[at - 1].path, raw.path)) first = at - 1;
+    memmove(all + first + 1, all + first, (k - first) * sizeof(_entry_t));
+    all[first] = raw;
+  }
 }
 
 static gboolean _import_wanted(library_t *l)

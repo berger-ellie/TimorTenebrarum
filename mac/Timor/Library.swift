@@ -293,8 +293,12 @@ final class Library: ObservableObject {
         return names == .orderedSame ? a.path < b.path : names == .orderedAscending
     }
 
-    private func add(_ all: [Photo]) {
-        guard !all.isEmpty else { return }
+    private func add(_ news: [Photo]) {
+        guard !news.isEmpty else { return }
+        // one can come twice in one import, first alone and then with its raw file: the last one counts
+        var last: [Int32: Int] = [:]
+        for (k, photo) in news.enumerated() { last[photo.id] = k }
+        let all = last.count == news.count ? news : news.indices.filter { last[news[$0].id] == $0 }.map { news[$0] }
         for photo in all { places[photo.id].map { photos[$0] = photo } } // removed ones that came back
         let new = all.filter { places[$0.id] == nil }
         // an import adds in this order already, so this is mostly a check
