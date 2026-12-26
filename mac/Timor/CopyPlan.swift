@@ -20,10 +20,10 @@ struct CopyPlan {
         var original: String { (from as NSString).lastPathComponent }
     }
 
-    /// How many photos these are. A HEIF counts with its raw file, if that is among them.
+    /// How many photos these are. A JPEG or HEIF counts with its raw file, if that is among them.
     static func count(_ files: some Sequence<File>) -> Int {
         let photos = files.filter(\.isPhoto), raws = Set(photos.lazy.filter { !CardSource.isOrdinary($0.to) }.map { RenameSource.stem($0.to) })
-        return photos.filter { !RenameSource.isHEIF($0.to) || !raws.contains(RenameSource.stem($0.to)) }.count
+        return photos.filter { !RenameSource.isPicture($0.to) || !raws.contains(RenameSource.stem($0.to)) }.count
     }
 
     struct Row: Identifiable, Equatable {

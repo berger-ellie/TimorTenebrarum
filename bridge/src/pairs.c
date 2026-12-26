@@ -29,10 +29,11 @@ gboolean pairs_is_raw(const char *name)
   return !(kind & (DT_IMAGE_LDR | DT_IMAGE_HDR));
 }
 
-gboolean pairs_is_heif(const char *name)
+gboolean pairs_is_picture(const char *name)
 {
   const char *ending = strrchr(name, '.');
-  return ending && (!g_ascii_strcasecmp(ending, ".hif") || !g_ascii_strcasecmp(ending, ".heic") || !g_ascii_strcasecmp(ending, ".heif"));
+  return ending && (!g_ascii_strcasecmp(ending, ".hif") || !g_ascii_strcasecmp(ending, ".heic") || !g_ascii_strcasecmp(ending, ".heif")
+                    || !g_ascii_strcasecmp(ending, ".jpg") || !g_ascii_strcasecmp(ending, ".jpeg"));
 }
 
 gboolean pairs_same_name(const char *a, const char *b)
@@ -48,12 +49,12 @@ gboolean pairs_begin(void)
                       NULL, NULL, NULL) == SQLITE_OK;
 }
 
-GArray *pairs_heifs(void)
+GArray *pairs_pictures(void)
 {
   GArray *ids = g_array_new(FALSE, FALSE, sizeof(dt_imgid_t));
   sqlite3_stmt *stmt = NULL;
   sqlite3_prepare_v2(_db(), "SELECT id FROM main.images WHERE filename LIKE '%.hif' OR filename LIKE '%.heic'"
-                            " OR filename LIKE '%.heif' ORDER BY id", -1, &stmt, NULL);
+                            " OR filename LIKE '%.heif' OR filename LIKE '%.jpg' OR filename LIKE '%.jpeg' ORDER BY id", -1, &stmt, NULL);
   while(stmt && sqlite3_step(stmt) == SQLITE_ROW)
   {
     const dt_imgid_t id = sqlite3_column_int(stmt, 0);
@@ -82,8 +83,8 @@ GArray *pairs_others(const dt_imgid_t id, const gboolean removed)
   }
   sqlite3_finalize(stmt);
   const char *dot = name ? strrchr(name, '.') : NULL;
-  const gboolean is_heif = dot && pairs_is_heif(name);
-  if(!dot || (!is_heif && !pairs_is_raw(name)))
+  const gboolean is_picture = dot && pairs_is_picture(name);
+  if(!dot || (!is_picture && !pairs_is_raw(name)))
   {
     g_free(name);
     return ids;
@@ -107,7 +108,7 @@ GArray *pairs_others(const dt_imgid_t id, const gboolean removed)
       const int64_t time = sqlite3_column_int64(stmt, 2);
       // not every file tells its time
       const gboolean same_time = taken <= 0 || time <= 0 || ABS(taken - time) <= 2 * G_TIME_SPAN_SECOND;
-      if(same_time && pairs_same_name(name, other_name) && (is_heif ? pairs_is_raw(other_name) : pairs_is_heif(other_name)))
+      if(same_time && pairs_same_name(name, other_name) && (is_picture ? pairs_is_raw(other_name) : pairs_is_picture(other_name)))
         g_array_append_val(ids, other);
     }
   }
@@ -136,19 +137,19 @@ gboolean pairs_is_edited(const dt_imgid_t id)
   return _is_true("SELECT current_hash IS NOT basic_hash AND current_hash IS NOT auto_hash FROM main.history_hash WHERE imgid = ?1", id);
 }
 
-gboolean pairs_has(const dt_imgid_t heif)
+gboolean pairs_has(const dt_imgid_t picture)
 {
-  return _is_true("SELECT COUNT(*) FROM main.timor_pairs WHERE imgid = ?1", heif);
+  return _is_true("SELECT COUNT(*) FROM main.timor_pairs WHERE imgid = ?1", picture);
 }
 
-gboolean pairs_set(const dt_imgid_t heif, const gboolean paired)
+gboolean pairs_set(const dt_imgid_t picture, const gboolean paired)
 {
   sqlite3_stmt *stmt = NULL;
   gboolean good = sqlite3_prepare_v2(_db(), paired ? "INSERT OR IGNORE INTO main.timor_pairs (imgid) VALUES (?1)"
                                                    : "DELETE FROM main.timor_pairs WHERE imgid = ?1", -1, &stmt, NULL) == SQLITE_OK;
   if(good)
   {
-    sqlite3_bind_int(stmt, 1, heif);
+    sqlite3_bind_int(stmt, 1, picture);
     good = sqlite3_step(stmt) == SQLITE_DONE;
   }
   sqlite3_finalize(stmt);

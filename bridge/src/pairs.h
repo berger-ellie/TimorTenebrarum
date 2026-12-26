@@ -9,11 +9,11 @@
 */
 
 /*
- * A camera can write two files with one press of the shutter: a raw file, and a HEIF with the
- * same name. For the user they are one photo, which is the raw file. The library knows the HEIF
- * too, so that it follows a new name, but the program doesn't show it.
+ * A camera can write two files with one press of the shutter: a raw file, and a picture with
+ * the same name, which is a JPEG or a HEIF. For the user they are one photo, which is the raw file.
+ * The library knows the picture too, so that it follows a new name, but the program doesn't show it.
  *
- * The table main.timor_pairs has the HEIFs that belong to a raw file. library.c decides which.
+ * The table main.timor_pairs has the pictures that belong to a raw file. library.c decides which.
  */
 
 #ifndef TIMOR_PAIRS_H
@@ -23,21 +23,21 @@
 
 /* By their names. */
 gboolean pairs_is_raw(const char *name);
-gboolean pairs_is_heif(const char *name);
+gboolean pairs_is_picture(const char *name);
 /* Whether both names are the same but for the ending. */
 gboolean pairs_same_name(const char *a, const char *b);
 
 /* The table; false if it can't be made. */
 gboolean pairs_begin(void);
-/* All HEIFs in the library. */
-GArray *pairs_heifs(void);
-/* The raw files that were taken with a HEIF, or the HEIFs that were taken with a raw file: the same
+/* All JPEGs and HEIFs in the library. */
+GArray *pairs_pictures(void);
+/* The raw files that were taken with a picture, or the pictures that were taken with a raw file: the same
  * folder, name and time. All versions, the first one first. Removed ones only if they are wanted. */
 GArray *pairs_others(dt_imgid_t id, gboolean removed);
 /* Whether the user has changed how the photo looks. */
 gboolean pairs_is_edited(dt_imgid_t id);
 
-gboolean pairs_has(dt_imgid_t heif);
-gboolean pairs_set(dt_imgid_t heif, gboolean paired);
+gboolean pairs_has(dt_imgid_t picture);
+gboolean pairs_set(dt_imgid_t picture, gboolean paired);
 
 #endif

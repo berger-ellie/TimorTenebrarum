@@ -81,10 +81,11 @@ struct Photo: Identifiable {
     var version = 0
     /// Whether there are others.
     var hasVersions = false
-    /// A HEIF that belongs to a raw file which is in the library too: they are one photo, and this
+    /// A JPEG or HEIF that belongs to a raw file which is in the library too: they are one photo, and this
     /// one is not shown. It is only here so that it goes where the raw file goes.
     var isPaired = false
-    /// The other way round: the ending of the HEIF that belongs to this raw file, or "".
+    /// The other way round: the ending of the JPEG or HEIF that belongs to this
+    /// raw file, "HIF + JPG" if it has both, or "".
     var pairedWith = ""
     /// Whether nobody sees it, whatever the filters are.
     var isHidden: Bool { marks.removed || isPaired }
@@ -346,7 +347,7 @@ extension Adjust {
 /// What came in since the last report of an import.
 struct ImportNews {
     var folder = ""
-    /// The first two are files, the others photos: a raw file and its HEIF are one.
+    /// The first two are files, the others photos: a raw file and its JPEG or HEIF are one.
     var done = 0, total = 0, added = 0, skipped = 0
     var photos: [Photo] = []
     /// The file could not be read, or was added although a part of it is missing.

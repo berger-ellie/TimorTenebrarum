@@ -1026,7 +1026,7 @@ final class Library: ObservableObject {
 
     func remove(_ ids: Set<Int32>) {
         guard !ids.isEmpty else { return }
-        let changes = engine.remove(Array(ids.union(heifs(goingWith: ids))))
+        let changes = engine.remove(Array(ids.union(partners(goingWith: ids))))
         guard !changes.isEmpty else { return }
         push(isEditing ? .versions(of: []) : .marks)
         closeNotice()
@@ -1037,31 +1037,31 @@ final class Library: ObservableObject {
         takeKeys()
     }
 
-    // MARK: raw files with a HEIF
+    // MARK: raw files with a JPEG or HEIF
 
-    /// The hidden HEIFs, by the path without an ending that they have in common with their raw files.
-    private var heifs: [String: [Int32]] = [:]
+    /// The hidden JPEGs and HEIFs, by the path without an ending that they have in common with their raw files.
+    private var partners: [String: [Int32]] = [:]
 
     /// Which raw files have one.
     private func findPairs() {
-        heifs = Dictionary(grouping: photos.lazy.filter(\.isPaired), by: { RenameSource.stem($0.path) }).mapValues { $0.map(\.id) }
+        partners = Dictionary(grouping: photos.lazy.filter(\.isPaired), by: { RenameSource.stem($0.path) }).mapValues { $0.map(\.id) }
         var changed: Set<Int32> = []
         for place in photos.indices where photos[place].isRaw {
-            let ending = heifs.isEmpty ? "" : heifs[RenameSource.stem(photos[place].path)].map { RenameSource.ending(photo($0[0]).name) } ?? ""
+            let ending = partners.isEmpty ? "" : Set((partners[RenameSource.stem(photos[place].path)] ?? []).map { RenameSource.ending(photo($0).name) }).sorted().joined(separator: " + ")
             if photos[place].pairedWith != ending { photos[place].pairedWith = ending; changed.insert(photos[place].id) }
         }
         for path in [\Library.current, \.favorite, \.challenger] { if let id = self[keyPath: path]?.id, changed.contains(id) { self[keyPath: path] = photo(id) } }
     }
 
     /// Those that leave the library with these photos, because no version of the raw file stays.
-    private func heifs(goingWith ids: Set<Int32>) -> Set<Int32> {
-        Set(photos(ids).filter { $0.isRaw && versions(of: $0).allSatisfy { ids.contains($0.id) } }.flatMap { heifs[RenameSource.stem($0.path)] ?? [] })
+    private func partners(goingWith ids: Set<Int32>) -> Set<Int32> {
+        Set(photos(ids).filter { $0.isRaw && versions(of: $0).allSatisfy { ids.contains($0.id) } }.flatMap { partners[RenameSource.stem($0.path)] ?? [] })
     }
 
     /// If this was a photo of its own until its raw file came: that one.
     private func rawFile(of id: Int32) -> Int32? {
-        guard let heif = self.photo(with: id), heif.isPaired else { return nil }
-        let stem = RenameSource.stem(heif.path)
+        guard let partner = self.photo(with: id), partner.isPaired else { return nil }
+        let stem = RenameSource.stem(partner.path)
         return shown.first { photos[$0].isRaw && RenameSource.stem(photos[$0].path) == stem }.map { photos[$0].id }
     }
 
@@ -1277,8 +1277,8 @@ final class Library: ObservableObject {
 
     /// The numbers of the photos in these folders, by path. Also of removed ones,
     /// which can still come back.
-    private func ids(in folders: Set<String>) -> [String: Int32] {
-        Dictionary(photos.lazy.filter { folders.contains($0.folder) }.map { ($0.path, $0.id) }, uniquingKeysWith: { a, _ in a })
+    private func ids(in folders: Set<String>) -> [String: RenameSource.Known] {
+        Dictionary(photos.lazy.filter { folders.contains($0.folder) }.map { ($0.path, .init(id: $0.id, isPaired: $0.isPaired)) }, uniquingKeysWith: { a, _ in a })
     }
 
     /// Does what the window shows. If the folder has changed meanwhile, the

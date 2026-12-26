@@ -15,7 +15,7 @@ import CryptoKit
 /// nothing to ask for.
 extension SelfTest {
     private var target: String { Card.real(options["--copy-to"] ?? "") }
-    /// Photos in the library. A HEIF counts with its raw file.
+    /// Photos in the library. A JPEG or HEIF counts with its raw file.
     private var copied: Int { library.photos.filter { !$0.isPaired }.count }
 
     /// Contents and dates of all files in a folder, by their paths in it.

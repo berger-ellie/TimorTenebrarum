@@ -504,7 +504,7 @@ typedef struct tt_item {
   int32_t version;         // 0 for the first of its file, see tt_new_versions()
   const char *place;       // the nearest town, or where on the globe if there is none; "" if not known
   const char *region, *country; // the state in the USA, else ""; two letters as in ISO 3166, or ""
-  /* A HEIF that the camera wrote together with a raw file which is in the library too: both have the same
+  /* A JPEG or HEIF that the camera wrote together with a raw file which is in the library too: both have the same
    * folder, name and time. They are one photo, the raw file, so this one is not to be shown. */
   bool paired;
 } tt_item;
@@ -512,9 +512,9 @@ typedef struct tt_item {
 /* One step of an import. item is set if a photo was added, problem if the file
  * could not be read; both if it was added but a part of the file is missing.
  * Neither if the photo was in the library already. Several steps with the same
- * numbers are about several versions of one photo that was brought back, or about a HEIF
- * that has become paired. done and total count files. added and skipped count photos: a
- * paired HEIF is in neither. */
+ * numbers are about several versions of one photo that was brought back, or about a JPEG
+ * or HEIF that has become paired. done and total count files. added and skipped count photos: a
+ * paired one is in neither. */
 typedef struct tt_import_step {
   const char *folder;
   int32_t done, total, added, skipped, failed;
@@ -762,7 +762,7 @@ void tt_import_stop(tt_engine *engine);
 tt_item *tt_look(const char *path);
 /* Add one photo, such as a copy that was just made. original is the name it had before, and
  * imported is as in tt_item, so that several can be one import. Returns the photo with all
- * its versions and paired HEIFs, or NULL if it is there already or has a problem, which stays valid. Only
+ * its versions and paired files, or NULL if it is there already or has a problem, which stays valid. Only
  * inside tt_between(). */
 tt_item *tt_add(tt_engine *engine, const char *path, const char *original, int64_t imported, int32_t *count,
                 const char **problem);

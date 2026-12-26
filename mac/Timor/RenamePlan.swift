@@ -22,7 +22,7 @@ struct RenameSource {
         var kind: Kind
         /// The library's photo, if it knows the file.
         var photo: Int32?
-        /// A HEIF that goes along with its raw file. Both are one photo.
+        /// A JPEG or HEIF that goes along with its raw file. Both are one photo.
         var isPaired = false
     }
 
@@ -32,6 +32,13 @@ struct RenameSource {
         var files: [File]
         var facts: NameFacts
         var folder: String { files[0].folder }
+    }
+
+    /// A photo of the library.
+    struct Known {
+        var id: Int32
+        /// It is hidden, because it is one photo with its raw file.
+        var isPaired = false
     }
 
     enum Reason: CaseIterable {
@@ -63,7 +70,7 @@ struct RenameSource {
     init() {}
 
     /// `known` are the library's photos in these folders, by path.
-    init(_ photos: [Photo], known: [String: Int32]) {
+    init(_ photos: [Photo], known: [String: Known]) {
         asked = Set(photos.map(\.path)).count
         var folders: [String: Folder] = [:], places: [String: Int] = [:]
         var all: [(files: [File], photos: [Photo], reason: Reason?)] = []
@@ -76,7 +83,7 @@ struct RenameSource {
             }
             let length = stem.count
             func file(_ name: String, _ kind: File.Kind) -> File {
-                File(folder: photo.folder, name: name, tail: String(name.dropFirst(length)), kind: kind, photo: known[photo.folder + "/" + name])
+                File(folder: photo.folder, name: name, tail: String(name.dropFirst(length)), kind: kind, photo: known[photo.folder + "/" + name]?.id)
             }
             let others = (folder.photos[key] ?? []).filter { $0 != photo.name }
             let files = [file(photo.name, .photo)] + others.map { file($0, .companion) } + (folder.sidecars[key] ?? []).map { file($0, .sidecar) }
@@ -95,11 +102,12 @@ struct RenameSource {
             if let reason = all[k].reason {
                 leftOut += all[k].photos.map { LeftOut(name: $0.name, folder: $0.folder, reason: reason) }
             } else {
-                // a HEIF that is shown as a photo of its own has been asked for itself, or counts as one
+                // a JPEG or HEIF that is shown as a photo of its own counts as one
                 let asked = Set(all[k].photos.map(\.name)), hasRaw = all[k].photos.contains(where: \.isRaw)
                 let files = files.map { file in
                     var file = file
-                    file.isPaired = hasRaw && file.kind == .companion && !asked.contains(file.name) && Self.isHEIF(file.name)
+                    file.isPaired = hasRaw && file.kind == .companion && !asked.contains(file.name) && Self.isPicture(file.name)
+                        && known[file.folder + "/" + file.name]?.isPaired ?? true
                     return file
                 }
                 // the raw file knows best
@@ -132,7 +140,8 @@ struct RenameSource {
     static func isPhoto(_ name: String) -> Bool { photoEndings.contains(ending(name).lowercased()) }
     private static let photoEndings = Set(["mov", "mp4", "wav", "thm", "lrv", "aae"] + Engine.photoEndings)
 
-    static func isHEIF(_ name: String) -> Bool { ["hif", "heic", "heif"].contains(ending(name).lowercased()) }
+    /// What a camera can write next to a raw file, so that both are one photo.
+    static func isPicture(_ name: String) -> Bool { ["jpg", "jpeg", "hif", "heic", "heif"].contains(ending(name).lowercased()) }
 
     struct Folder {
         let isThere: Bool, isWritable: Bool

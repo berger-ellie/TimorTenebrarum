@@ -14,7 +14,7 @@ import SwiftUI
 /// The window for new names while it is open: the pattern, and what comes out.
 @MainActor
 final class RenameModel: ObservableObject, Identifiable {
-    private(set) var photos: [Photo], known: [String: Int32]
+    private(set) var photos: [Photo], known: [String: RenameSource.Known]
     /// Without counting several versions of one photo.
     @Published private(set) var asked: Int
     @Published var pattern: NamePattern { didSet { if pattern != oldValue { isAgreed = false; update() } } }
@@ -43,7 +43,7 @@ final class RenameModel: ObservableObject, Identifiable {
     /// While it looks at the files, and whether there are more by now.
     private var isLooking = false, hasMore = false
 
-    init(_ photos: [Photo], known: [String: Int32], _ patterns: NamePatterns, isImport: Bool = false) {
+    init(_ photos: [Photo], known: [String: RenameSource.Known], _ patterns: NamePatterns, isImport: Bool = false) {
         self.photos = photos
         self.isImport = isImport
         isComplete = !isImport
@@ -58,7 +58,7 @@ final class RenameModel: ObservableObject, Identifiable {
 
     var canRename: Bool { isComplete && isCurrent && plan.canRename }
 
-    func add(_ photos: [Photo], known: [String: Int32]) {
+    func add(_ photos: [Photo], known: [String: RenameSource.Known]) {
         self.photos = photos
         self.known = known
         asked = Set(photos.map(\.path)).count
