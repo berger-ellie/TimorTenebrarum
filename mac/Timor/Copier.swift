@@ -34,7 +34,7 @@ final class Copier: @unchecked Sendable {
         let groups: [[File]]
         /// Folders that were not there before.
         let made: [String]
-        var photos: Int { groups.joined().filter(\.isPhoto).count }
+        var photos: Int { CopyPlan.count(groups.joined()) }
     }
 
     enum End: Equatable {
@@ -158,7 +158,7 @@ final class Copier: @unchecked Sendable {
             Renamer.flush(folder)
             reached("names")
             placed(ready)
-            return ready.filter(\.isPhoto).count
+            return CopyPlan.count(ready)
         } catch {
             for file in group { Step.allCases.forEach { unlink(Self.hidden(file.to, $0)) } }
             throw error
@@ -296,8 +296,8 @@ final class Copier: @unchecked Sendable {
             for folder in Set(record.groups.joined().map { ($0.to as NSString).deletingLastPathComponent }) where isThere(folder) { Renamer.flush(folder) }
             tidy(record)
             let photos = record.groups.joined().filter { $0.isPhoto && isThere($0.to) }
-            outcome.photos = photos.count
-            if photos.count == record.photos { outcome.end = .done }
+            outcome.photos = CopyPlan.count(photos)
+            if photos.count == record.groups.joined().filter(\.isPhoto).count { outcome.end = .done }
             return (outcome, record, photos)
         }
     }

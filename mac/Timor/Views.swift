@@ -229,7 +229,7 @@ private struct ImportStrip: View {
                     Button("Close") { library.closeImport() }.buttonStyle(SmallButton())
                 } else {
                     Text(news.total == 0 ? "Looking for photos in “\(folder)”…"
-                         : "Importing “\(folder)”: \(news.done.formatted()) of \(news.total.formatted())").monospacedDigit()
+                         : "Importing “\(folder)”: \(news.done.formatted()) of \(news.total.formatted()) files").monospacedDigit()
                     ProgressView(value: Double(news.done), total: Double(max(news.total, 1)))
                         .progressViewStyle(.linear).tint(.accent)
                     Button("Stop") { library.stopImport() }.buttonStyle(SmallButton())

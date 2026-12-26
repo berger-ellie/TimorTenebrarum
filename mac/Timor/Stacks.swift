@@ -62,13 +62,13 @@ enum Stacks {
     /// These on one stack. A photo that was on top of one is on top again, and takes the others there along,
     /// unless all are from the same stack: then they become a stack of their own.
     static func join(_ ids: Set<Int32>, in photos: [Photo]) -> Plan {
-        let chosen = photos.filter { ids.contains($0.id) && !$0.marks.removed }
+        let chosen = photos.filter { ids.contains($0.id) && !$0.isHidden }
         guard chosen.count > 1 else { return [:] }
         let tops = chosen.filter { $0.marks.stack == $0.id && !$0.marks.rejected }
         let top = best(tops.isEmpty ? chosen : tops), stack = chosen[0].marks.stack
         var plan = Dictionary(uniqueKeysWithValues: chosen.map { ($0.id, top) })
         if stack != 0, chosen.allSatisfy({ $0.marks.stack == stack }) {
-            let others = photos.filter { $0.marks.stack == stack && !$0.marks.removed && !ids.contains($0.id) }
+            let others = photos.filter { $0.marks.stack == stack && !$0.isHidden && !ids.contains($0.id) }
             if others.isEmpty { return [:] } // it is one already
             for photo in others { plan[photo.id] = best(others) }
         }
@@ -81,12 +81,12 @@ enum Stacks {
 
     static func putOnTop(_ id: Int32, in photos: [Photo]) -> Plan {
         guard let stack = photos.first(where: { $0.id == id })?.marks.stack, stack != 0 else { return [:] }
-        return settle(Dictionary(uniqueKeysWithValues: photos.filter { $0.marks.stack == stack && !$0.marks.removed }.map { ($0.id, id) }), in: photos)
+        return settle(Dictionary(uniqueKeysWithValues: photos.filter { $0.marks.stack == stack && !$0.isHidden }.map { ($0.id, id) }), in: photos)
     }
 
     /// No stacks any more.
     static func dissolve(_ stacks: Set<Int32>, in photos: [Photo]) -> Plan {
-        settle(Dictionary(uniqueKeysWithValues: photos.filter { stacks.contains($0.marks.stack) && !$0.marks.removed }.map { ($0.id, 0) }), in: photos)
+        settle(Dictionary(uniqueKeysWithValues: photos.filter { stacks.contains($0.marks.stack) && !$0.isHidden }.map { ($0.id, 0) }), in: photos)
     }
 
     /// One plan for many new stacks.
@@ -114,7 +114,7 @@ enum Stacks {
         for photo in photos where plan[photo.id] != nil { touched.insert(photo.marks.stack) }
         touched.remove(0)
         var members: [Int32: [Photo]] = [:]
-        for photo in photos where !photo.marks.removed {
+        for photo in photos where !photo.isHidden {
             let stack = plan[photo.id] ?? photo.marks.stack
             if touched.contains(stack) { members[stack, default: []].append(photo) }
         }
@@ -141,9 +141,9 @@ enum Stacks {
 
     /// In the order they were taken. Without photos that are on a stack already, or don't know when they were taken.
     static func shots(of photos: [Photo], in all: [Photo]) -> [Shot] {
-        let known = Dictionary(grouping: all.filter { $0.marks.stack != 0 && !$0.marks.removed }, by: \.marks.stack).filter { $0.value.count > 1 }
+        let known = Dictionary(grouping: all.filter { $0.marks.stack != 0 && !$0.isHidden }, by: \.marks.stack).filter { $0.value.count > 1 }
         var shots: [Shot] = [], places: [String: Int] = [:]
-        for photo in photos where !photo.marks.removed && known[photo.marks.stack] == nil {
+        for photo in photos where !photo.isHidden && known[photo.marks.stack] == nil {
             guard let taken = photo.taken else { continue }
             let key = (photo.path as NSString).deletingPathExtension.lowercased()
             if let place = places[key], shots[place].taken == taken { shots[place].photos.append(photo); continue }

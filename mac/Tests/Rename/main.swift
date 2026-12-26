@@ -148,7 +148,7 @@ struct Place {
     }
     func photos(_ names: [String]) -> [Photo] { names.map { photo(ids[$0]!, path + "/" + $0) } }
     func source(_ names: [String]) -> RenameSource {
-        RenameSource(photos(names), known: Dictionary(uniqueKeysWithValues: ids.filter { ["cr3", "jpg"].contains(RenameSource.ending($0.key).lowercased()) }.map { (path + "/" + $0.key, Int32($0.value)) }))
+        RenameSource(photos(names), known: Dictionary(uniqueKeysWithValues: ids.filter { ["cr3", "jpg", "hif"].contains(RenameSource.ending($0.key).lowercased()) }.map { (path + "/" + $0.key, Int32($0.value)) }))
     }
 }
 
@@ -218,6 +218,18 @@ func files(_ work: String) {
     check("nothing is left to undo", r.last == nil)
     outcome = r.turn(outcome.record, to: .new)
     check("and once more", p.list.contains("x_001_01.CR3.xmp") && r.last?.id == outcome.record && p.contents == before)
+
+    p = place(["IMG_1.CR3", "IMG_1.HIF", "IMG_2.CR3", "IMG_2.HIF", "IMG_3.HIF"])
+    made = RenamePlan(p.source(["IMG_1.CR3", "IMG_2.CR3", "IMG_3.HIF"]), numbered, job: "")
+    same("a raw file and its HEIF are one photo", [made.photos, made.rows.count], [3, 5])
+    check("the window says that the HEIFs go along: \(made.notes)", made.notes == ["2 more files have the same names as photos and go along."])
+    let withHEIFs = Names()
+    r = renamer(withHEIFs)
+    outcome = r.rename(made.rows)
+    same("  and so do the words afterwards", outcome.words, "Renamed 3 photos.")
+    same("  all have their names", p.list, ["x_001.CR3", "x_001.HIF", "x_002.CR3", "x_002.HIF", "x_003.HIF"])
+    same("  the library knows those of the HEIFs too", withHEIFs.all.count, 5)
+    same("  and back", r.turn(outcome.record, to: .old).words, "3 photos have their old names again.")
 
     print("- a second version or another photo")
     p = place(["IMG_1.CR3", "IMG_1_01.CR3", "IMG_1_01.CR3.xmp", "IMG_1.CR3.xmp"])

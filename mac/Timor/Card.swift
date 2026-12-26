@@ -148,7 +148,7 @@ struct CardSource {
 
     private static func isPhoto(_ name: String) -> Bool { photoEndings.contains(RenameSource.ending(name).lowercased()) }
     private static let photoEndings = Set(Engine.photoEndings)
-    private static func isOrdinary(_ name: String) -> Bool { ["jpg", "jpeg", "heic", "heif", "hif", "tif", "tiff", "png"].contains(RenameSource.ending(name).lowercased()) }
+    static func isOrdinary(_ name: String) -> Bool { ["jpg", "jpeg", "heic", "heif", "hif", "tif", "tiff", "png"].contains(RenameSource.ending(name).lowercased()) }
     private static func isMovie(_ name: String) -> Bool {
         ["mov", "mp4", "m4v", "avi", "mts", "m2ts", "mxf", "crm", "braw", "r3d", "nev", "insv"].contains(RenameSource.ending(name).lowercased())
     }

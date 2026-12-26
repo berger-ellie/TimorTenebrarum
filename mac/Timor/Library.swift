@@ -314,6 +314,7 @@ final class Library: ObservableObject {
         places = Dictionary(uniqueKeysWithValues: photos.indices.map { (photos[$0].id, $0) })
         if all.contains(where: { !$0.marks.tags.isEmpty }) { countTags() }
         findVersions()
+        findPairs()
         arrange()
     }
 
@@ -333,7 +334,7 @@ final class Library: ObservableObject {
     /// Apply the filter, put the stacks together, and go on with a neighbor if the current photo is gone.
     private func arrange() {
         let before = lane, stacksBefore = stackPlaces
-        let matching = photos.indices.filter { matches(photos[$0]) || staying.contains(photos[$0].id) && !photos[$0].marks.removed }
+        let matching = photos.indices.filter { matches(photos[$0]) || staying.contains(photos[$0].id) && !photos[$0].isHidden }
         let arranged = Stacks.arrange(matching, of: photos, open: openStacks)
         (shown, stackPlaces, inside) = (arranged.shown, arranged.places, arranged.inside)
         shownPlaces = Dictionary(uniqueKeysWithValues: shown.indices.map { (photos[shown[$0]].id, $0) })
@@ -359,7 +360,7 @@ final class Library: ObservableObject {
         if let old = current, shownPlaces[old.id] == nil {
             // its stack was closed; or another version of it, if this one was removed
             let next = mode == .compare ? (challenger ?? favorite)?.id
-                : inside[old.id] ?? otherVersion(of: old.id) ?? successor(old.id) ?? near(old.id) ?? lane.first
+                : inside[old.id] ?? rawFile(of: old.id) ?? otherVersion(of: old.id) ?? successor(old.id) ?? near(old.id) ?? lane.first
             selection = next.map { inside[old.id] != nil ? left.union([$0]) : [$0] } ?? []
             anchor = next
             setCurrent(next)
@@ -376,7 +377,7 @@ final class Library: ObservableObject {
     }
 
     private func count() {
-        let there = photos.lazy.filter { !$0.marks.removed }
+        let there = photos.lazy.filter { !$0.isHidden }
         let new = (all: there.count, shown: shown.count, selected: selection.count, rejected: there.filter(\.marks.rejected).count, inside: inside.count)
         if new != counts { counts = new }
     }
@@ -1011,7 +1012,7 @@ final class Library: ObservableObject {
 
     private func countTags() {
         var new: [String: Int] = [:]
-        for photo in photos where !photo.marks.removed { for tag in photo.marks.tags { new[tag, default: 0] += 1 } }
+        for photo in photos where !photo.isHidden { for tag in photo.marks.tags { new[tag, default: 0] += 1 } }
         if new != tags { tags = new }
     }
 
@@ -1025,15 +1026,43 @@ final class Library: ObservableObject {
 
     func remove(_ ids: Set<Int32>) {
         guard !ids.isEmpty else { return }
-        let changes = engine.remove(Array(ids))
+        let changes = engine.remove(Array(ids.union(heifs(goingWith: ids))))
         guard !changes.isEmpty else { return }
         push(isEditing ? .versions(of: []) : .marks)
         closeNotice()
         onMarked()
         take(changes)
-        let gone = photos(Set(changes.map(\.id))), whole = gone.filter { versions(of: $0).isEmpty }
+        let gone = photos(Set(changes.map(\.id))).filter { !$0.isPaired }, whole = gone.filter { versions(of: $0).isEmpty }
         removed = (Set(whole.map(\.path)).count, gone.count - whole.count)
         takeKeys()
+    }
+
+    // MARK: raw files with a HEIF
+
+    /// The hidden HEIFs, by the path without an ending that they have in common with their raw files.
+    private var heifs: [String: [Int32]] = [:]
+
+    /// Which raw files have one.
+    private func findPairs() {
+        heifs = Dictionary(grouping: photos.lazy.filter(\.isPaired), by: { RenameSource.stem($0.path) }).mapValues { $0.map(\.id) }
+        var changed: Set<Int32> = []
+        for place in photos.indices where photos[place].isRaw {
+            let ending = heifs.isEmpty ? "" : heifs[RenameSource.stem(photos[place].path)].map { RenameSource.ending(photo($0[0]).name) } ?? ""
+            if photos[place].pairedWith != ending { photos[place].pairedWith = ending; changed.insert(photos[place].id) }
+        }
+        for path in [\Library.current, \.favorite, \.challenger] { if let id = self[keyPath: path]?.id, changed.contains(id) { self[keyPath: path] = photo(id) } }
+    }
+
+    /// Those that leave the library with these photos, because no version of the raw file stays.
+    private func heifs(goingWith ids: Set<Int32>) -> Set<Int32> {
+        Set(photos(ids).filter { $0.isRaw && versions(of: $0).allSatisfy { ids.contains($0.id) } }.flatMap { heifs[RenameSource.stem($0.path)] ?? [] })
+    }
+
+    /// If this was a photo of its own until its raw file came: that one.
+    private func rawFile(of id: Int32) -> Int32? {
+        guard let heif = self.photo(with: id), heif.isPaired else { return nil }
+        let stem = RenameSource.stem(heif.path)
+        return shown.first { photos[$0].isRaw && RenameSource.stem(photos[$0].path) == stem }.map { photos[$0].id }
     }
 
     // MARK: versions
@@ -1236,7 +1265,7 @@ final class Library: ObservableObject {
     /// The last rename that is still in effect, also from before a restart.
     @Published private(set) var lastRename: (id: Int, date: Date, photos: Int)?
     private func findLastRename() {
-        lastRename = renamer?.last.map { ($0.id, $0.date, $0.files.filter { !$0.isSidecar }.count) }
+        lastRename = renamer?.last.map { ($0.id, $0.date, $0.files.filter(\.isPhoto).count) }
     }
 
     func startRenaming() {
@@ -1296,7 +1325,7 @@ final class Library: ObservableObject {
     private func tellRenaming(_ news: ImportNews) {
         guard let model = renaming, model.isImport else { return }
         if !news.photos.isEmpty {
-            let ids = Set(model.photos.map(\.id)).union(news.photos.map(\.id)), all = photos.filter { ids.contains($0.id) }
+            let ids = Set(model.photos.map(\.id)).union(news.photos.map(\.id)), all = photos.filter { ids.contains($0.id) && !$0.isPaired }
             model.add(all, known: self.ids(in: Set(all.map(\.folder))))
         }
         if importsLeft > 0 { return model.progress = (news.done, news.total) }
@@ -1358,6 +1387,7 @@ final class Library: ObservableObject {
         }
         photos.sort(by: isBefore)
         places = Dictionary(uniqueKeysWithValues: photos.indices.map { (photos[$0].id, $0) })
+        findPairs()
         for path in [\Library.current, \.favorite, \.challenger] { if let id = self[keyPath: path]?.id { self[keyPath: path] = photo(id) } }
         survey = survey.map { photo($0.id) }
         // the scope keeps its order, as the arrow keys do
@@ -1724,7 +1754,8 @@ final class Library: ObservableObject {
         activity.map(ProcessInfo.processInfo.endActivity)
         activity = nil
         var words = outcome.words(news.place, before: plan.before, damaged: news.problems.count)
-        if !plan.there.isEmpty { words = "Added \(plan.there.count == 1 ? "1 photo that was" : "\(plan.there.count.formatted()) photos that were") on this Mac already. " + words }
+        let there = CopyPlan.count(plan.there)
+        if there > 0 { words = "Added \(there == 1 ? "1 photo that was" : "\(there.formatted()) photos that were") on this Mac already. " + words }
         news.problems = outcome.problems + news.problems
         news.result = words
         copying = news

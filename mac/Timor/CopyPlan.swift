@@ -20,6 +20,12 @@ struct CopyPlan {
         var original: String { (from as NSString).lastPathComponent }
     }
 
+    /// How many photos these are. A HEIF counts with its raw file, if that is among them.
+    static func count(_ files: some Sequence<File>) -> Int {
+        let photos = files.filter(\.isPhoto), raws = Set(photos.lazy.filter { !CardSource.isOrdinary($0.to) }.map { RenameSource.stem($0.to) })
+        return photos.filter { !RenameSource.isHEIF($0.to) || !raws.contains(RenameSource.stem($0.to)) }.count
+    }
+
     struct Row: Identifiable, Equatable {
         var id: Int
         var old: String
@@ -63,20 +69,21 @@ struct CopyPlan {
         }
         /// Together with what is there already.
         func put(_ group: CardSource.Group, _ copy: CardSource.Copy) {
-            var files: [File] = []
+            var files: [File] = [], known: [File] = []
             for file in group.files {
                 let file = File(from: group.path(file), to: copy.path(file), size: file.size, isPhoto: file.isPhoto)
                 if access(file.to, F_OK) != 0 { files.append(file) }
-                else if file.isPhoto { if source.known.contains(file.to) { before += 1 } else { there.append(file) } }
+                else if file.isPhoto { if source.known.contains(file.to) { known.append(file) } else { there.append(file) } }
             }
+            before += Self.count(known)
             _ = taken(copy.folder)
             inUse[copy.folder]!.formUnion(keys(copy.stem, group.files))
             guard !files.isEmpty else { return }
             groups.append(files)
             if !folders.contains(copy.folder) { folders.append(copy.folder) }
+            photos += Self.count(files)
             for file in files {
                 bytes += file.size
-                if file.isPhoto { photos += 1 }
                 if (file.to as NSString).lastPathComponent.utf8.count > RenamePlan.longest { tooLong += 1 }
                 let path = file.to.hasPrefix(base + "/") ? String(file.to.dropFirst(base.count + 1)) : (file.to as NSString).abbreviatingWithTildeInPath
                 rows.append(Row(id: rows.count, old: file.original, new: path))
@@ -138,7 +145,7 @@ struct CopyPlan {
         func several(_ n: Int, _ one: String, _ more: String) -> String { n == 1 ? "1 \(one)" : "\(n.formatted()) \(more)" }
         if tooLong > 0 { problem = several(tooLong, "name is too long. Use fewer blocks or less text.", "names are too long. Use fewer blocks or less text.") }
         if before > 0 { notes.append(several(before, "photo was copied before and is left out.", "photos were copied before and are left out.")) }
-        if !there.isEmpty { notes.append(several(there.count, "photo is on this Mac already. It is only added to the library.", "photos are on this Mac already. They are only added to the library.")) }
+        if !there.isEmpty { notes.append(several(Self.count(there), "photo is on this Mac already. It is only added to the library.", "photos are on this Mac already. They are only added to the library.")) }
         if source.movies > 0 { notes.append(several(source.movies, "movie is not copied, because Metus Obscura is for photos. It stays on the card.", "movies are not copied, because Metus Obscura is for photos. They stay on the card.")) }
         if source.closed > 0 { notes.append(several(source.closed, "folder on the card can’t be opened.", "folders on the card can’t be opened.")) }
         if sameNames > 0 {

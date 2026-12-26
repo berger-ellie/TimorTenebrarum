@@ -21,6 +21,7 @@
 #include "library.h"
 #include "facts.h"
 #include "looks.h"
+#include "pairs.h"
 #include "places.h"
 #include "versions.h"
 
@@ -139,7 +140,8 @@ static sqlite3_stmt *_query(const char *sql, const int id)
   " (SELECT current_hash IS NOT basic_hash AND current_hash IS NOT auto_hash"     \
   "  FROM main.history_hash WHERE imgid = i.id),"                                 \
   " TRIM(COALESCE(c.maker, '')), " TEXT_OF(FIRST_NAME) ", i.version, "            \
-  TEXT_OF(VERSION_NAME) ", " STACK_OF("i.id") ", i.latitude, i.longitude"          \
+  TEXT_OF(VERSION_NAME) ", " STACK_OF("i.id") ", i.latitude, i.longitude,"         \
+  " EXISTS (SELECT * FROM main.timor_pairs WHERE imgid = i.id)"                   \
   " FROM main.images AS i JOIN main.film_rolls AS r ON r.id = i.film_id"          \
   " LEFT JOIN main.cameras AS c ON c.id = i.camera_id"                            \
   " LEFT JOIN main.lens AS l ON l.id = i.lens_id"
@@ -188,15 +190,13 @@ static int64_t _seconds(sqlite3_stmt *stmt, const int column)
 static tt_item _item(sqlite3_stmt *stmt)
 {
   const int flags = sqlite3_column_int(stmt, 3);
-  // by its name: the flags only know .dng files after the first full load
-  const char *ending = strrchr((const char *)sqlite3_column_text(stmt, 2), '.');
-  const int kind = ending ? dt_imageio_get_type_from_extension(ending) : 0;
   tt_item item =
     { .marks = _marks_of(sqlite3_column_int(stmt, 0), flags, sqlite3_column_int(stmt, 14), _own(stmt, 15),
                          _own(stmt, 24), sqlite3_column_int(stmt, 25)),
       .path = g_build_filename((const char *)sqlite3_column_text(stmt, 1),
                                (const char *)sqlite3_column_text(stmt, 2), NULL),
-      .raw = !(kind & (DT_IMAGE_LDR | DT_IMAGE_HDR)),
+      // by its name: the flags only know .dng files after the first full load
+      .raw = pairs_is_raw((const char *)sqlite3_column_text(stmt, 2)),
       .orientation = 1,
       .width = sqlite3_column_int(stmt, 5), .height = sqlite3_column_int(stmt, 6),
       .exposure = _number(stmt, 8), .aperture = _number(stmt, 9), .iso = _number(stmt, 10),
@@ -207,7 +207,7 @@ static tt_item _item(sqlite3_stmt *stmt)
       .title = _text(stmt, 16), .description = _text(stmt, 17),
       .imported = _seconds(stmt, 18), .exported = sqlite3_column_int64(stmt, 19) > 0,
       .edited = sqlite3_column_int(stmt, 20) != 0,
-      .version = sqlite3_column_int(stmt, 23) };
+      .version = sqlite3_column_int(stmt, 23), .paired = sqlite3_column_int(stmt, 28) != 0 };
   for(int k = 1; k <= 8; k++)
     if((int)dt_image_orientation_to_flip_bits(k) == sqlite3_column_int(stmt, 4)) item.orientation = k;
   place_t place = { "", "", "" };
@@ -581,15 +581,13 @@ tt_item *tt_look(const char *path)
 {
   camera_facts_t facts;
   if(!camera_facts(path, &facts)) return NULL;
-  const char *ending = strrchr(path, '.');
-  const int kind = ending ? dt_imageio_get_type_from_extension(ending) : 0;
   char maker[64] = "", model[64] = "", alias[64] = "";
   if(facts.model[0])
     dt_imageio_lookup_makermodel(facts.maker, facts.model, maker, sizeof(maker), model, sizeof(model), alias, sizeof(alias));
   char *camera = g_strconcat(maker, " ", model, NULL);
   tt_item *item = g_malloc0(sizeof(tt_item));
   *item = (tt_item){ .marks = { .tags = "", .version = "" }, .path = g_strdup(path),
-                     .raw = !(kind & (DT_IMAGE_LDR | DT_IMAGE_HDR)), .orientation = 1, .taken = facts.taken,
+                     .raw = pairs_is_raw(path), .orientation = 1, .taken = facts.taken,
                      .camera = g_strstrip(camera), .lens = g_strdup(facts.lens), .maker = g_strdup(maker),
                      .original = g_strdup(""), .title = g_strdup(""), .description = g_strdup(""),
                      .place = "", .region = "", .country = "" };
@@ -693,6 +691,82 @@ static dt_imgid_t _there(library_t *l, const GArray *versions)
   return id;
 }
 
+/* A HEIF that was marked before it was one photo with its raw file: the raw file gets what it doesn't
+ * have itself. It only stays rejected if both are, because somebody wanted the other one. */
+static void _take_marks(library_t *l, const dt_imgid_t heif, const dt_imgid_t raw)
+{
+  pthread_mutex_lock(&l->lock);
+  const tt_marks *from = _marks(l, heif);
+  tt_marks *to = _marks(l, raw), new;
+  const gboolean differs = from && to;
+  if(differs)
+  {
+    new = *to;
+    if(!new.stars) new.stars = from->stars;
+    if(!new.label) new.label = from->label;
+    if(!new.stack) new.stack = from->stack;
+    new.rejected = to->rejected && from->rejected;
+    char **tags = g_strsplit(from->tags, "\n", -1);
+    for(char **t = tags; *t; t++)
+      if(**t) new.tags = _with_tag(new.tags, *t, TRUE);
+    g_strfreev(tags);
+  }
+  const gboolean store = differs && !_same(&new, to);
+  if(store) *to = new;
+  pthread_mutex_unlock(&l->lock);
+  // before the pair is stored, so that nothing is lost if the program is ended in between
+  if(store && !_store(&new, NULL)) library_store_again(l, raw);
+}
+
+/* Find out whether this HEIF is one photo with a raw file that is there. One that has been edited stays
+ * a photo of its own, because nobody would see the edits any more. */
+static void _pair(library_t *l, const dt_imgid_t heif, const gboolean at_start, const gboolean is_new)
+{
+  GArray *raws = pairs_others(heif, !at_start); // at the start the database knows what was removed
+  const dt_imgid_t raw = !at_start ? _there(l, raws) : raws->len ? g_array_index(raws, dt_imgid_t, 0) : NO_IMGID;
+  g_array_free(raws, TRUE);
+  const gboolean known = pairs_has(heif);
+  if(!dt_is_valid_imgid(raw))
+  {
+    if(known) pairs_set(heif, FALSE);
+  }
+  else if(!known && !pairs_is_edited(heif))
+  {
+    if(!is_new) _take_marks(l, heif, raw);
+    pairs_set(heif, TRUE);
+  }
+}
+
+/* the same for a photo that was just added */
+static void _pair_added(library_t *l, const dt_imgid_t id, const char *path)
+{
+  if(pairs_is_heif(path)) return _pair(l, id, FALSE, TRUE);
+  GArray *heifs = pairs_others(id, TRUE);
+  for(guint k = 0; k < heifs->len; k++) _pair(l, g_array_index(heifs, dt_imgid_t, k), FALSE, FALSE);
+  g_array_free(heifs, TRUE);
+}
+
+static void _pair_all(library_t *l)
+{
+  GArray *heifs = pairs_heifs();
+  library_lock_database();
+  dt_database_start_transaction(darktable.db); // quicker than one for each
+  for(guint k = 0; k < heifs->len; k++) _pair(l, g_array_index(heifs, dt_imgid_t, k), TRUE, FALSE);
+  dt_database_release_transaction(darktable.db);
+  library_unlock_database();
+  g_array_free(heifs, TRUE);
+}
+
+/* the versions of a photo that was added, and its HEIFs, which may have been photos of their own until now */
+static GArray *_added(const dt_imgid_t id)
+{
+  GArray *all = versions_of(id), *heifs = pairs_others(id, TRUE);
+  for(guint k = 0; k < heifs->len; k++)
+    if(pairs_has(g_array_index(heifs, dt_imgid_t, k))) g_array_append_val(all, g_array_index(heifs, dt_imgid_t, k));
+  g_array_free(heifs, TRUE);
+  return all;
+}
+
 dt_imgid_t library_add(library_t *l, const char *path, GTimeSpan time, gboolean *added,
                        const char **problem)
 {
@@ -712,10 +786,10 @@ dt_imgid_t library_add(library_t *l, const char *path, GTimeSpan time, gboolean 
   if(!time) time = dt_datetime_now_to_gtimespan();
   GArray *versions = versions_of_file(path);
   dt_imgid_t id = NO_IMGID;
+  gboolean is_new = FALSE;
   if(versions->len)
   {
-    const gboolean back = _bring_back(l, versions, time);
-    if(added) *added = back;
+    is_new = _bring_back(l, versions, time);
     id = _there(l, versions);
   }
   else
@@ -746,10 +820,12 @@ dt_imgid_t library_add(library_t *l, const char *path, GTimeSpan time, gboolean 
       dt_image_remove(id); // from the library only
       *problem = "the file is damaged, or not what its name says";
     }
-    else if(added)
-      *added = TRUE;
+    else
+      is_new = TRUE;
     if(*problem) id = NO_IMGID;
   }
+  if(is_new && dt_is_valid_imgid(id)) _pair_added(l, id, path);
+  if(added) *added = is_new;
   g_array_free(versions, TRUE);
   pthread_mutex_unlock(&one_at_a_time);
   return id;
@@ -788,6 +864,20 @@ static int _by_name(const void *a, const void *b)
   return strcmp(((const _entry_t *)a)->key, ((const _entry_t *)b)->key);
 }
 
+/* A raw file before its HEIF, which then is a part of it from the beginning. */
+static void _raws_first(GArray *files)
+{
+  _entry_t *all = (_entry_t *)files->data;
+  for(guint k = 1; k < files->len; k++)
+    for(guint at = k; at > 0 && pairs_is_raw(all[at].path) && pairs_is_heif(all[at - 1].path)
+                      && pairs_same_name(all[at].path, all[at - 1].path); at--)
+    {
+      const _entry_t heif = all[at - 1];
+      all[at - 1] = all[at];
+      all[at] = heif;
+    }
+}
+
 static gboolean _import_wanted(library_t *l)
 {
   pthread_mutex_lock(&l->lock);
@@ -824,6 +914,7 @@ static void _find_files(library_t *l, _import_t *import, const char *folder)
   }
   g_dir_close(dir);
   g_array_sort(files, _by_name);
+  _raws_first(files);
   g_array_sort(folders, _by_name);
   for(guint k = 0; k < files->len; k++)
   {
@@ -918,14 +1009,15 @@ static _import_t *_import_next(library_t *l, _import_t *import)
     const char *problem = NULL;
     tt_import_step *step = &import->step;
     const dt_imgid_t id = library_add(l, path, import->time, &added, &problem);
+    const gboolean paired = dt_is_valid_imgid(id) && pairs_has(id); // it counts with its raw file
     step->done++;
-    step->added += added;
+    step->added += added && !paired;
     step->failed += problem != NULL;
-    step->skipped += !added && !problem;
+    step->skipped += !added && !problem && !paired;
     step->problem = problem;
     step->problem_path = problem ? path : NULL;
     // one that was brought back can have several versions
-    GArray *versions = added ? versions_of(id) : g_array_new(FALSE, FALSE, sizeof(dt_imgid_t));
+    GArray *versions = added ? _added(id) : g_array_new(FALSE, FALSE, sizeof(dt_imgid_t));
     for(guint k = 0; k < versions->len; k++) _tell_photo(l, import, g_array_index(versions, dt_imgid_t, k), path);
     if(!added) _tell(l, import);
     g_array_free(versions, TRUE);
@@ -1089,12 +1181,18 @@ tt_item *tt_add(tt_engine *e, const char *path, const char *original, const int6
   const dt_imgid_t id = library_add(l, path, (imported + UNIX_EPOCH) * G_TIME_SPAN_SECOND, &added, problem);
   GArray *items = g_array_new(FALSE, FALSE, sizeof(tt_item));
   GArray *versions = dt_is_valid_imgid(id) ? versions_of(id) : g_array_new(FALSE, FALSE, sizeof(dt_imgid_t));
+  const guint own = versions->len;
+  if(added)
+  {
+    g_array_free(versions, TRUE);
+    versions = _added(id);
+  }
   gchar *name = g_path_get_basename(path);
   for(guint k = 0; k < versions->len; k++)
   {
     const dt_imgid_t version = g_array_index(versions, dt_imgid_t, k);
     tt_item item;
-    if(strcmp(name, original)) _keep_first_name(version, original);
+    if(k < own && strcmp(name, original)) _keep_first_name(version, original);
     if(added && _entry(l, version, &item)) g_array_append_val(items, item);
   }
   g_free(name);
@@ -1180,6 +1278,7 @@ static void _forget_removed(void)
   for(guint k = 0; k < ids->len; k++) dt_image_remove(g_array_index(ids, int, k));
   g_array_free(ids, TRUE);
   sqlite3_exec(_db(), "DELETE FROM main.timor_stacks WHERE imgid NOT IN (SELECT id FROM main.images)", NULL, NULL, NULL);
+  pairs_begin();
 }
 
 static void *_run(void *data)
@@ -1308,11 +1407,13 @@ const char *library_begin(library_t *l)
   if(sqlite3_exec(_db(), "CREATE TABLE IF NOT EXISTS main.timor_stacks (imgid INTEGER PRIMARY KEY, stack INTEGER NOT NULL)",
                   NULL, NULL, NULL) != SQLITE_OK)
     return "The library can’t be changed. Is the disk full?";
+  if(!pairs_begin()) return "The library can’t be changed. Is the disk full?";
   looks_correct_half();
   looks_correct_unchanged();
   looks_correct_areas();
   looks_correct_first();
   looks_correct_light();
+  _pair_all(l);
   l->busy = l->running = TRUE;
   dt_pthread_create(&l->thread, _run, l);
   return NULL;

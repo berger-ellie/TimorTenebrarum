@@ -219,7 +219,7 @@ struct CopyView: View {
 
     private var action: String {
         let plan = model.plan
-        if plan.photos == 0 { return plan.there.isEmpty ? "Copy" : "Add \(photos(plan.there.count))" }
+        if plan.photos == 0 { return plan.there.isEmpty ? "Copy" : "Add \(photos(CopyPlan.count(plan.there)))" }
         return "Copy \(photos(plan.photos))"
     }
 

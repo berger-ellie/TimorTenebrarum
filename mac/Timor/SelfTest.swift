@@ -21,7 +21,7 @@ import QuartzCore
 ///                             [--adjust-many N] [--adjusted FILE] [--adjust-files]
 ///                             [--finish] [--finish-speed] [--frame] [--frame-speed] [--lens] [--looks] [--looks-many N]
 ///                             [--saved-looks] [--versions]
-///                             [--stacks] [--stacked FILE] [--similar] [--import-rename FOLDER]
+///                             [--stacks] [--stacked FILE] [--similar] [--pairs] [--import-rename FOLDER]
 ///                             [--import-card FOLDER | --leave-copying FOLDER | --go-on-copying FOLDER] [--copy-to FOLDER]
 ///                             [--camera-speed] [--mask-speed] [--light-speed] [--more-speed [--photos NAME,NAME]]
 ///                             [--shoot] [--edit] [--panels]
@@ -31,7 +31,7 @@ import QuartzCore
 /// macOS. OUT_DIR gets report.txt, marks.txt with all marks at the end, and
 /// pictures of the window's content. --compare checks the marks at the start
 /// against such a file. --kill ends the app the hard way right after the last
-/// changes, without giving it a chance to store anything. --rename, --stage and
+/// changes, without giving it a chance to store anything. --rename, --stage, --pairs and
 /// --import-rename give files new names: only for copies. --import-card and the two after it
 /// take a folder with DCIM in it for a card, and copy its photos to the folder of --copy-to.
 @MainActor
@@ -276,6 +276,7 @@ final class SelfTest: NSObject {
         if options["--versions"] != nil { await versioning() }
         if options["--stacks"] != nil { await stacking() }
         if let file = options["--stacked"] { await stackAfterRestart(file) }
+        if options["--pairs"] != nil { await pairing() }
         if options["--similar"] != nil { await findingSimilar() }
         if let folder = options["--import-rename"] { await renamingImport(folder) }
         if let folder = options["--import-card"] { await importingCard(folder) }
@@ -323,7 +324,7 @@ final class SelfTest: NSObject {
         recording = false
         guard let end = library.importing else { return }
         let seconds = CACurrentMediaTime() - start
-        say("import: \(end.added) added, \(end.skipped) skipped, \(library.troubles.count) not readable, in \(text(seconds, 1)) s (\(text(Double(end.done) / seconds)) a second)")
+        say("import: \(end.added) added, \(end.skipped) skipped, \(library.troubles.count) not readable, in \(text(seconds, 1)) s (\(text(Double(end.done) / seconds)) files a second)")
         for file in library.troubles { say("  \((file.path as NSString).lastPathComponent): \(file.reason)") }
         say("keys during the import, to drawn: \(spread(drawn)); to the screen, about: \(spread(onScreen))")
         smoothness("window during the import")

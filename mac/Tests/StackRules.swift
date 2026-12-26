@@ -91,4 +91,13 @@ func stacks() {
     take(Stacks.join(groups.map { $0.flatMap(\.photos) }, in: all))
     check("the raw file is on top", stack(1, 2, 3, 4, 5) == [1, 1, 1, 1, 0] && stack(6, 7, 11, 10, 12) == [6, 6, 6, 10, 10])
     check("what is on a stack is not looked at again", Stacks.shots(of: all, in: all).map(\.photo.id) == [8, 5, 9])
+
+    // a raw file and its HEIF
+    all = [numbered(p, 1, at: 0), numbered(p, 2, name: "IMG_1.hif", isRaw: false, at: 0), numbered(p, 3, at: 1)]
+    all[1].isPaired = true
+    check("a HEIF is not shown next to its raw file", shown() == [1, 3])
+    check("and is on no stack", Stacks.join([1, 2], in: all).isEmpty && Stacks.shots(of: all, in: all).map(\.photos.count) == [1, 1])
+    all[0].marks.stack = 2
+    all[1].marks.stack = 2
+    check("an old stack of the two is one photo", shown() == [1, 3] && arranged().places.isEmpty)
 }

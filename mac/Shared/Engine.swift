@@ -81,6 +81,13 @@ struct Photo: Identifiable {
     var version = 0
     /// Whether there are others.
     var hasVersions = false
+    /// A HEIF that belongs to a raw file which is in the library too: they are one photo, and this
+    /// one is not shown. It is only here so that it goes where the raw file goes.
+    var isPaired = false
+    /// The other way round: the ending of the HEIF that belongs to this raw file, or "".
+    var pairedWith = ""
+    /// Whether nobody sees it, whatever the filters are.
+    var isHidden: Bool { marks.removed || isPaired }
 
     /// Which version this is, in words, or nil if there is nothing to tell apart.
     var versionWords: String? { marks.version.isEmpty ? (hasVersions ? "Version \(version + 1)" : nil) : marks.version }
@@ -115,6 +122,7 @@ extension Photo {
         imported = Date(timeIntervalSince1970: Double(item.imported))
         marks = Marks(item.marks)
         version = Int(item.version)
+        isPaired = item.paired
     }
 }
 
@@ -338,6 +346,7 @@ extension Adjust {
 /// What came in since the last report of an import.
 struct ImportNews {
     var folder = ""
+    /// The first two are files, the others photos: a raw file and its HEIF are one.
     var done = 0, total = 0, added = 0, skipped = 0
     var photos: [Photo] = []
     /// The file could not be read, or was added although a part of it is missing.

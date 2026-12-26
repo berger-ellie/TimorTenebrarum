@@ -22,6 +22,8 @@ struct RenameSource {
         var kind: Kind
         /// The library's photo, if it knows the file.
         var photo: Int32?
+        /// A HEIF that goes along with its raw file. Both are one photo.
+        var isPaired = false
     }
 
     /// Files that belong together, such as a raw file, a JPEG and their .xmp
@@ -93,6 +95,13 @@ struct RenameSource {
             if let reason = all[k].reason {
                 leftOut += all[k].photos.map { LeftOut(name: $0.name, folder: $0.folder, reason: reason) }
             } else {
+                // a HEIF that is shown as a photo of its own has been asked for itself, or counts as one
+                let asked = Set(all[k].photos.map(\.name)), hasRaw = all[k].photos.contains(where: \.isRaw)
+                let files = files.map { file in
+                    var file = file
+                    file.isPaired = hasRaw && file.kind == .companion && !asked.contains(file.name) && Self.isHEIF(file.name)
+                    return file
+                }
                 // the raw file knows best
                 groups.append(Group(files: files, facts: NameFacts(all[k].photos.first(where: \.isRaw) ?? all[k].photos[0])))
             }
@@ -122,6 +131,8 @@ struct RenameSource {
     /// live photos, spoken notes, small copies.
     static func isPhoto(_ name: String) -> Bool { photoEndings.contains(ending(name).lowercased()) }
     private static let photoEndings = Set(["mov", "mp4", "wav", "thm", "lrv", "aae"] + Engine.photoEndings)
+
+    static func isHEIF(_ name: String) -> Bool { ["hif", "heic", "heif"].contains(ending(name).lowercased()) }
 
     struct Folder {
         let isThere: Bool, isWritable: Bool
@@ -259,7 +270,7 @@ struct RenamePlan {
                 changes += 1
                 switch file.kind {
                 case .photo: photos += 1
-                case .companion: if file.photo == nil { goingAlong += 1 } else { photos += 1 }
+                case .companion: if file.photo == nil || file.isPaired { goingAlong += 1 } else { photos += 1 }
                 case .sidecar: edits += 1
                 }
             }
@@ -270,7 +281,7 @@ struct RenamePlan {
         if edits > 0 { notes.append(several(edits, "file with edits, such as .xmp, gets the new name of its photo.", "files with edits, such as .xmp, get the new names of their photos.")) }
         if goingAlong > 0 { notes.append(several(goingAlong, "more file has the same name as a photo and goes along.", "more files have the same names as photos and go along.")) }
         // more photos than were asked for: the other half of a raw file and a JPEG
-        let extra = groups.flatMap(\.files).filter { $0.kind != .sidecar && $0.photo != nil }.count + source.leftOut.count - source.asked
+        let extra = groups.flatMap(\.files).filter { $0.kind != .sidecar && $0.photo != nil && !$0.isPaired }.count + source.leftOut.count - source.asked
         if extra > 0 { notes.append(several(extra, "photo that isn’t selected goes along, so that raw and JPEG keep the same name.", "photos that aren’t selected go along, so that raw and JPEG keep the same name.")) }
     }
 }
