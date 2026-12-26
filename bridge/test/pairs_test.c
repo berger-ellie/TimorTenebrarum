@@ -23,11 +23,16 @@
 
 static char folder[1100];
 static tt_import_step last_step;
-static int shown_paired; // HEIFs that were told before they were paired
+static int shown_paired; // files that were told before they were paired
+
+static bool pairs_with_raw(const char *path)
+{
+  return strstr(path, ".hif") || strstr(path, ".JPG") || strstr(path, ".jp");
+}
 
 static void on_importing(void *c, const tt_import_step *step)
 {
-  if(step->item && strstr(step->item->path, ".hif") && !step->item->paired) shown_paired++;
+  if(step->item && pairs_with_raw(step->item->path) && !step->item->paired) shown_paired++;
   last_step = *step;
 }
 
@@ -126,15 +131,15 @@ static void first(void)
   write_file("d.hif", 4), write_file("d.raf", 9); // the same name by chance
   write_file("e.jpg", 5), write_file("e.raf", 5);
   write_file("f.1.heic", 6), write_file("f.1.dng", 6), write_file("f.raf", 6);
-  write_file("g.JPG", 7), write_file("g.hif", 7), write_file("g.raf", 7);
+  write_file("g.JPG", 7), write_file("g.hif", 7), write_file("g.png", 7), write_file("g.raf", 7);
   write_file("h.jpg", 8), write_file("h.hif", 8);
   write_file("i.jpeg", 8), write_file("i.tif", 8), write_file("i.nef", 8);
 
   printf("import\n");
   import();
-  CHECK(last_step.total == 20 && last_step.done == 20 && !last_step.failed, "%d of %d files", last_step.done, last_step.total);
-  CHECK(last_step.added == 13 && !last_step.skipped, "are %d photos", last_step.added);
-  CHECK(shown_paired == 3, "no HEIF shows up before its raw file: %d", shown_paired); // c, d and h
+  CHECK(last_step.total == 21 && last_step.done == 21 && !last_step.failed, "%d of %d files", last_step.done, last_step.total);
+  CHECK(last_step.added == 14 && !last_step.skipped, "are %d photos", last_step.added);
+  CHECK(shown_paired == 4, "none shows up before its raw file, also with a PNG between them: %d", shown_paired); // c, d and both h
   CHECK(paired("a.hif") == 1 && paired("b.HIF") == 1, "a HEIF belongs to its raw file");
   CHECK(paired("a.raf") == 0 && paired("b.RAF") == 0, "which is the photo");
   CHECK(paired("f.1.heic") == 1 && !paired("f.raf"), "a dot in the name");
@@ -145,7 +150,7 @@ static void first(void)
   CHECK(!paired("h.jpg") && !paired("h.hif"), "without a raw file they are two photos");
   CHECK(paired("i.jpeg") == 1 && !paired("i.tif") && !paired("i.nef"), "a TIFF is always a photo");
   import();
-  CHECK(!last_step.added && last_step.skipped == 13, "once more: %d are there already", last_step.skipped);
+  CHECK(!last_step.added && last_step.skipped == 14, "once more: %d are there already", last_step.skipped);
 
   printf("a HEIF whose raw file comes later\n");
   int32_t id = id_of("c.hif");
