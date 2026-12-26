@@ -27,6 +27,9 @@ final class Renamer {
         let folder: String, old: String, new: String
         var photo: Int32?
         let isSidecar: Bool
+        /// Counts with its raw file. Older lists don't have it.
+        var isPaired: Bool?
+        var isPhoto: Bool { !isSidecar && isPaired != true }
         /// The name it has, except while a rename runs; and one for in between.
         var now: String
         var parked: String?
@@ -97,7 +100,7 @@ final class Renamer {
             guard let info = Self.info(row.file.folder + "/" + row.file.name) else {
                 return Outcome(failure: "\(row.file.name) is not in its folder any more.")
             }
-            files.append(File(folder: row.file.folder, old: row.file.name, new: row.new, photo: row.file.photo, isSidecar: row.file.kind == .sidecar,
+            files.append(File(folder: row.file.folder, old: row.file.name, new: row.new, photo: row.file.photo, isSidecar: row.file.kind == .sidecar, isPaired: row.file.isPaired,
                               now: row.file.name, number: info.number, size: info.size, written: info.written))
         }
         let outcome = run(Record(id: (records.last?.id ?? 0) + 1, date: Date(), files: files), to: .new, partly: false)
@@ -221,7 +224,7 @@ final class Renamer {
             _ = save(record) // if not, the next start finds everything in its place
             reached("end")
             outcome.names = names
-            outcome.photos = files.indices.filter { !files[$0].isSidecar && (original.running == nil ? movers.contains($0) : ends($0) == files[$0].name(goal)) }.count
+            outcome.photos = files.indices.filter { files[$0].isPhoto && (original.running == nil ? movers.contains($0) : ends($0) == files[$0].name(goal)) }.count
             return outcome
         }
     }

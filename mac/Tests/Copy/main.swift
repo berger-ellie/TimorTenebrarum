@@ -34,7 +34,7 @@ let numbered = NamePattern([Block(.job), Block(.sequence)], ["", "_", ""])
 
 func photo(_ id: Int, _ path: String, original: String = "", removed: Bool = false, taken: Date? = nil) -> Photo {
     let name = (path as NSString).lastPathComponent
-    return Photo(id: Int32(id), path: path, name: name, folder: (path as NSString).deletingLastPathComponent, isRaw: !name.lowercased().hasSuffix("jpg"),
+    return Photo(id: Int32(id), path: path, name: name, folder: (path as NSString).deletingLastPathComponent, isRaw: !["jpg", "hif"].contains((name as NSString).pathExtension.lowercased()),
                  orientation: 1, width: 6000, height: 4000, taken: taken, exposure: 0.01, aperture: 2.8, iso: 100, focalLength: 50,
                  camera: "Fujifilm X-Pro3", lens: "XF35mmF1.4 R", maker: "Fujifilm", original: original, title: "", text: "", edited: false,
                  exported: false, imported: Date(), marks: Photo.Marks(removed: removed))
@@ -120,6 +120,20 @@ func plans(_ work: String) {
     check("no name at all: \(plan(NamePattern([], []), NamePattern([], [])).problem ?? "")", plan(NamePattern([], []), NamePattern([], [])).problem != nil)
     check("too long: \(plan(NamePattern([], []), numbered, job: String(repeating: "x", count: 250)).problem ?? "")",
           plan(NamePattern([], []), numbered, job: String(repeating: "x", count: 250)).problem?.contains("too long") ?? false)
+
+    print("- raw files with a HEIF")
+    let pairs = work + "/pairs/card"
+    for name in ["IMG_0001.RAF", "IMG_0001.HIF", "IMG_0002.RAF", "IMG_0002.HIF", "IMG_0003.HIF"] { put("\(pairs)/DCIM/100_FUJI/\(name)") }
+    func planPairs(known: [Photo] = []) -> CopyPlan {
+        let (source, twins) = source(pairs, known: known)
+        return CopyPlan(source, to: work + "/pairs/to", subfolder: NamePattern([], []), names: nil, job: "", twins)
+    }
+    let five = planPairs()
+    check("are one photo: \(five.photos), \(five.notes)", five.photos == 3 && five.rows.count == 5 && five.notes.contains { $0.hasPrefix("2 more files") })
+    for name in ["IMG_0001.RAF", "IMG_0001.HIF"] { try? files.createDirectory(atPath: work + "/pairs/to", withIntermediateDirectories: true); try? files.copyItem(atPath: "\(pairs)/DCIM/100_FUJI/\(name)", toPath: "\(work)/pairs/to/\(name)") }
+    check("also when they are there already", planPairs().photos == 2 && planPairs().notes.contains { $0.hasPrefix("1 photo is on this Mac") })
+    let known = planPairs(known: ["RAF", "HIF"].enumerated().map { photo($0 + 1, "\(work)/pairs/to/IMG_0001.\($1)") })
+    check("and when they were copied before", known.photos == 2 && known.before == 1)
 
     print("- numbers go on")
     for name in ["Harbor_007.RAF", "harbor_012.jpg", "Harbor_99.txt", "Harbor_013-2.RAF", "Other_044.RAF"] { put("\(to)/\(name)", size: 10) }

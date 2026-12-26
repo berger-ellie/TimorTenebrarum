@@ -48,7 +48,7 @@ struct Filter: Codable, Equatable {
         let values = values.filter { $0.key != field && !$0.value.isEmpty }
         return { photo in
             let marks = photo.marks
-            if marks.removed || marks.rejected && !showsRejected || marks.stars < stars { return false }
+            if photo.isHidden || marks.rejected && !showsRejected || marks.stars < stars { return false }
             if !labels.isEmpty, !labels.contains(marks.label.rawValue) { return false }
             if let edited, photo.edited != edited { return false }
             if let exported, photo.exported != exported { return false }

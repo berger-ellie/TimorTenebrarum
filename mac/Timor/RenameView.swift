@@ -151,7 +151,7 @@ struct RenameView: View {
                 if model.isComplete {
                     Text("Only the names change. The photos themselves, their dates and their marks stay as they are.").foregroundStyle(Color.secondaryText)
                 } else {
-                    Text(model.progress.total == 0 ? "Looking for photos…" : "Importing: \(model.progress.done.formatted()) of \(model.progress.total.formatted())")
+                    Text(model.progress.total == 0 ? "Looking for photos…" : "Importing: \(model.progress.done.formatted()) of \(model.progress.total.formatted()) files")
                         .foregroundStyle(Color.secondaryText).monospacedDigit()
                     ProgressView(value: Double(model.progress.done), total: Double(max(model.progress.total, 1))).progressViewStyle(.linear).tint(.accent).frame(width: 160)
                 }

@@ -56,6 +56,24 @@ data folder.
 "Name the colors…" gives the five color labels names, such as "To the client" for Red. The name is then used wherever the
 label is: "To the client (red)". The names go for the whole library and are in `app.json` in the data folder.
 
+### Raw files with a HEIF
+
+Many cameras can write a HEIF next to each raw file. The two are one photo here: they take one place in the grid, count as one, and have
+one set of stars, labels and tags. What is shown, edited and exported is the raw file. The sidebar says so: `DSCF0042.RAF + HIF`.
+
+- They belong together if they are in the same folder, have the same name (ending `.hif`, `.heic` or `.heif`), and were taken at the same
+  moment. A HEIF without its raw file is an ordinary photo.
+- Rename, the import from a card and "Remove from library" always take both.
+- In a library from before this was so, the raw file gets the stars, label, tags and stack of the HEIF if it has none itself. The photo
+  only stays rejected if both files were.
+- A HEIF that was edited before stays a photo of its own, so that no edits disappear. After "Reset all" and a restart it is one with the raw file.
+- A HEIF that another program, or this one, has made from the raw file into the same folder under the same name looks the same from outside, and is hidden too
+  when that folder is imported.
+- JPEGs are not a part of this: a raw file and its JPEG are two photos, which a stack can hold together.
+
+The library knows the HEIFs too, in darktable's list of photos, and the table `main.timor_pairs` says which of them are not shown
+(`bridge/src/pairs.c`, and `_pair` in `library.c`).
+
 ### Stacks
 
 A stack is a group of photos that takes one place in the grid, for example a burst, or ten tries at one portrait. Select them and
@@ -706,6 +724,12 @@ $BUILD_DIR/stacks_test $ENGINE_PREFIX $WORK/stacks-test again
 $BUILD_DIR/stacks_test $ENGINE_PREFIX $WORK/places-test places
 ```
 
+Raw files with a HEIF, without a window: import, marks, removal, and a library from before they were one photo. It makes its own files:
+
+```sh
+WORK_DIR=$WORK/pairs-test bridge/test/pairs-test.sh
+```
+
 Versions, without a window: that a copy has everything its photo has and then goes its own way, names, undo, renaming, import and a
 restart. It makes its own pictures, in a new folder. The second run checks what the first one left:
 
@@ -827,7 +851,8 @@ In the app, `--frame` crops, turns and straightens with the mouse, `--frame-spee
 `--looks-many 500` does it with 500 photos and watches the window meanwhile. `--saved-looks` saves, applies and replaces looks
 with a name, `--stacks` makes, opens, changes and undoes stacks, names the color labels, and tries Show original if a photo is edited
 (such as after `--adjust-many 3`), `--stacked stack.txt` checks after a
-restart what that one left, `--similar` looks for similar shots and lists how different the pictures are, and `--import-rename FOLDER` imports
+restart what that one left, `--similar` looks for similar shots and lists how different the pictures are, `--pairs` tries a folder of raw files with their
+HEIFs, which it also renames and names back: only for copies, and `--import-rename FOLDER` imports
 a folder with new names, which changes its files: only for copies. `--import-card FOLDER --copy-to FOLDER` takes a folder with `DCIM` in it
 for a card and copies its photos to the other one, which should be empty: it stops halfway, goes on, and tries it once more when all are there.
 `--leave-copying` is ended the hard way in the middle, and a start with `--go-on-copying` finishes what that one left. `--versions` makes, names, shows and removes versions, in Culling and Adjust. It leaves one, so that a
